@@ -1,7 +1,18 @@
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import type { OpenCodeEvent, SessionMessageInfo, WorktreeDirectory } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
-import { draftHref, expectPath, holdRoute, NO_PROVIDER, project, provider, seed, sessionHref, T0 } from "../utils/app"
+import {
+  draftHref,
+  expectPath,
+  holdRoute,
+  NO_PROVIDER,
+  project,
+  provider,
+  seed,
+  SERVER,
+  sessionHref,
+  T0,
+} from "../utils/app"
 import { mockOpenCodeServer } from "../utils/mock-server"
 import {
   newSessionBaseBranch,
@@ -32,6 +43,271 @@ const headers = { "access-control-allow-origin": "*" }
 const editor = (page: Page) => page.locator('[data-component="composer-editor"]')
 
 const submit = (page: Page) => page.locator('[data-action="composer-submit"]')
+
+test("Herdr snapshots the teams and keeps the location below the composer after sending", async ({ page }) => {
+  await openDraft(page, {
+    name: "Herdr",
+    flags: { herdr: true },
+    vcs: { current: "feature/coordinate", default: "main" },
+    provider: provider(
+      { id: "default-model", name: "Default model" },
+      { id: "fast", name: "Team coordinator" },
+      { id: "review", name: "Team reviewer" },
+    ),
+  })
+  const settings = page.getByRole("button", { name: "Herdr settings", exact: true })
+  const toggle = page.getByRole("combobox", { name: "Enable Herdr for this session" })
+  await expect(newSessionWorktree(page)).toBeVisible()
+  await expect(toggle).toHaveValue("")
+  await settings.click()
+  const coordinator = page.getByRole("combobox", { name: "Coordinator model" })
+  const planning = page.getByRole("button", { name: "Planning", exact: true })
+  const programming = page.getByRole("button", { name: "Programming", exact: true })
+
+  await expect(page.getByRole("heading", { name: "Herdr settings", exact: true })).toBeVisible()
+  await expect(planning).toHaveAttribute("aria-pressed", "true")
+  await coordinator.selectOption({ label: "Team coordinator" })
+  await page.getByRole("button", { name: "Architect OpenCode" }).click()
+  await page.getByLabel("Run with").selectOption("claude")
+  await page.getByLabel("Persona name").fill("Specification reviewer")
+  const persona = page.getByRole("group", { name: "Specification reviewer", exact: true })
+  await persona.getByLabel("Rules", { exact: true }).fill("Check the specification.")
+  await persona.getByLabel("Skills (Markdown)").fill("Review acceptance criteria.")
+  await persona.getByLabel("Run with").selectOption("antigravity")
+  await expect(persona.getByLabel("Rules", { exact: true })).toHaveValue("Check the specification.")
+  await expect(persona.getByLabel("Skills (Markdown)")).toHaveValue("Review acceptance criteria.")
+  await persona.getByLabel("Run with").selectOption("claude")
+  await persona.getByRole("combobox", { name: "Worker model" }).selectOption("opus")
+  await persona.getByLabel("Reasoning effort").selectOption("high")
+
+  await programming.click()
+  await expect(coordinator).toHaveValue("opencode/fast")
+  await page.getByRole("button", { name: "Reviewer OpenCode", exact: true }).click()
+  await page.getByRole("combobox", { name: "Worker model" }).selectOption({ label: "Team reviewer" })
+
+  await page.reload()
+  await page.getByRole("button", { name: "Specification reviewer Claude Code CLI", exact: true }).click()
+  await expect(page.getByLabel("Worker model")).toHaveValue("opus")
+  await expect(page.getByLabel("Reasoning effort")).toHaveValue("high")
+  await expect(persona.getByLabel("Skills (Markdown)")).toHaveValue("Review acceptance criteria.")
+  await programming.click()
+  await expect(coordinator).toHaveValue("opencode/fast")
+  await page.getByRole("link", { name: "Session", exact: true }).click()
+  await expect(editor(page)).toBeEditable()
+
+  await expect(toggle).toHaveValue("")
+  await toggle.selectOption("programming")
+  await editor(page).fill("Delegate a focused task.")
+
+  const created = page.waitForRequest(
+    (request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/session",
+  )
+
+  await submit(page).click()
+  const request = (await created).postDataJSON()
+  expect(request.model).toMatchObject({ id: "fast", providerID: "opencode" })
+  expect(request.metadata.herdr).toEqual({
+    mode: "programming",
+    settings: {
+      coordinator: { id: "fast", providerID: "opencode" },
+      programming: {
+        workers: [
+          { id: "implementer", engine: "opencode" },
+          { id: "reviewer", engine: "opencode", model: { id: "review", providerID: "opencode" } },
+        ],
+      },
+    },
+    planning: {
+      profile: {
+        workers: [
+          {
+            id: "architect",
+            engine: "claude",
+            name: "Specification reviewer",
+            rules: "Check the specification.",
+            skills: "Review acceptance criteria.",
+            cliModel: "opus",
+            effort: "high",
+          },
+          { id: "critic", engine: "opencode" },
+        ],
+      },
+    },
+  })
+
+  const dock = page.locator('[data-component="session-composer-dock"]')
+  await expect(dock.locator('[data-component="composer-editor"]')).toBeEditable()
+  await expect(dock.getByRole("combobox", { name: "Change Herdr team" })).toHaveValue("programming")
+  await expect(dock.getByText("Herdr", { exact: true })).toBeVisible()
+  await expect(dock.getByText("feature/coordinate", { exact: true })).toBeVisible()
+  await expect(dock.getByText("C:/OpenCode/Herdr", { exact: true })).toBeVisible()
+})
+
+test("Herdr keeps each team's instructions in the shared coordinator card", async ({ page }) => {
+  await openDraft(page, {
+    name: "HerdrPersonas",
+    flags: { herdr: true },
+    provider: provider(
+      { id: "default-model", name: "Default model" },
+      { id: "legacy", name: "Legacy coordinator" },
+      { id: "shared", name: "Shared coordinator" },
+    ),
+    seed: {
+      settings: {
+        herdr: {
+          [SERVER]: {
+            planning: {
+              coordinator: { id: "legacy", providerID: "opencode" },
+              rules: "Review the plan.",
+              importedSkills: [{ id: "5908a54e-919f-4b65-ab63-734b3f48aa6c", name: "plan-checklist" }],
+              workers: [
+                { id: "architect", engine: "antigravity", cliModel: "existing-local-model", rules: "Check interfaces." },
+              ],
+            },
+            programming: {
+              coordinator: { id: "default-model", providerID: "opencode" },
+              rules: "Implement the approved plan.",
+              workers: [],
+            },
+          },
+        },
+      },
+    },
+  })
+  await page.getByRole("button", { name: "Herdr settings", exact: true }).click()
+  const coordinatorCard = page.getByRole("region", { name: "Coordinator model", exact: true })
+  const coordinator = coordinatorCard.getByRole("combobox", { name: "Coordinator model" })
+  const coordinatorRules = coordinatorCard.getByLabel("Rules", { exact: true })
+  const coordinatorSkills = coordinatorCard.getByLabel("Skills (Markdown)")
+
+  await expect(coordinator).toHaveValue("opencode/legacy")
+  await expect(coordinatorCard.getByRole("heading", { name: "Instructions for Planning" })).toBeVisible()
+  await expect(coordinatorRules).toHaveValue("Review the plan.")
+  await expect(coordinatorCard.getByText("plan-checklist", { exact: true })).toBeVisible()
+  await page.getByRole("button", { name: "Architect Antigravity CLI", exact: true }).click()
+  const architect = page.getByRole("group", { name: "Architect", exact: true })
+
+  await expect(architect.getByRole("combobox", { name: "Worker model" })).toHaveValue("existing-local-model")
+  await expect(architect.getByLabel("Rules", { exact: true })).toHaveValue("Check interfaces.")
+  await coordinator.selectOption("")
+  await page.getByRole("button", { name: "Programming", exact: true }).click()
+  await expect(coordinator).toHaveValue("")
+  await expect(coordinatorCard.getByRole("heading", { name: "Instructions for Programming" })).toBeVisible()
+  await expect(coordinatorRules).toHaveValue("Implement the approved plan.")
+  await expect(coordinatorCard.getByText("plan-checklist", { exact: true })).toHaveCount(0)
+  await coordinator.selectOption({ label: "Shared coordinator" })
+  await page.getByRole("button", { name: "Add team", exact: true }).click()
+  await page.getByLabel("Team name").fill("Documentation reviewer")
+  await coordinatorRules.fill("Review examples for accuracy.")
+  await coordinatorSkills.fill("Check commands against the source.")
+  await page.getByRole("button", { name: "Add team", exact: true }).click()
+  await page.getByLabel("Team name").fill("Temporary team")
+  await page.getByRole("button", { name: "Remove team", exact: true }).click()
+  await expect(page.getByRole("button", { name: "Temporary team", exact: true })).toHaveCount(0)
+
+  await page.reload()
+  await page.getByRole("button", { name: "Documentation reviewer", exact: true }).click()
+  await expect(coordinator).toHaveValue("opencode/shared")
+  await expect(coordinatorRules).toHaveValue("Review examples for accuracy.")
+  await page.getByRole("link", { name: "Session", exact: true }).click()
+  await expect(editor(page)).toBeEditable()
+  await page.getByRole("combobox", { name: "Enable Herdr for this session" }).selectOption({
+    label: "Documentation reviewer",
+  })
+  await editor(page).fill("Review these examples.")
+
+  const created = page.waitForRequest(
+    (request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/session",
+  )
+
+  await submit(page).click()
+
+  const request = (await created).postDataJSON()
+  const id = request.metadata.herdr.mode
+
+  expect(id).toMatch(/^persona-/)
+  expect(request.model).toMatchObject({ id: "shared", providerID: "opencode" })
+  expect(request.metadata.herdr.settings).toEqual({
+    coordinator: { id: "shared", providerID: "opencode" },
+    personas: [
+      {
+        id,
+        name: "Documentation reviewer",
+        rules: "Review examples for accuracy.",
+        skills: "Check commands against the source.",
+        workers: [],
+      },
+    ],
+  })
+})
+
+test("Herdr CLI catalog and worker edits persist and only the selected tool is sent to the session", async ({
+  page,
+}) => {
+  await openDraft(page, { name: "HerdrCatalog", flags: { herdr: true } })
+  await page.getByRole("button", { name: "Herdr settings", exact: true }).click()
+  const catalogCard = page.getByRole("region", { name: "CLI Catalog", exact: true })
+  const catalog = catalogCard.getByRole("button", { name: "CLI Catalog", exact: true })
+  const system = page.getByRole("region", { name: "System", exact: true })
+  const workerModel = system.getByRole("combobox", { name: /^Worker model/ })
+  await catalog.click()
+  await page.getByRole("button", { name: "Codex CLI", exact: true }).click()
+  await expect(page.getByLabel("Default model for new workers")).toHaveValue("gpt-6.2-sol")
+  await page.getByRole("button", { name: "Remove CLI tool Codex CLI", exact: true }).click()
+  await expect(page.getByRole("button", { name: "Codex CLI", exact: true })).toHaveCount(0)
+  await page.getByRole("button", { name: "Add CLI tool", exact: true }).click()
+  await page.getByLabel("Tool name").fill("Local agent")
+  await page.getByLabel("Executable name or absolute path").fill("local-agent")
+  await page.getByLabel("Arguments, one per line").fill("--model={model}")
+  await page.getByLabel("Model ID", { exact: true }).fill("small-model")
+  await page.getByRole("button", { name: "Add model", exact: true }).click()
+  await page.getByLabel("Model ID", { exact: true }).fill("discarded-model")
+  await page.getByRole("button", { name: "Add model", exact: true }).click()
+  await page.getByRole("button", { name: "Remove model discarded-model", exact: true }).click()
+  await page.getByLabel("Default model for new workers").selectOption("small-model")
+
+  const programming = system.getByRole("button", { name: "Programming", exact: true })
+  await programming.click()
+  await expect(programming).toHaveAttribute("aria-pressed", "true")
+  await expect(catalog).toHaveAttribute("aria-expanded", "true")
+  await system.getByRole("button", { name: "Planning", exact: true }).click()
+  await page.getByRole("button", { name: "Remove worker Critic", exact: true }).click()
+  await page.getByRole("button", { name: "Add worker", exact: true }).click()
+  await page.getByLabel("Persona name").fill("Custom worker")
+  await page.getByLabel("Run with").selectOption({ label: "Local agent" })
+  await expect(workerModel).toHaveValue("small-model")
+
+  await page.reload()
+  await page.getByRole("button", { name: "Custom worker Local agent", exact: true }).click()
+  await expect(workerModel).toHaveValue("small-model")
+  await expect(page.getByRole("button", { name: "Remove worker Critic", exact: true })).toHaveCount(0)
+  await catalog.click()
+  await expect(page.getByRole("button", { name: "Codex CLI", exact: true })).toHaveCount(0)
+  await page.getByRole("link", { name: "Session", exact: true }).click()
+  await expect(editor(page)).toBeEditable()
+  await page.getByRole("combobox", { name: "Enable Herdr for this session" }).selectOption("planning")
+  await editor(page).fill("Plan the change.")
+
+  const created = page.waitForRequest(
+    (request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/session",
+  )
+
+  await submit(page).click()
+
+  const metadata = (await created).postDataJSON().metadata.herdr
+
+  expect(metadata.mode).toBe("planning")
+  expect(metadata.settings.catalog).toEqual([
+    {
+      id: expect.stringMatching(/^cli-/),
+      name: "Local agent",
+      executable: "local-agent",
+      args: "--model={model}",
+      models: ["small-model"],
+      defaultModel: "small-model",
+    },
+  ])
+})
 
 test("new-session project picker and provider tip show keyboard focus", async ({ page }) => {
   await openDraft(page, { name: "DraftFocus", provider: NO_PROVIDER })

@@ -11,12 +11,20 @@ import { NewSessionView } from "./view"
 import { createNewSessionWorkspaceController } from "./workspace/controller"
 import { useNewSessionCommands } from "./commands"
 import { createDraftMcpControls } from "./mcp"
+import { useData, useServer } from "@/runtime/server/current"
+import { useSettings } from "@/settings/model"
+import { Herdr } from "@opencode/schema/herdr"
+import { herdrMembership } from "@/herdr/session"
 
 /** The draft-only Session page. Submitting promotes the draft into a real Session. */
 export default function NewSessionPage(props: { draftId: string }) {
   const [search, setSearch] = useSearchParams<{ draftId?: string; prompt?: string }>()
+
   const tabs = useTabs()
   const layout = useLayout()
+  const data = useData()
+  const server = useServer()
+  const settings = useSettings()
 
   const draftTab = createMemo(() =>
     tabs.store.find((tab): tab is DraftTab => tab.type === "draft" && tab.draftID === search.draftId),
@@ -35,6 +43,27 @@ export default function NewSessionPage(props: { draftId: string }) {
 
   const start = tabs.state(tabs.draft(props.draftId), "new-session-start", createNewSessionStartStore)
 
+  const herdrAvailable = () => {
+    const path = workspace.selection.value()
+    const directory = path === "main" || path === "create" ? workspace.project.root() : path
+    const draftDirectory = draftTab()?.directory
+    const enabled = data.location.flags.list(directory ? { directory } : undefined)?.herdr
+
+    return (
+      enabled ??
+      data.location.flags.list(draftDirectory ? { directory: draftDirectory } : undefined)?.herdr ??
+      data.location.flag("herdr")
+    )
+  }
+
+  const herdrSettings = () => settings.herdr.get(server.key)
+
+  const herdrMode = () => {
+    const id = draftTab()?.herdrMode
+
+    if (id === "planning" || id === "programming" || Herdr.customPersona(herdrSettings(), id)) return id
+  }
+
   const mcp = createDraftMcpControls({
     draftID: props.draftId,
     worktree: workspace.selection.value,
@@ -49,12 +78,18 @@ export default function NewSessionPage(props: { draftId: string }) {
     submitted: workspace.selection.remember,
     mcp,
     start,
+    herdr: () => (herdrAvailable() ? herdrMembership(herdrSettings(), herdrMode()) : undefined),
+    coordinator: () => (herdrAvailable() && herdrMode() ? Herdr.coordinator(herdrSettings()) : undefined),
   })
 
   const model = createComposerModel(composer.adapter)
-  useComposerCommands({ model: composer.model })
+
+  const setHerdr = (mode?: Herdr.Selection) => tabs.updateDraft(props.draftId, { herdrMode: mode })
+
+  useComposerCommands({ model: composer.model, fixedModel: composer.fixedModel })
 
   const project = createPromptProjectController({ controls: composer.project })
+
   const location = useNewSessionLocationDialog({ project, workspace, onDone: model.restoreFocus })
 
   useNewSessionCommands({
@@ -113,7 +148,13 @@ export default function NewSessionPage(props: { draftId: string }) {
     <div class="relative size-full overflow-hidden flex flex-col">
       {suspendUntilPromptReady()}
       <div class="flex-1 min-h-0 flex flex-col gap-2 px-[var(--shell-inline-inset,8px)] pb-[var(--shell-bottom-inset,8px)] pt-[var(--shell-top-inset,8px)]">
-        <NewSessionView composer={model} project={project} workspace={workspace} location={location} />
+        <NewSessionView
+          composer={model}
+          project={project}
+          workspace={workspace}
+          location={location}
+          herdr={herdrAvailable() ? { mode: herdrMode, personas: herdrSettings()?.personas, set: setHerdr } : undefined}
+        />
       </div>
     </div>
   )

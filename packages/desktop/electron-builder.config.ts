@@ -7,6 +7,7 @@ import { NativeArch } from "../../script/native-arch"
 import { DESKTOP_NATIVE_ENGLISH } from "@opencode/app/i18n/desktop-native"
 import { CLI_BINARIES, getCurrentCli, nodePtyPackage } from "./script/utils"
 import { previewBinding, verifyPreviewBinding } from "./script/preview-binding"
+import { herdrRelease, isHerdrRelease } from "./src/shared/herdr-release"
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -234,15 +235,17 @@ const getBase = (appId: string): Configuration => {
 
 export function getConfig() {
   const channel = resolveChannel()
-  const appId = APP_IDS[channel]
+  const candidate = isHerdrRelease(process.env.OPENCODE_VERSION)
+  const appId = candidate ? herdrRelease.appID : APP_IDS[channel]
   const base = getBase(appId)
 
-  switch (channel) {
+  switch (candidate ? "dev" : channel) {
     case "dev": {
       return {
         ...base,
         appId,
-        productName: "OpenCode Dev",
+        productName: candidate ? herdrRelease.appName : "OpenCode Dev",
+        ...(candidate && { protocols: [] }),
         publish: {
           provider: "generic",
           url: "https://opencode.ai/update/api/dev/desktop/opencode/",

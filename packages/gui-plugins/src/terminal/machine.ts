@@ -100,7 +100,7 @@ export type Event =
   /** The server sent a terminal's new info. */
   | { readonly type: "terminal.updated"; readonly sessionID: string; readonly terminal: PersistentPtyInfo }
   /** The user asks for a new terminal. A request while one is being created joins it. */
-  | { readonly type: "create.requested"; readonly sessionID: string }
+  | { readonly type: "create.requested"; readonly sessionID: string; readonly herdr?: boolean }
   | {
       readonly type: "create.succeeded"
       readonly sessionID: string
@@ -166,6 +166,7 @@ export type Command =
       readonly sessionID: string
       readonly attempt: number
       readonly known: readonly PersistentPtyInfo[] | undefined
+      readonly herdr?: boolean
     }
   | { readonly type: "close-terminal"; readonly sessionID: string; readonly ptyID: string; readonly attempt: number }
   | {
@@ -457,7 +458,13 @@ function mutate(state: Active, event: Event): Transition | undefined {
     const attempt = state.issued + 1
 
     return changed(withMutations({ ...state, issued: attempt }, sessionID, { ...current, creating: attempt }), [
-      { type: "create-terminal", sessionID, attempt, known: known(state, sessionID) },
+      {
+        type: "create-terminal",
+        sessionID,
+        attempt,
+        known: known(state, sessionID),
+        ...(event.herdr && { herdr: true }),
+      },
     ])
   }
 

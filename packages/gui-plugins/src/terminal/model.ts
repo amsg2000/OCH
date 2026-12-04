@@ -94,7 +94,11 @@ export function createTerminalModel(input: {
 
   const creates = new Map<
     string,
-    { request: number; done: { promise: Promise<string | undefined>; resolve: (id: string | undefined) => void } }
+    {
+      request: number
+      herdr: boolean
+      done: { promise: Promise<string | undefined>; resolve: (id: string | undefined) => void }
+    }
   >()
 
   const dispatch = (server: ServerRef, event: Event) => {
@@ -321,6 +325,26 @@ export function createTerminalModel(input: {
       command.known ??
       (await server.client.experimental.persistentPty.list({ sessionID: target.id }, { signal }).catch(() => []))
 
+    if (command.herdr) {
+      const picker = known.find(
+        (terminal) => terminal.status === "running" && terminal.command === "hc" && terminal.title === "Herdr",
+      )
+
+      if (picker) return picker
+
+      return server.client.experimental.persistentPty.create(
+        {
+          sessionID: target.id,
+          command: "hc",
+          args: [],
+          cwd: server.data.session.get(target.id)?.location.directory ?? target.location?.directory,
+          title: "Herdr",
+          env: { HC_SESSION: "opencode-herdr" },
+        },
+        { signal },
+      )
+    }
+
     const used = new Set(known.flatMap((info) => titleNumber(info.title) ?? []))
     const number = Array.from({ length: used.size + 1 }, (_, index) => index + 1).find((n) => !used.has(n)) ?? 1
 
@@ -536,14 +560,20 @@ export function createTerminalModel(input: {
        * Creates a terminal and selects it; resolves its id, or undefined when the server refuses. A request while one
        * is being created joins it and resolves the same id.
        */
-      new() {
+      new(herdr = false): Promise<string | undefined> {
+        if (lifetime.signal.aborted) return Promise.resolve(undefined)
+
         const target = session()
+        const inFlight = creates.get(key)
+
+        if (inFlight && inFlight.herdr !== herdr) return inFlight.done.promise.then(() => this.new(herdr))
+
         const request = dispatchFocus({ type: "request.pending", session: key, overlay: overlay() }).request
-        const done = creates.get(key)?.done ?? Promise.withResolvers<string | undefined>()
+        const done = inFlight?.done ?? Promise.withResolvers<string | undefined>()
 
         // The create can answer before dispatch returns, so its waiter is registered first.
-        creates.set(key, { request, done })
-        dispatch(target.server, { type: "create.requested", sessionID: target.id })
+        creates.set(key, { request, herdr, done })
+        dispatch(target.server, { type: "create.requested", sessionID: target.id, herdr })
 
         return done.promise
       },

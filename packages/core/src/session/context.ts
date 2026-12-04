@@ -16,9 +16,12 @@ import { FileMutation } from "../file-mutation.js"
 import { FileWrite } from "../file-write.js"
 import { Flag } from "../flag.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { FSUtil } from "@opencode/util/fs-util"
+import { Global } from "@opencode/util/global"
 import { InstructionDiscovery } from "../instruction-discovery.js"
 import { Instructions } from "../instructions/index.js"
 import { AgentInstructions } from "../instructions/agent.js"
+import { HerdrInstructions } from "../instructions/herdr.js"
 import { InstructionBuiltIns } from "../instructions/builtins.js"
 import { Location } from "../location.js"
 import { MachineInstructions } from "../machine/instructions.js"
@@ -32,6 +35,7 @@ import { modelTools } from "../tool/model-policy.js"
 import { WebSearch } from "../websearch.js"
 import { SessionCwd } from "./cwd.js"
 import { SessionCwdInstructions } from "./cwd-instructions.js"
+import { HerdrSession } from "./herdr.js"
 import { AgentNotFoundError } from "./error.js"
 import { SessionHistory } from "./history.js"
 import { InstructionEntry } from "./instruction-entry.js"
@@ -40,6 +44,8 @@ import { SessionModelRequest } from "./model-request.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
+
+const consultationTools = new Set(["read", "glob", "grep", "list", "skill", HerdrSession.tool])
 
 export interface Selection {
   readonly session: SessionSchema.Info
@@ -98,6 +104,8 @@ const layer = Layer.effect(
     const entries = yield* InstructionEntry.Service
     const flags = yield* Flag.Service
     const environment = yield* Environment.Service
+    const fs = yield* FSUtil.Service
+    const global = yield* Global.Service
     const location = yield* Location.Service
     const sessionCwd = yield* SessionCwd.make
     const cwdInstructions = yield* SessionCwdInstructions.Service
@@ -166,8 +174,14 @@ const layer = Layer.effect(
       yield* mcpTools.flush
       const agent = yield* agents.select(session.agent)
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
+      const herdr = HerdrSession.membership(session)
+      const consultation = herdr?.consultation !== undefined
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
-      const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
+      const policy = Permission.Policy.fromRules(
+        agent.info.permissions,
+        session.permissions ?? [],
+        consultation ? [{ action: "execute", resource: "*", effect: "deny" }] : [],
+      )
       const [selected, hasWebSearch, fullCodeMode, opencodeApi, agentsFlag, agentsImplementation] = yield* Effect.all(
         [
           models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
@@ -179,11 +193,19 @@ const layer = Layer.effect(
         ],
         { concurrency: "unbounded" },
       )
-      // The flag alone isn't enough: the plugin that runs agent() and llm() registers only if it was on at startup.
-      const codeModeAgents = agentsFlag && agentsImplementation !== undefined
+      const herdrEnabled = herdr !== undefined && flags.current().herdr.enabled
+      // The Herdr tool reuses each role's native worker session across assignments.
+      const codeModeAgents = !herdrEnabled && agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
       const mode = { full: fullCodeMode && Tool.codeModeAvailable(policy), agents: codeModeAgents }
+      const toolPolicy = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full })
+      if (!herdrEnabled) toolPolicy.hidden.add(HerdrSession.tool)
+      if (!herdrEnabled || !HerdrSession.canRequestPlanning(herdr)) toolPolicy.hidden.add(HerdrSession.planTool)
+      if (herdrEnabled) {
+        toolPolicy.hidden.add("subagent")
+        if (herdr.worker) toolPolicy.hidden.add("question")
+      }
       const tools = yield* registry.snapshot(policy, {
         mode,
         services,
@@ -194,7 +216,7 @@ const layer = Layer.effect(
         ).pipe(Context.add(Location.Service, location)),
         agents: Context.make(CodeModeAgents.Service, agentRunner),
         // An agent that can't run `execute` (such as explore) keeps every tool direct, so give it the flag-off policy.
-        tools: modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full }),
+        tools: consultation ? { ...toolPolicy, only: consultationTools } : toolPolicy,
       })
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(
@@ -230,6 +252,9 @@ const layer = Layer.effect(
           loaded.builtins,
           loaded.cwd,
           loaded.entries,
+          herdrEnabled
+            ? HerdrInstructions.make(herdr, environment.local ? { fs, data: global.data } : undefined)
+            : Instructions.empty,
           // Last: it changes whenever the user switches agents, so the sources above stay cached.
           AgentInstructions.make(agent.info),
         ]),
@@ -288,6 +313,8 @@ export const node = makeLocationNode({
     FileMutation.node,
     FileWrite.node,
     Flag.node,
+    FSUtil.node,
+    Global.node,
     InstructionBuiltIns.node,
     InstructionDiscovery.node,
     InstructionEntry.node,

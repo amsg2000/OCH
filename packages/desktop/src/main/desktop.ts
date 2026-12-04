@@ -1,4 +1,4 @@
-import { NodeFileSystem, NodePath, NodeRuntime } from "@effect/platform-node"
+import { NodeFileSystem, NodePath } from "@effect/platform-node"
 import { app } from "electron"
 import { Effect, Layer } from "effect"
 import { Plugins } from "./plugin"
@@ -40,13 +40,18 @@ const runIpc = Effect.fn("Desktop.runIpc")(function* () {
   })
 })
 
-runIpc().pipe(
-  Effect.provide(Ipc.layer),
-  Effect.provide(BackgroundService.layer),
-  Effect.provide(DesktopCli.layer),
-  Effect.provide(DesktopInitialization.layer),
-  Effect.provide(ApplicationLifecycle.layer),
-  Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer)),
-  Effect.scoped,
-  NodeRuntime.runMain,
-)
+// ApplicationLifecycle owns SIGINT and SIGTERM so shell quits can finish the service shutdown.
+Effect.runPromise(
+  runIpc().pipe(
+    Effect.provide(Ipc.layer),
+    Effect.provide(BackgroundService.layer),
+    Effect.provide(DesktopCli.layer),
+    Effect.provide(DesktopInitialization.layer),
+    Effect.provide(ApplicationLifecycle.layer),
+    Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer)),
+    Effect.scoped,
+  ),
+).catch((error) => {
+  console.error(error)
+  app.exit(1)
+})

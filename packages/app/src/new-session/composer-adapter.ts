@@ -1,6 +1,8 @@
 import { Predicate } from "effect"
 import { base64Encode } from "@opencode/util/encode"
 import { Session } from "@opencode/schema/session"
+import { Herdr } from "@opencode/schema/herdr"
+import type { Model } from "@opencode/schema/model"
 import { createMemo, createSignal, onCleanup, startTransition, untrack } from "solid-js"
 import type { ComposerSession, NewSessionComposerAdapter } from "@/composer/adapter"
 import { useComposerState } from "@/composer/persistence"
@@ -83,6 +85,8 @@ export function createNewSessionComposerAdapter(props: {
   submitted: () => void
   mcp: DraftMcpControls
   start: NewSessionStartStore
+  herdr?: () => Herdr.Membership | undefined
+  coordinator?: () => Model.Ref | undefined
 }) {
   const prompt = useComposerState()
   const state = prompt.capture()
@@ -92,8 +96,15 @@ export function createNewSessionComposerAdapter(props: {
   const serverSDK = useServerSDK()
   const tabs = useTabs()
   const language = useLanguage()
-  const model = createComposerModelSelection({ agent: () => local.agent.current() })
-  const controls = createComposerControls({ model })
+
+  const fixedModel = () => {
+    const ref = props.coordinator?.()
+
+    if (ref) return { providerID: ref.providerID, modelID: ref.id, variant: ref.variant }
+  }
+
+  const model = createComposerModelSelection({ agent: () => local.agent.current(), fixed: fixedModel })
+  const controls = createComposerControls({ model, fixed: () => !!fixedModel() })
 
   const adapter: NewSessionComposerAdapter = {
     kind: "new-session",
@@ -106,6 +117,7 @@ export function createNewSessionComposerAdapter(props: {
       const projectDirectory = props.root()
       const worktree = props.worktree()
       const directory = worktree === "main" ? projectDirectory : worktree
+      const herdr = props.herdr?.()
       const sessionID = Session.ID.create()
       const settled = Promise.withResolvers<Started>()
 
@@ -205,6 +217,7 @@ export function createNewSessionComposerAdapter(props: {
                       variant: selection.variant,
                     },
                     location: { directory: effect.directory },
+                    ...(herdr && { metadata: { herdr } }),
                   })
                   .request.then(
                     () => {
@@ -290,6 +303,7 @@ export function createNewSessionComposerAdapter(props: {
     adapter,
     project: createComposerProjectControls({ draftId: props.draftID, worktree: props.worktree }),
     model,
+    fixedModel: () => !!fixedModel(),
     ready: prompt.ready,
   }
 }

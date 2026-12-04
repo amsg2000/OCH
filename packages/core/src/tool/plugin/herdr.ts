@@ -1,0 +1,323 @@
+export * as HerdrTool from "./herdr.js"
+
+import { ToolFailure } from "@opencode/ai/effect"
+import type { Context } from "@opencode/plugin/effect/plugin"
+import { Agent } from "@opencode/schema/agent"
+import { Herdr } from "@opencode/schema/herdr"
+import { SessionMessage } from "@opencode/schema/session-message"
+import { AppProcess } from "@opencode/util/process"
+import { FSUtil } from "@opencode/util/fs-util"
+import { Global } from "@opencode/util/global"
+import { Effect, Option, Schema } from "effect"
+import { Environment } from "../../environment/index.js"
+import { Flag } from "../../flag.js"
+import { HerdrInstructions } from "../../instructions/herdr.js"
+import { Job } from "../../job.js"
+import { Permission } from "../../permission.js"
+import { Session } from "../../session.js"
+import { HerdrSession } from "../../session/herdr.js"
+import { SubagentJob } from "../../session/subagent-job.js"
+import { toolFailure } from "../runtime.js"
+
+export const name = HerdrSession.tool
+const workerAgent = Agent.ID.make("general")
+const address = Schema.Union([Schema.Literal("coordinator"), Herdr.Worker])
+const messageText = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(8000))
+const inputSchema = Schema.Struct({ to: address, message: messageText })
+const decodePeer = Schema.decodeUnknownOption(Schema.fromJsonString(inputSchema))
+const peerPrefix = "\nHERDR_PEER "
+const planningInput = Schema.Struct({ blocker: messageText })
+
+export const Plugin = {
+  id: "opencode.tool.herdr",
+  effect: Effect.fn("HerdrTool.Plugin")(function* (ctx: Context) {
+    const flags = yield* Flag.Service
+    const sessions = yield* Session.Service
+    const jobs = yield* Job.Service
+    const subagents = yield* SubagentJob.Service
+    const permission = yield* Permission.Service
+    const environment = yield* Environment.Service
+    const processes = yield* AppProcess.Service
+    const fs = yield* FSUtil.Service
+    const global = yield* Global.Service
+    const planning = (sessionID: Session.ID) =>
+      jobs.runningBackground.pipe(
+        Effect.map((running) =>
+          running.find(
+            (item) =>
+              item.kind === "subagent" &&
+              item.parentSessionID === sessionID &&
+              item.agent === HerdrSession.planningAgent,
+          ),
+        ),
+      )
+
+    yield* ctx.tool
+      .transform((editor) => {
+        if (!flags.current().herdr.enabled) return
+        editor.add({
+          name,
+          description:
+            "Address a task, clarification or question to a member of your active Herdr team by their worker ID, or coordinator. Native workers report asynchronously. A subscription CLI worker replies in the tool result.",
+          input: inputSchema,
+          output: Schema.String,
+          options: { codemode: false },
+          execute: (input, context) =>
+            Effect.gen(function* () {
+              const caller = yield* sessions.get(context.sessionID)
+              const member = HerdrSession.membership(caller)
+              if (!member || !flags.current().herdr.enabled)
+                return yield* new ToolFailure({
+                  message: "Herdr is not enabled for this session",
+                })
+              const sender = member.worker ?? "coordinator"
+              const coordinator = member.worker && caller.parentID ? yield* sessions.get(caller.parentID) : caller
+              const team = HerdrSession.membership(coordinator)
+              if (
+                !team ||
+                team.worker ||
+                team.mode !== member.mode ||
+                team.activation !== member.activation ||
+                coordinator.projectID !== caller.projectID
+              )
+                return yield* new ToolFailure({
+                  message: "The Herdr team is unavailable",
+                })
+              if (HerdrSession.behavior(team) === "programming" && (yield* planning(coordinator.id)))
+                return yield* new ToolFailure({ message: "Planning is reviewing the blocker. Wait for the decision." })
+              const profile = HerdrSession.profile(team)
+              const mode = HerdrSession.behavior(team)
+              const label = JSON.stringify(HerdrSession.label(team))
+
+              const deliver = Effect.fnUntraced(function* (
+                from: string,
+                target: typeof inputSchema.Type,
+                allowPeer: boolean,
+              ): Effect.fn.Return<string, unknown> {
+                if (from === target.to)
+                  return yield* new ToolFailure({
+                    message: "Choose another team member",
+                  })
+                const persona = profile.workers.find((worker) => worker.id === target.to)
+                if (target.to !== "coordinator" && !persona)
+                  return yield* new ToolFailure({
+                    message: `The worker ${target.to} is not part of the active Herdr persona ${label}`,
+                  })
+
+                yield* permission.assert({
+                  action: name,
+                  resources: [target.to],
+                  save: [target.to],
+                  ...Permission.invocation(context),
+                })
+
+                const message = {
+                  text: `<herdr-message from="${from}" to="${target.to}">\n${target.message}\n</herdr-message>`,
+                  description: `Herdr message from ${from}`,
+                  metadata: {
+                    herdr: { from, to: target.to, sessionID: caller.id },
+                  },
+                }
+                if (!persona) {
+                  yield* sessions.synthetic({
+                    ...message,
+                    sessionID: coordinator.id,
+                  })
+                  return "Message delivered to the coordinator inbox."
+                }
+
+                if (persona.engine !== "opencode") {
+                  if (!environment.local)
+                    return yield* new ToolFailure({
+                      message: "Subscription CLI workers require a local server workspace",
+                    })
+                  const cli = team.settings.catalog?.find((item) => item.id === Herdr.cliID(persona))
+                  if ((team.settings.catalog || persona.engine === "custom") && !cli)
+                    return yield* new ToolFailure({
+                      message: "This worker's CLI tool is missing from the Herdr catalog",
+                    })
+                  const { HerdrCli } = yield* Effect.promise(() => import("./herdr-cli.js"))
+                  const teammates = profile.workers
+                    .filter((worker) => worker.id !== persona.id)
+                    .map((worker) => worker.id)
+                  const prompt = [
+                    `You are worker ${persona.id}${persona.name ? ` (${JSON.stringify(persona.name)})` : ""} for the active Herdr persona ${label}. Work on this assignment only.`,
+                    mode === "planning" &&
+                      "Analyze and review plans. Leave implementation to a separate Programming session.",
+                    mode === "programming" &&
+                      "If implementation is blocked by a design or requirement decision, report the blocker, attempted work and exact question to the coordinator, then stop.",
+                    "Return a concise result with any blockers. If the user's decision is needed, return the exact question and stop.",
+                    allowPeer &&
+                      teammates.length > 0 &&
+                      `To send a clarification directly to one teammate (${teammates.join(", ")}), put HERDR_PEER followed by one JSON object with keys to and message on its own final line. Use this only if the assignment needs a peer's input.`,
+                    yield* HerdrInstructions.persona(persona, { fs, data: global.data }),
+                    message.text,
+                  ]
+                    .filter(Boolean)
+                    .join("\n\n")
+                  const run = HerdrCli.run({
+                    worker: { ...persona, engine: persona.engine },
+                    cli,
+                    mode,
+                    directory: coordinator.location.directory,
+                    prompt,
+                    processes,
+                  })
+                  const answer = yield* context.cancel
+                    ? Effect.raceFirst(
+                        run,
+                        context.cancel.pipe(
+                          Effect.andThen(
+                            Effect.fail(
+                              new ToolFailure({
+                                message: "Herdr worker was stopped",
+                              }),
+                            ),
+                          ),
+                        ),
+                      )
+                    : run
+                  const peerIndex = allowPeer ? answer.lastIndexOf(peerPrefix) : -1
+                  const peer =
+                    peerIndex < 0
+                      ? undefined
+                      : Option.getOrUndefined(decodePeer(answer.slice(peerIndex + peerPrefix.length)))
+                  if (!peer || peer.to === "coordinator") return `Herdr ${persona.id} (${persona.engine}):\n${answer}`
+                  const delivery = yield* deliver(persona.id, peer, false).pipe(
+                    Effect.mapError(toolFailure("Unable to deliver peer message")),
+                    Effect.catch((error) => Effect.succeed(error.message)),
+                  )
+                  return `Herdr ${persona.id} (${persona.engine}):\n${answer.slice(0, peerIndex)}\n\nHerdr peer delivery to ${peer.to}:\n${delivery}`
+                }
+
+                const worker = persona.id
+                const id = HerdrSession.workerID(coordinator.id, worker, team.activation)
+                const existing = yield* sessions
+                  .get(id)
+                  .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.succeed(undefined)))
+                if (!existing && from !== "coordinator")
+                  return yield* new ToolFailure({
+                    message: `The ${worker} has not started. Ask the coordinator to assign them a task.`,
+                  })
+                if (
+                  existing &&
+                  (existing.parentID !== coordinator.id || HerdrSession.membership(existing)?.worker !== worker)
+                )
+                  return yield* new ToolFailure({
+                    message: `The ${worker} session is unavailable`,
+                  })
+                if (!existing)
+                  yield* sessions.create({
+                    id,
+                    parentID: coordinator.id,
+                    title: `Herdr ${persona.name?.trim() || worker}`,
+                    agent: workerAgent,
+                    model: persona.model ?? coordinator.model,
+                    ...(team.consultation && { permissions: coordinator.permissions }),
+                    metadata: {
+                      ...coordinator.metadata,
+                      herdr: { ...team, worker },
+                    },
+                  })
+                if (from !== "coordinator") {
+                  yield* sessions.synthetic({ ...message, sessionID: id })
+                  return `Message delivered to the ${worker} inbox (${id}).`
+                }
+                const running =
+                  existing && ((yield* sessions.active).has(id) || (yield* jobs.get(id))?.status === "running")
+                yield* sessions.synthetic({
+                  ...message,
+                  sessionID: id,
+                  resume: !!running,
+                })
+                yield* subagents.start({
+                  kind: "subagent",
+                  parentSessionID: coordinator.id,
+                  childSessionID: id,
+                  agent: worker,
+                  description: `Herdr ${persona.name?.trim() || worker}`,
+                })
+                return `Message delivered to the ${worker} inbox (${id}).`
+              })
+
+              return { output: yield* deliver(sender, input, true) }
+            }).pipe(Effect.mapError(toolFailure("Unable to deliver Herdr message"))),
+        })
+        editor.add({
+          name: HerdrSession.planTool,
+          description:
+            "Pause Programming and request a read-only Planning consultation. Give the exact blocker, relevant paths and the decision needed. The report automatically returns to this conversation.",
+          input: planningInput,
+          output: Schema.String,
+          options: { permission: name, codemode: false },
+          execute: (input, context) =>
+            Effect.gen(function* () {
+              const coordinator = yield* sessions.get(context.sessionID)
+              const member = HerdrSession.membership(coordinator)
+              if (!flags.current().herdr.enabled || !member || !HerdrSession.canRequestPlanning(member))
+                return yield* new ToolFailure({ message: "Planning consultations are for Programming coordinators" })
+              const model = member.settings.coordinator ?? coordinator.model
+              if (!model) return yield* new ToolFailure({ message: "Select the shared Herdr coordinator model first" })
+
+              const waiting = "Planning is reviewing the blocker. Programming resumes when its report arrives."
+              if (yield* planning(coordinator.id)) return { output: waiting }
+
+              yield* permission.assert({
+                action: name,
+                resources: ["planning"],
+                save: ["planning"],
+                ...Permission.invocation(context),
+              })
+              const childID = HerdrSession.planningID(coordinator.id, context.messageID)
+              const previous = yield* sessions
+                .get(childID)
+                .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.succeed(undefined)))
+              if (previous && (previous.parentID !== coordinator.id || !HerdrSession.membership(previous)?.consultation))
+                return yield* new ToolFailure({ message: "The Herdr planning session is unavailable" })
+              if (previous?.time.idle) return { output: waiting }
+
+              const profile = member.planning?.profile ?? Herdr.profile(undefined, "planning")
+              const catalog = member.planning?.catalog
+              // Arbitrary CLI adapters have no enforced planning mode. Built-in CLI workers use their read-only modes.
+              const planningProfile = { ...profile, workers: profile.workers.filter((worker) => worker.engine !== "custom") }
+              const description = "Herdr planning consultation"
+              yield* Effect.gen(function* () {
+                if (!previous)
+                  yield* sessions.create({
+                    id: childID,
+                    parentID: coordinator.id,
+                    title: description,
+                    agent: workerAgent,
+                    model,
+                    permissions: coordinator.permissions,
+                    metadata: {
+                      herdr: {
+                        mode: "planning",
+                        consultation: context.messageID,
+                        settings: { coordinator: model, planning: planningProfile, ...(catalog && { catalog }) },
+                      },
+                    },
+                  })
+                yield* context.progress({ sessionID: childID, status: "running" })
+                yield* sessions.synthetic({
+                  id: SessionMessage.ID.make(childID.replace(/^ses_/, "msg_")),
+                  sessionID: childID,
+                  text: input.blocker,
+                  description,
+                  resume: false,
+                })
+                yield* subagents.start({
+                  kind: "subagent",
+                  parentSessionID: coordinator.id,
+                  childSessionID: childID,
+                  agent: HerdrSession.planningAgent,
+                  description,
+                })
+              }).pipe(Effect.uninterruptible)
+              return { output: waiting }
+            }).pipe(Effect.mapError(toolFailure("Unable to request Herdr planning"))),
+        })
+      })
+      .pipe(Effect.orDie)
+  }),
+}

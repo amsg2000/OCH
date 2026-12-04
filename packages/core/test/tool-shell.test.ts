@@ -22,6 +22,7 @@ import { TestClock } from "effect/testing"
 import { ToolFailure } from "@opencode/ai/effect"
 import { CodeMode, Tool } from "@opencode/codemode"
 import { Money } from "@opencode/schema/money"
+import { AppProcess } from "@opencode/util/process"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
@@ -248,7 +249,7 @@ const fakeDaemonLayer = AppNodeBuilder.build(nodes, [
           }),
         ),
       ),
-      deps: [Bus.node, Global.node],
+      deps: [Bus.node, Global.node, AppProcess.node],
     }),
   ),
 ])

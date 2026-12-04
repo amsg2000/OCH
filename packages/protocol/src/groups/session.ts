@@ -355,7 +355,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           }),
         }),
         success: HttpApiSchema.NoContent,
-        error: [SessionNotFoundError, LocationNotFoundError],
+        error: [SessionNotFoundError, LocationNotFoundError, SessionBusyError],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "session.update",

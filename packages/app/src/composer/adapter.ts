@@ -18,6 +18,7 @@ export type ComposerControls = {
   }
   model: {
     selection: ModelSelection
+    fixed?: boolean
     providerName?: string
     label?: ComposerModelLabel
     paid: boolean

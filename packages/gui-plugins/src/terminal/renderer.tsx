@@ -57,8 +57,8 @@ const setup: Plugin.Setup<typeof Terminal> = (ctx) => {
 
   // `new` selects the terminal and asks it to take focus, unless the user moved on while it was created. Then opening
   // its tab, which asks for focus again, gives that up.
-  const create = (session: MountedSession, terminal: TerminalSession) =>
-    void terminal.new().then((id) => {
+  const create = (session: MountedSession, terminal: TerminalSession, herdr = false) =>
+    void terminal.new(herdr).then((id) => {
       if (!id || ctx.signal.aborted) return
       const focused = terminal.focusRequested(id)
 
@@ -66,6 +66,8 @@ const setup: Plugin.Setup<typeof Terminal> = (ctx) => {
 
       if (!focused) terminal.cancelFocus()
     })
+
+  const isHerdr = (session: SessionRef) => !!session.server.data.session.get(session.id)?.metadata?.herdr
 
   ctx.add(BuiltinSlot, {
     at: "session.location.branch.menu",
@@ -75,9 +77,38 @@ const setup: Plugin.Setup<typeof Terminal> = (ctx) => {
           <Icon name="terminal" class="text-v2-icon-icon-muted" />
           {ctx.t("location.open")}
         </Menu.Item>
+        <Show when={isHerdr(input.session)}>
+          <Menu.Item onSelect={() => create(input.session, model.load(input.session), true)}>
+            <Icon name="terminal" class="text-v2-icon-icon-muted" />
+            {ctx.t("command.herdr")}
+          </Menu.Item>
+        </Show>
       </Show>
     ),
   })
+
+  const herdrEnabled = () => {
+    const session = sessions.current()
+
+    return !!session && isHerdr(session) && enabled()
+  }
+
+  ctx.add(
+    Command,
+    (): Command => ({
+      id: "herdr",
+      title: ctx.t("command.herdr"),
+      group: ctx.t("command.category"),
+      section: "terminal",
+      enabled: herdrEnabled(),
+      run() {
+        if (!herdrEnabled()) return
+        const target = current()
+
+        if (target) create(target.session, target.terminal, true)
+      },
+    }),
+  )
 
   ctx.add(
     Command,

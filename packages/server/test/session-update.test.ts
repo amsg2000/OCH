@@ -1,20 +1,24 @@
 import { expect } from "bun:test"
+import { SessionExecution } from "@opencode/core/session/execution"
 import { Session } from "@opencode/schema/session"
-import { Effect, Schema } from "effect"
+import { Effect, Layer, Ref, Schema } from "effect"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
 
 const SessionResponse = Schema.Struct({ data: Schema.toEncoded(Session.Info) })
 const SessionsResponse = Schema.Struct({ data: Schema.Array(Schema.toEncoded(Session.Info)) })
 
-const makeRequest = Effect.fn(function* () {
-  const handler = yield* ServerFetch.make({
-    app: { version: "test" },
-    database: { path: ":memory:" },
-    fs: { filewatcher: false },
-    models: { fetch: false },
-  })
-  return (path: string, method: string, body?: unknown) =>
+const makeRequest = Effect.fn(function* (boot?: Parameters<typeof ServerFetch.make>[1]) {
+  const handler = yield* ServerFetch.make(
+    {
+      app: { version: "test" },
+      database: { path: ":memory:" },
+      fs: { filewatcher: false },
+      models: { fetch: false },
+    },
+    boot,
+  )
+  return (path: string, method: string, body?: unknown, expectedStatus = method === "PATCH" ? 204 : 200) =>
     Effect.promise(async () => {
       const response = await handler(
         new Request(`http://opencode.local${path}`, {
@@ -23,10 +27,40 @@ const makeRequest = Effect.fn(function* () {
           body: body === undefined ? undefined : JSON.stringify(body),
         }),
       )
-      expect(response.status).toBe(method === "PATCH" ? 204 : 200)
+      expect(response.status).toBe(expectedStatus)
       return response.status === 204 ? undefined : response.json()
     })
 })
+
+it.live("rejects a Herdr team change while the session or a worker is active", () =>
+  Effect.gen(function* () {
+    const active = yield* Ref.make<ReadonlySet<Session.ID>>(new Set())
+    const execution = Layer.effect(
+      SessionExecution.Service,
+      SessionExecution.Service.pipe(Effect.map((service) => ({ ...service, active: Ref.get(active) }))),
+    ).pipe(Layer.provide(SessionExecution.noopLayer))
+    const request = yield* makeRequest({ overrides: [SessionExecution.node.replace(execution)] })
+    const session = Schema.decodeUnknownSync(SessionResponse)(yield* request("/api/session", "POST", {})).data
+    const worker = Schema.decodeUnknownSync(SessionResponse)(
+      yield* request("/api/session", "POST", { parentID: session.id }),
+    ).data
+    const route = `/api/session/${session.id}`
+    const metadata = { herdr: { mode: "planning", settings: { planning: { workers: [] } } } }
+
+    for (const id of [session.id, worker.id]) {
+      yield* Ref.set(active, new Set([Session.ID.make(id)]))
+      expect(yield* request(route, "PATCH", { metadata }, 409)).toMatchObject({
+        _tag: "SessionBusyError",
+        sessionID: session.id,
+      })
+    }
+    expect(Schema.decodeUnknownSync(SessionResponse)(yield* request(route, "GET")).data.metadata).toBeUndefined()
+
+    yield* Ref.set(active, new Set())
+    yield* request(route, "PATCH", { metadata })
+    expect(Schema.decodeUnknownSync(SessionResponse)(yield* request(route, "GET")).data.metadata).toEqual(metadata)
+  }).pipe(Effect.scoped),
+)
 
 it.live("updates session metadata through PATCH", () =>
   Effect.gen(function* () {

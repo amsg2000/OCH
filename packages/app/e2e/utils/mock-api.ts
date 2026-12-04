@@ -428,6 +428,13 @@ const Group = HttpApiGroup.make("mock")
     }),
   )
   .add(
+    HttpApiEndpoint.post("sessionMove", "/api/session/:sessionID/move", {
+      params: SessionParams,
+      payload: Schema.Struct({ directory: Schema.String }),
+      success: NoContent,
+    }),
+  )
+  .add(
     HttpApiEndpoint.delete("sessionRemove", "/api/session/:sessionID", {
       params: SessionParams,
       success: NoContent,

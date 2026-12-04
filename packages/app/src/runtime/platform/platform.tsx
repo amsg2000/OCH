@@ -4,6 +4,7 @@ import type { Accessor } from "solid-js"
 import type { DesktopMenuAction, DesktopZoomLevel } from "@/shell/commands/desktop-menu"
 import type { DraftStore } from "@/runtime/persistence/drafts"
 import type { Bridge } from "@opencode/plugin/gui/host"
+import type { Herdr } from "@opencode/schema/herdr"
 
 type PickerPaths = string | string[] | null
 
@@ -79,6 +80,9 @@ type PlatformBase = {
 
   /** Open a native file picker and return the selected paths without reading the files (desktop only) */
   openFilePathPickerDialog?(opts: OpenFilePathPickerOptions): Promise<string[] | null>
+
+  /** Copy a user-selected skill folder into the local OpenCode profile (desktop only). */
+  importHerdrSkill?(title: string): Promise<Herdr.SkillImport | null>
 
   /** Resolve the native source path for a desktop File. */
   getPathForFile?(file: File): string

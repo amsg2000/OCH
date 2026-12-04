@@ -23,6 +23,7 @@ export function createSessionComposerController(input: {
   const focus = useComposerFocus(input.sessionID)
   const region = createSessionComposerRegionController(input.dock)
   const [editor, setEditor] = createSignal<HTMLDivElement>()
+  const [changingContext, setChangingContext] = createSignal(false)
 
   const background = () => input.dock.state.background.steer(input.sessionID)
 
@@ -56,7 +57,7 @@ export function createSessionComposerController(input: {
     },
   })
 
-  const composer = createComposerModel(adapter, { queue })
+  const composer = createComposerModel(adapter, { queue, paused: changingContext })
   const editable = createMemo(() => region.showComposer() && !region.child())
   // This controller is recreated when a session becomes active, which is when its composer takes focus
   // (focus-machine.ts). It waits for the draft, the editor and any request dock or dialog to clear.
@@ -76,6 +77,8 @@ export function createSessionComposerController(input: {
     region,
     queue,
     composer,
+    changingContext,
+    setChangingContext,
     drop: {
       active: () => editable() && composer.state.drag === "active",
       input: () => composer.model.selection.current()?.capabilities.input,

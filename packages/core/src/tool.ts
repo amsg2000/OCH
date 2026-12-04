@@ -91,6 +91,7 @@ type Data = {
 export interface Policy {
   readonly hidden?: ReadonlySet<string>
   readonly direct?: ReadonlySet<string>
+  readonly only?: ReadonlySet<string>
 }
 
 export interface SnapshotOptions {
@@ -616,7 +617,7 @@ const layer = Layer.effect(
           const direct = new Map<string, Tool.Info>()
           const codemodeEntries: Array<[string, Tool.Info]> = []
           for (const [name, tool] of data.tools) {
-            if (hidden?.has(name)) continue
+            if (hidden?.has(name) || (options?.tools?.only && !options.tools.only.has(name))) continue
             if (PermissionPolicy.isActionDenied(policy, tool.options?.permission ?? name)) continue
             if (codeModeEnabled && defaultCodeMode(tool) && !keepDirect?.has(name)) {
               codemodeEntries.push([name, tool])

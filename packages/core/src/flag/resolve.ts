@@ -60,7 +60,7 @@ export function resolve(input: {
         ? [override, "env"]
         : configured !== undefined
           ? [configured, "config"]
-          : [!optInOnly && onByDefault(input.channel), "default"]
+          : [(key === "herdr" && input.channel === "herdr-rc") || (!optInOnly && onByDefault(input.channel)), "default"]
     return { enabled, source }
   })
 }

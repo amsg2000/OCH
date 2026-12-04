@@ -41,6 +41,7 @@ import { BaseBranchPicker } from "./workspace/selector"
 import { NewSessionBrickBreaker } from "./brick-breaker"
 import { NewSessionPinBoard } from "./pin-board"
 import { NewSessionWordmark } from "./wordmark"
+import { HerdrToggle, type HerdrSelection } from "@/herdr/toggle"
 import {
   createWordmarkState,
   selectBrickBreaker,
@@ -58,6 +59,7 @@ export function NewSessionView(props: {
   project: PromptProjectController
   workspace: NewSessionWorkspaceController
   location: ReturnType<typeof useNewSessionLocationDialog>
+  herdr?: HerdrSelection
 }) {
   const [onboarding, setOnboarding, , onboardingReady] = persisted(
     Persist.global("workspace-onboarding"),
@@ -123,6 +125,7 @@ export function NewSessionView(props: {
                       onboarding={onboardingReady() && !onboarding.used && props.workspace.bar.visible()}
                       onProjects={() => location()}
                       onWorktree={project().id && project().vcs === "git" ? () => location(project()) : undefined}
+                      herdr={props.herdr}
                     />
                   )}
                 </Show>
@@ -201,6 +204,7 @@ function NewSessionLocation(props: {
   onboarding: boolean
   onProjects: () => void
   onWorktree?: () => void
+  herdr?: HerdrSelection
 }) {
   const language = useLanguage()
   const command = useCommand()
@@ -374,6 +378,9 @@ function NewSessionLocation(props: {
                 </Tooltip>
               </Show>
             )}
+          </Show>
+          <Show when={props.herdr}>
+            {(herdr) => <HerdrToggle mode={herdr().mode} personas={herdr().personas} set={herdr().set} />}
           </Show>
         </div>
       </div>

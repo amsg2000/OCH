@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Swi
 import { Portal } from "solid-js/web"
 import { useLocation } from "@solidjs/router"
 import { uuid } from "@opencode/util/uuid"
+import { Herdr } from "@opencode/schema/herdr"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Icon } from "@opencode/ui/icon"
@@ -129,6 +130,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
   const settings = useSettings()
 
   const openSettings = useSettingsDialog()
+  const openHerdrSettings = useSettingsDialog("herdr")
   const dialog = useDialog()
   const location = useLocation()
   const mobile = createMediaQuery("(max-width: 767px)")
@@ -293,6 +295,20 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
             const session = routeSync.session
             const currentTab = routeSync.currentTab
             createNavigationSwitch(currentTab)
+
+            const herdrAvailable = () => {
+              if (Herdr.isRelease(platform.version) || Herdr.isDevelopment(platform.version)) return true
+
+              const tab = currentTab()
+              const server = tab?.server ?? layout.home.selection().server
+              const directory = tab?.type === "draft" ? tab.directory : session()?.location.directory
+
+              if (server && settings.herdr.get(server)) return true
+
+              const location = server ? global.serverCtx(server)?.data.location : undefined
+
+              return location?.flags.list(directory ? { directory } : undefined)?.herdr ?? location?.flag("herdr")
+            }
 
             makeEventListener(window, SESSION_TABS_REMOVED_EVENT, (event) => {
               const detail = readSessionTabsRemovedDetail(event)
@@ -852,6 +868,23 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                             {homeButton()}
                             <Show when={!settings.appearance.navigationPrototype()}>{searchButton()}</Show>
                             {automationsButton()}
+                            <Show when={herdrAvailable()}>
+                              <Tooltip placement="bottom" value={language.t("herdr.settings")} class="shrink-0">
+                                <IconButton
+                                  type="button"
+                                  variant="ghost-muted"
+                                  size="large"
+                                  class="!w-9 shrink-0"
+                                  icon={<Icon name="sliders" />}
+                                  onClick={openHerdrSettings}
+                                  aria-label={language.t("herdr.settings")}
+                                  aria-pressed={
+                                    layout.route().type === "settings" &&
+                                    new URLSearchParams(location.search).get("tab") === "herdr"
+                                  }
+                                />
+                              </Tooltip>
+                            </Show>
                           </div>
                         </Show>
 

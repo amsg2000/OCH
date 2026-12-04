@@ -19,23 +19,30 @@ const channels = [
   { channel: "prod", appId: "ai.opencode.desktop", feed: "latest" },
 ] as const
 
-function load(channel: string, target?: string): Configuration {
+function load(channel: string, target?: string, version?: string): Configuration {
   const previous = process.env.OPENCODE_CHANNEL
   const previousTarget = process.env.OPENCODE_TARGET
+  const previousVersion = process.env.OPENCODE_VERSION
   process.env.OPENCODE_CHANNEL = channel
 
   if (target !== undefined) process.env.OPENCODE_TARGET = target
   else delete process.env.OPENCODE_TARGET
+
+  if (version !== undefined) process.env.OPENCODE_VERSION = version
+  else delete process.env.OPENCODE_VERSION
 
   try {
     return getConfig()
   } finally {
     delete process.env.OPENCODE_CHANNEL
     delete process.env.OPENCODE_TARGET
+    delete process.env.OPENCODE_VERSION
 
     if (previous !== undefined) process.env.OPENCODE_CHANNEL = previous
 
     if (previousTarget !== undefined) process.env.OPENCODE_TARGET = previousTarget
+
+    if (previousVersion !== undefined) process.env.OPENCODE_VERSION = previousVersion
   }
 }
 
@@ -120,6 +127,15 @@ test.each(channels)("macOS bundle for $channel", ({ channel }) => {
     "NSRemovableVolumesUsageDescription",
   ])
     expect(config.mac?.extendInfo?.[key], key).toMatch(/\S/)
+})
+
+test("a Herdr candidate has a separate app identity and no OpenCode URL association", () => {
+  const config = load("prod", "darwin-arm64", "2.4.4-herdr.rc.1")
+
+  expect(config.appId).toBe("ai.opencode.desktop.herdr-rc")
+  expect(config.productName).toBe("OpenCode Herdr RC")
+  expect(config.protocols).toEqual([])
+  expect(config.extraMetadata?.version).toBe("2.4.4-herdr.rc.1")
 })
 
 test("the production Icon Composer package references its bundled artwork", async () => {

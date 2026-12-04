@@ -1,5 +1,7 @@
 import { Instance } from "@opencode/core/instance/service"
 import { Session } from "@opencode/core/session"
+import { SessionBackground } from "@opencode/core/session/background"
+import { Job } from "@opencode/core/job"
 import { SessionStats } from "@opencode/core/session/stats"
 import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
@@ -37,6 +39,7 @@ function missingForm(id: Form.ID) {
 export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handlers) =>
   Effect.gen(function* () {
     const session = yield* Session.Service
+    const jobs = yield* Job.Service
     const transfer = yield* SessionTransfer.Service
     const instructions = yield* InstructionEntry.Service
     const instances = yield* Instance.Service
@@ -240,6 +243,25 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         "session.update",
         Effect.fnUntraced(function* (ctx) {
           const info = yield* requireSession(ctx.params.sessionID)
+          if (
+            ctx.payload.metadata !== undefined &&
+            JSON.stringify(info.metadata?.herdr) !== JSON.stringify(ctx.payload.metadata.herdr)
+          ) {
+            const active = yield* session.active
+            if (
+              active.has(info.id) ||
+              (yield* SessionBackground.outstanding(
+                jobs,
+                {
+                  get: (id) =>
+                    session.get(id).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.succeed(undefined))),
+                },
+                info.id,
+                active,
+              )).length > 0
+            )
+              return yield* busySession(new Session.BusyError({ sessionID: info.id }))
+          }
           if (ctx.payload.title !== undefined) {
             if (ctx.payload.title) {
               yield* session

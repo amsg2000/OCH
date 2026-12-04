@@ -1,0 +1,61 @@
+export * as HerdrSession from "./herdr.js"
+
+import { createHash } from "node:crypto"
+import { Herdr } from "@opencode/schema/herdr"
+import { Session } from "@opencode/schema/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
+import { Option, Schema } from "effect"
+
+export const tool = "herdr"
+export const planTool = "herdr_plan"
+export const planningAgent = "Herdr Planning"
+const decodeMembership = Schema.decodeUnknownOption(Herdr.Membership)
+
+export function membership(session: Session.Info): Herdr.Membership | undefined {
+  if (session.metadata?.herdr === undefined) return
+  const value = Option.getOrUndefined(decodeMembership(session.metadata.herdr))
+  if (!value) return
+  if (
+    value.mode &&
+    !(value.mode === "planning" || value.mode === "programming"
+      ? value.settings[value.mode]
+      : Herdr.customPersona(value.settings, value.mode))
+  )
+    return
+  if (!session.parentID) return value.worker || value.consultation ? undefined : value
+  if (
+    value.worker &&
+    session.id === workerID(session.parentID, value.worker, value.activation) &&
+    profile(value).workers.some((worker) => worker.id === value.worker)
+  )
+    return value
+  if (value.consultation && value.mode === "planning" && session.id === planningID(session.parentID, value.consultation))
+    return value
+}
+
+export const profile = (member: Herdr.Membership) =>
+  Herdr.customPersona(member.settings, member.mode) ?? Herdr.profile(member.settings, behavior(member))
+
+export function behavior(member: Herdr.Membership): Herdr.Mode {
+  if (!member.mode) return "programming"
+  if (member.mode === "planning" || member.mode === "programming") return member.mode
+  return Herdr.customPersona(member.settings, member.mode)?.behavior ?? "planning"
+}
+
+export const label = (member: Herdr.Membership) =>
+  Herdr.customPersona(member.settings, member.mode)?.name?.trim() || member.mode || "programming"
+
+export function workerID(coordinator: Session.ID, worker: Herdr.Worker, activation?: string) {
+  // Reuse a worker only while the same team configuration is active.
+  const key = activation ? `${coordinator}\0${activation}` : coordinator
+  return Session.ID.make(`ses_herdr_${createHash("sha256").update(key).digest("hex").slice(0, 24)}_${worker}`)
+}
+
+export const canRequestPlanning = (member: Herdr.Membership) =>
+  !member.worker && !member.consultation && behavior(member) === "programming"
+
+export function planningID(coordinator: Session.ID, request: SessionMessage.ID) {
+  return Session.ID.make(
+    `ses_herdr_plan_${createHash("sha256").update(coordinator).update("\0").update(request).digest("hex").slice(0, 24)}`,
+  )
+}

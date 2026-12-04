@@ -3,6 +3,61 @@ import { base64Encode } from "@opencode/util/encode"
 import { fixture } from "../utils/session-fixture"
 import { mockOpenCodeServer } from "../utils/mock-server"
 import { installSseTransport } from "../utils/sse-transport"
+import { SERVER, provider } from "../utils/app"
+import { fileNode, openSession } from "../utils/workspace"
+
+test("changes the project folder, worktree, and Herdr team from the active composer", async ({ page }) => {
+  const directory = "C:/OpenCode/Interactive"
+  const worktree = `${directory}/implementation`
+  const folder = `${worktree}/docs`
+  const text = "Keep the current conversation."
+
+  const view = await openSession(page, {
+    name: "Interactive",
+    directory,
+    flags: { herdr: true },
+    provider: provider({ id: "default-model", name: "Default model" }, { id: "free", name: "Free coordinator" }),
+    seed: { settings: { herdr: { [SERVER]: { coordinator: { providerID: "opencode", id: "free" } } } } },
+    worktrees: [{ directory }, { directory: worktree, strategy: "git" }],
+    vcs: (path) => ({ default: "main", current: path === directory ? "main" : "feature/implementation" }),
+    fileList: (path) => (path === worktree ? [fileNode(worktree, "docs", "directory")] : []),
+    pageMessages: () => ({ items: [{ id: "msg_interactive", type: "user", text, time: { created: 1 } }] }),
+  })
+
+  const dock = page.locator('[data-component="session-composer-dock"]')
+  const team = dock.getByRole("combobox", { name: "Change Herdr team" })
+  await expect(team).toHaveValue("")
+
+  const saved = page.waitForRequest(
+    (request) => request.method() === "PATCH" && new URL(request.url()).pathname === `/api/session/${view.session.id}`,
+  )
+
+  await team.selectOption("planning")
+  expect((await saved).postDataJSON().metadata.herdr).toMatchObject({
+    mode: "planning",
+    activation: expect.any(String),
+  })
+  await expect(team).toHaveValue("planning")
+  await expect(dock.getByText("Free coordinator", { exact: true })).toBeVisible()
+
+  await dock.getByRole("button", { name: "Choose worktree", exact: true }).click()
+  await page.getByRole("option", { name: /implementation/ }).click()
+  await expect(dock.getByText(worktree, { exact: true })).toBeVisible()
+  await expect(dock.getByText("feature/implementation", { exact: true })).toBeVisible()
+
+  await dock.getByRole("button", { name: "Change project folder", exact: true }).click()
+  const picker = page.getByRole("dialog", { name: "Change project folder", exact: true })
+  await picker.getByRole("treeitem", { name: "docs", exact: true }).click()
+  await picker.getByRole("button", { name: "Select folder", exact: true }).click()
+  await expect(dock.getByRole("button", { name: "Change project folder", exact: true })).toHaveText(
+    folder.replaceAll("/", "\\"),
+  )
+
+  await team.selectOption("")
+  await expect(team).toHaveValue("")
+  await expect(page.getByText(text, { exact: true })).toBeVisible()
+  expect(new URL(page.url()).pathname).toContain(`/session/${view.session.id}`)
+})
 
 for (const endpoint of ["/api/location", "/api/agent"]) {
   for (const recover of [false, true]) {

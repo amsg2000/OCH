@@ -1,9 +1,10 @@
 import { access, unlink } from "node:fs/promises"
 import http from "node:http"
+import path from "node:path"
 import { getCACertificates, setDefaultCACertificates } from "node:tls"
 import { app, shell } from "electron"
 import { Effect, Path } from "effect"
-import { APP_USER_MODEL_ID } from "../constants"
+import { APP_USER_MODEL_ID, HERDR_PROFILE } from "../constants"
 import { isCollidingDevShortcut } from "../identity"
 import { DesktopPaths } from "../paths"
 import { getUserShell, loadShellEnv } from "../service/shell-env"
@@ -48,13 +49,31 @@ export const preferApplicationEnvironment = Effect.gen(function* () {
   const shell = process.platform === "win32" ? null : getUserShell()
   const shellEnv = shell ? yield* loadShellEnv(shell) : null
   yield* Effect.sync(() => {
-    if (!shellEnv?.XDG_STATE_HOME) delete process.env.XDG_STATE_HOME
+    if (!HERDR_PROFILE && !shellEnv?.XDG_STATE_HOME) delete process.env.XDG_STATE_HOME
+
+    // Keep an RC's data and service registration in its own profile even when a login script exports XDG paths.
+    const profile = HERDR_PROFILE
+      ? {
+          XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+          XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+          XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+          XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+          OPENCODE_FLAGS: process.env.OPENCODE_FLAGS,
+          PATH: [path.join(app.getPath("home"), ".local", "bin"), process.env.PATH, shellEnv?.PATH]
+            .filter(Boolean)
+            .join(path.delimiter),
+        }
+      : undefined
+
     Object.assign(process.env, {
       ...shellEnv,
+      ...profile,
       OPENCODE_EXPERIMENTAL_ICON_DISCOVERY: "true",
       OPENCODE_EXPERIMENTAL_FILEWATCHER: "true",
       OPENCODE_CLIENT: "desktop",
     })
+
+    if (HERDR_PROFILE) delete process.env.OPENCODE_DB
   })
 })
 
@@ -62,7 +81,7 @@ export const prepareDesktop = Effect.gen(function* () {
   const path = yield* Path.Path
   const paths = yield* DesktopPaths.resolve
 
-  if (app.isPackaged || process.env.OPENCODE_DESKTOP_DISABLE_PROTOCOL_REGISTRATION !== "1")
+  if (!HERDR_PROFILE && (app.isPackaged || process.env.OPENCODE_DESKTOP_DISABLE_PROTOCOL_REGISTRATION !== "1"))
     app.setAsDefaultProtocolClient("opencode")
   const runFork = Effect.runForkWith(yield* Effect.context())
   setProtocolReporter((level, message, data) =>

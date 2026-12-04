@@ -4,20 +4,46 @@
 # from the stapled apps. Dry runs sign ad-hoc and skip notarization. Dev and beta trade larger files for faster
 # packaging (zip and dmg at zlib level 1) and skip the .app.tar.gz, which only the retired Tauri updater feed read.
 # Notarization reads APPLE_NOTARY_KEY (the .p8 contents), APPLE_NOTARY_KEY_ID and APPLE_NOTARY_ISSUER_ID.
+# For a local Herdr RC, use --local-herdr <release dir> <app tarball> with OPENCODE_LOCAL_MAC_SIGNING_IDENTITY
+# set to the same signing identity across builds. The development launcher is managed separately.
 . "$(dirname "$0")/lib.sh"
+
+local_herdr=false
+if [ "${1:-}" = --local-herdr ]; then
+  local_herdr=true
+  shift
+  [ "$#" -eq 2 ] || die "Local Herdr signing requires one output directory and one app tarball"
+fi
 
 out=$1
 shift
-mkdir -p "$out"
-apps=$(mktemp -d)
 identity=- timestamp=--timestamp=none
 zip_level=() dmg_level=() preview=false
 case "$OPENCODE_CHANNEL" in dev | beta) preview=true ;; esac
 if [ "$preview" = true ]; then zip_level=(--zlibCompressionLevel 1) dmg_level=(-imagekey zlib-level=1); fi
-if ! dry_run; then
+if [ "$local_herdr" = true ]; then
+  identity=${OPENCODE_LOCAL_MAC_SIGNING_IDENTITY:-}
+  [[ "$identity" =~ ^[[:xdigit:]]{40}$ ]] || die "Set OPENCODE_LOCAL_MAC_SIGNING_IDENTITY to your code-signing identity fingerprint"
+elif ! dry_run; then
   identity=$(security find-identity -v -p codesigning build.keychain | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -n 1)
   [ -n "$identity" ] || die "Developer ID Application identity not found"
   timestamp=--timestamp
+fi
+mkdir -p "$out"
+if [ "$local_herdr" = true ]; then
+  out=$(cd "$out" && pwd -P)
+  installed_app="$out/OpenCode Herdr RC.app"
+  apps=$(mktemp -d "$out/.herdr-release.XXXXXX")
+  previous_app="$apps/previous.app"
+  cleanup_local_herdr() {
+    if [ -d "$previous_app" ] && [ ! -e "$installed_app" ]; then
+      mv "$previous_app" "$installed_app" || die "Could not restore the previous bundle from $previous_app"
+    fi
+    rm -rf "$apps"
+  }
+  trap cleanup_local_herdr EXIT
+else
+  apps=$(mktemp -d)
 fi
 sign() {
   codesign --force "$timestamp" --options runtime --entitlements "$2" --sign "$identity" "$1"
@@ -36,6 +62,10 @@ for tarball in "$@"; do
     die "Expected exactly one .app bundle in $tarball"
   fi
   app=$(bundle "$arch")
+  if [ "$local_herdr" = true ]; then
+    bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")
+    [ "$bundle_id" = ai.opencode.desktop.herdr-rc ] || die "The app tarball is not an OpenCode Herdr release candidate"
+  fi
 
   # Every nested Mach-O file and bundle, deepest first, then the app itself.
   list=$(mktemp)
@@ -57,6 +87,20 @@ for tarball in "$@"; do
   sign "$app" "$release_dir/entitlements/desktop.plist"
   codesign --verify --deep --strict --verbose=2 "$app"
 done
+
+if [ "$local_herdr" = true ]; then
+  if /bin/ps -ax -o comm= | grep -Fx -- "$installed_app/Contents/MacOS/OpenCode Herdr RC" >/dev/null; then
+    die "Quit the running Herdr release before replacing its bundle"
+  fi
+  if [ -e "$installed_app" ]; then
+    bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$installed_app/Contents/Info.plist")
+    [ "$bundle_id" = ai.opencode.desktop.herdr-rc ] || die "The existing bundle is not an OpenCode Herdr release candidate"
+  fi
+  # Swap complete, already-signed bundles. Updating Mach-O files in place can invalidate macOS's signature cache.
+  if [ -d "$installed_app" ]; then mv "$installed_app" "$previous_app"; fi
+  mv "$app" "$installed_app"
+  exit 0
+fi
 
 if ! dry_run; then
   key=$(mktemp)

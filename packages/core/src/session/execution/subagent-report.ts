@@ -5,6 +5,7 @@ import { CodeModeAgents } from "../../codemode/agents.js"
 import { Effect, Result } from "effect"
 import type { Job } from "../../job.js"
 import { SessionBackground } from "../background.js"
+import { HerdrSession } from "../herdr.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionMessage } from "../message.js"
 import type { SessionSchema } from "../schema.js"
@@ -155,11 +156,12 @@ export const make = (deps: Deps) => {
     periods.delete(sessionID)
     const jobState = yield* deps.jobs.prepareSubagentReport(sessionID, period?.boundGeneration)
     const initial = yield* deps.store.get(sessionID)
-    // An automation run's child or a Code Mode agent() child finishes quietly; only a follow-up the parent sent through a Job reports back.
+    // An automation run, Code Mode worker, or Herdr peer exchange only reports when a Job promised a result.
     if (
       (!initial?.parentID ||
         Automation.isRunSession(sessionID) ||
-        CodeModeAgents.sessionMarker(sessionID, initial.metadata) !== undefined) &&
+        CodeModeAgents.sessionMarker(sessionID, initial.metadata) !== undefined ||
+        HerdrSession.membership(initial)?.worker !== undefined) &&
       jobState.mode === "none"
     ) {
       return {

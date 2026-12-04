@@ -10,7 +10,8 @@ import { createEffect, createMemo, on, onCleanup, onMount, Show, type Accessor }
 import { Composer } from "@/composer/composer"
 import { VoiceComposer } from "@/voice/composer"
 import { useComposerState } from "@/composer/persistence"
-import { createComposerControls } from "@/composer/selection"
+import { createComposerControls, createComposerModelSelection } from "@/composer/selection"
+import { readHerdrMembership } from "@/herdr/session"
 import { setCursorPosition } from "@/composer/editor/dom"
 import { promptLength } from "@/composer/prompt-parts"
 import { useCommand } from "@/shell/commands/command"
@@ -52,6 +53,7 @@ import { SubagentBar } from "./subagent-bar"
 import { createSessionRequestModel } from "../requests/model"
 import type { Region } from "@/runtime/plugin/panels"
 import { SessionLocationMissing } from "./location-missing"
+import { SessionComposerLocation } from "./location"
 import { SessionPluginPills } from "./plugin-pills"
 import { createTimelineActions, type TimelineActionsView, type TimelinePendingActions } from "./timeline-actions"
 import type { MountedSession, SessionScreen } from "@opencode/plugin/gui"
@@ -74,7 +76,33 @@ export function createActiveSessionRegion(input: {
   const platform = usePlatform()
   const prompt = useComposerState()
   const state = createSessionRequestModel()
-  const controls = createComposerControls({ sessionID: () => input.session.identity.params.id })
+
+  const fixedModel = createMemo(() => {
+    const info = input.session.data.info()
+
+    if (!info || info.parentID || !info.metadata?.herdr) return
+    const enabled = data.location.flags.list(info.location)?.herdr ?? data.location.flag("herdr")
+    const model = enabled && readHerdrMembership(info.metadata)?.settings.coordinator
+
+    if (model) return { providerID: model.providerID, modelID: model.id, variant: model.variant }
+  })
+
+  const herdrModel = createMemo(
+    on(
+      () => !!fixedModel(),
+      (enabled) =>
+        enabled ? createComposerModelSelection({ agent: local.agent.current, fixed: fixedModel }) : undefined,
+    ),
+  )
+
+  const controls = createComposerControls({
+    get model() {
+      return herdrModel()
+    },
+    fixed: () => !!fixedModel(),
+    sessionID: () => input.session.identity.params.id,
+  })
+
   let promptRef: HTMLDivElement | undefined
 
   createEffect(
@@ -305,7 +333,7 @@ export function createActiveSessionRegion(input: {
       server.api.session.inbox.cancel({ sessionID, inboxID: messageID }).then(() => undefined, notifyFailed),
   }
 
-  useComposerCommands()
+  useComposerCommands({ fixedModel: () => !!fixedModel() })
   useSessionCommands({
     session: input.session,
     region: input.region,
@@ -440,6 +468,14 @@ export function ActiveSessionComposerRegion(props: {
   const server = useServerSDK()
   const language = useLanguage()
   const openRoute = useOpenSessionRoute()
+
+  const contextDisabled = () =>
+    props.model.changingContext() ||
+    !!props.session.data.info()?.time.archived ||
+    props.session.data.working() ||
+    props.model.region.state.background.tasks().length > 0 ||
+    props.model.region.state.background.scripts().length > 0 ||
+    props.model.region.state.blocked()
 
   // Only the server's LocationNotFoundError for the session's own Location replaces the composer.
   // A refetched session info (on reconnect) must not remount the keyed view and close its open menu.
@@ -646,6 +682,17 @@ export function ActiveSessionComposerRegion(props: {
           />
         </Show>
       }
+      below={
+        <Show when={!missing() && props.session.data.info()}>
+          {(info) => (
+            <SessionComposerLocation
+              session={info()}
+              disabled={contextDisabled()}
+              setChanging={props.model.setChangingContext}
+            />
+          )}
+        </Show>
+      }
       composer={
         <Show
           when={missing()}
@@ -667,7 +714,7 @@ export function ActiveSessionComposerRegion(props: {
                   <Composer
                     model={props.model.composer}
                     borderUnderlay
-                    readOnly={props.model.queue.undoing()}
+                    readOnly={props.model.changingContext() || props.model.queue.undoing()}
                     suggestionBoundary={props.suggestionBoundary}
                   />
                 </VoiceComposer>

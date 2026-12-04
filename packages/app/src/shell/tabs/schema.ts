@@ -1,6 +1,7 @@
 export * as TabStorage from "./schema"
 
 import { Schema, SchemaGetter } from "effect"
+import { Herdr } from "@opencode/schema/herdr"
 import { ServerKey } from "@/runtime/server/persistence"
 import { Persistence } from "@/runtime/persistence/schema"
 
@@ -21,6 +22,7 @@ export const Draft = Persistence.struct({
   directory: Schema.String,
   worktree: Persistence.optional(Schema.String),
   branch: Persistence.optional(Schema.String),
+  herdrMode: Persistence.optional(Herdr.Selection),
   mcp: Persistence.optional(Persistence.struct({ target: Schema.String, states: Persistence.record(Schema.Boolean) })),
 })
 

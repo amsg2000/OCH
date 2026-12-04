@@ -24,7 +24,13 @@ import { useConfiguredModel } from "@/providers/models/configured"
 import { useGlobal } from "@/runtime/server/runtime"
 import { composerModelLabelKey, composerModelLabels, composerProviderName } from "./model-label"
 
-export function createComposerControls(input: { model?: ModelSelection; sessionID?: () => string | undefined } = {}) {
+export function createComposerControls(
+  input: {
+    model?: ModelSelection
+    sessionID?: () => string | undefined
+    fixed?: () => boolean
+  } = {},
+) {
   const local = useLocal()
   const sdk = useWorkspaceLocation()
   const data = useData()
@@ -121,6 +127,7 @@ export function createComposerControls(input: { model?: ModelSelection; sessionI
       },
       model: {
         selection,
+        fixed: input.fixed?.(),
         providerName:
           key &&
           composerProviderName(
@@ -141,6 +148,7 @@ export function createComposerControls(input: { model?: ModelSelection; sessionI
 
 export function createComposerModelSelection(input: {
   agent: () => { name: string; model?: ModelKey; variant?: string } | undefined
+  fixed?: () => ModelKey | undefined
 }) {
   const sdk = useWorkspaceLocation()
   const models = useModels()
@@ -180,6 +188,10 @@ export function createComposerModelSelection(input: {
     })[0]
 
   const key = () => {
+    const fixed = input.fixed?.()
+
+    if (fixed) return fixed
+
     if (!configuredModel.ready()) return
 
     return [prompt.model.current(), input.agent()?.model, configuredModel(), recent(), fallback()].find(
@@ -190,7 +202,7 @@ export function createComposerModelSelection(input: {
   const current = () => {
     const item = key()
 
-    return item ? models.find(item) : undefined
+    return item && valid(item) ? models.find(item) : undefined
   }
 
   const recentModels = createMemo(() =>
@@ -244,6 +256,7 @@ export function createComposerModelSelection(input: {
         return item && models.speed.of(item)
       },
       set(value: string | undefined) {
+        if (input.fixed?.()) return
         batch(() => {
           const item = currentKey()
           const target = item && models.speed.model(item, value)
@@ -275,6 +288,7 @@ export function createComposerModelSelection(input: {
       if (next) selection.set({ providerID: next.provider.id, modelID: next.id })
     },
     set(picked: ModelKey | undefined, options?: { recent?: boolean }) {
+      if (input.fixed?.()) return
       batch(() => {
         if (picked && !valid(picked)) return
         // A model runs at the speed last used with it.
@@ -319,10 +333,15 @@ export function createComposerModelSelection(input: {
         const same = !item || (current()?.provider.id === item.providerID && current()?.id === item.modelID)
         const prompted = prompt.model.current()
         const configured = this.configured(model)
+        const fixed = input.fixed?.()
 
         return resolveModelVariant({
           variants: Object.keys(model?.variants ?? {}),
-          selected: same && prompted && valid(prompted) ? variantSelectionFrom(prompted.variant) : INHERIT_VARIANT,
+          selected: fixed?.variant
+            ? variantSelectionFrom(fixed.variant)
+            : same && prompted && valid(prompted)
+              ? variantSelectionFrom(prompted.variant)
+              : INHERIT_VARIANT,
           configured,
           preferred: model
             ? models.variant.get(
@@ -336,6 +355,7 @@ export function createComposerModelSelection(input: {
         return Object.keys(current()?.variants ?? {})
       },
       set(value: string | undefined) {
+        if (input.fixed?.()?.variant) return
         batch(() => {
           const model = current()
 

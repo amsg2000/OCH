@@ -39,6 +39,7 @@ import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
 import { MAX_STEPS_PROMPT } from "./max-steps.js"
+import { HerdrSession } from "../herdr.js"
 
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
@@ -295,11 +296,14 @@ const layer = Layer.effect(
             })),
           )
         const activeCwd = yield* cwd.current(sessionID)
+        const herdr = HerdrSession.membership(loaded.session)
         const endsTurnTool =
-          (yield* flags.enabled("codemode_agents")) &&
-          CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
-            ? CodeModeAgents.OUTPUT_TOOL
-            : undefined
+          herdr && flags.current().herdr.enabled && HerdrSession.canRequestPlanning(herdr)
+            ? HerdrSession.planTool
+            : (yield* flags.enabled("codemode_agents")) &&
+                CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
+              ? CodeModeAgents.OUTPUT_TOOL
+              : undefined
         const outcome = yield* steps
           .attempt({
             isLocationClosed: lifecycle.isClosed,

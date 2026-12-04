@@ -4,6 +4,7 @@ import { cp, mkdir, readdir, rm } from "node:fs/promises"
 import path from "node:path"
 import { getConfig } from "../electron-builder.config"
 import { getCurrentCli, resolveChannel } from "./utils"
+import { isHerdrRelease } from "../src/shared/herdr-release"
 
 // Packages the built app (out/) for OPENCODE_TARGET into dist/desktop at the repository root, unsigned:
 // macOS: the .app as a tarball. Windows: the unpacked app in app/, or with OPENCODE_DESKTOP_APP, the NSIS
@@ -65,6 +66,7 @@ if (!app && os === "win") {
 // electron-builder writes resources/app-update.yml only for dmg, zip and nsis targets, not for --dir builds.
 // electron-updater reads its feed from that file, so write the one those targets would.
 async function writeUpdateConfig(resources: string) {
+  if (isHerdrRelease(process.env.OPENCODE_VERSION)) return
   const publish = getConfig().publish
   const name: string = (await Bun.file("package.json").json()).name
   await Bun.write(

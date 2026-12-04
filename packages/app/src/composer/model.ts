@@ -48,13 +48,17 @@ const sendFailedTitle = {
   prompt: "prompt.toast.promptSendFailed.title",
 } as const
 
-export function createComposerModel(adapter: ComposerAdapter, options?: { queue?: ComposerQueue }): ComposerModel {
+export function createComposerModel(
+  adapter: ComposerAdapter,
+  options?: { queue?: ComposerQueue; paused?: () => boolean },
+): ComposerModel {
   const sdk = useWorkspaceLocation()
   const data = useData()
   const server = useServer()
 
   const available = () =>
-    server.conn.type !== "plugin" || !server.conn.managed || server.ctx.sdk.connection.status() === "connected"
+    !options?.paused?.() &&
+    (server.conn.type !== "plugin" || !server.conn.managed || server.ctx.sdk.connection.status() === "connected")
 
   const files = useFile()
   const links = usePluginHost().links

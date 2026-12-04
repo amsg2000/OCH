@@ -2,7 +2,8 @@ import { app } from "electron"
 import type { Endpoint } from "@opencode/client/service"
 import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
 import { SidecarChanged } from "../../shared/ipc-rpc/events"
-import { CHANNEL } from "../constants"
+import { CHANNEL, HERDR_PROFILE } from "../constants"
+import { herdrRelease } from "../../shared/herdr-release"
 import { emitIpcEvent } from "../ipc-events"
 import { ApplicationLifecycle } from "../lifecycle"
 import { endsApp } from "../lifecycle/machine"
@@ -149,11 +150,17 @@ const prepare = Effect.fn("BackgroundService.prepare")(function* (mode: Backgrou
 function serviceFile(path: Path.Path, reuse: boolean) {
   if (reuse) return process.env.OPENCODE_DESKTOP_REUSE_SERVICE_FILE || undefined
 
-  return process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === "local"
+  const channel = HERDR_PROFILE
+    ? herdrRelease.channel
+    : process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === "local"
+      ? "local"
+      : undefined
+
+  return channel
     ? path.join(
         process.env.XDG_STATE_HOME ?? path.join(app.getPath("home"), ".local", "state"),
         "opencode",
-        "service-local.json",
+        `service-${channel}.json`,
       )
     : undefined
 }

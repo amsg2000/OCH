@@ -47,6 +47,7 @@ export const api: ElectronAPI = {
   onDeepLink: (cb) => listen("DeepLinkReceived", () => cb()),
 
   openDirectoryPicker: (opts) => invoke("FilesOpenDirectoryPicker", { options: opts }).then(mutable),
+  importHerdrSkill: (title) => invoke("FilesImportHerdrSkill", { title }),
   openFilePicker: (opts) => invoke("FilesOpenFilePicker", { options: opts }).then(mutable),
   readPickedFile: (token, path) => invoke("FilesReadPickedFile", { token, path }).then(toArrayBuffer),
   releasePickedFiles: (token) => invoke("FilesReleasePickedFiles", { token }),

@@ -1,7 +1,10 @@
 import { Effect } from "effect"
+import { homedir } from "node:os"
+import path from "node:path"
 import { FileRpcs } from "../../shared/ipc-rpc"
 import { DesktopFiles, openExternalURL } from "../files"
 import { IpcPortHandoff } from "../ipc-transport"
+import { importHerdrSkill } from "../files/herdr-skill"
 import { sender } from "./context"
 
 export const fileHandlers = FileRpcs.toLayer(
@@ -11,6 +14,16 @@ export const fileHandlers = FileRpcs.toLayer(
 
     return FileRpcs.of({
       FilesOpenDirectoryPicker: ({ options }) => files.openDirectoryPicker(options),
+      FilesImportHerdrSkill: ({ title }) =>
+        Effect.gen(function* () {
+          const source = yield* files.openDirectoryPicker({ title })
+
+          if (!source || Array.isArray(source)) return null
+
+          const data = path.join(process.env.XDG_DATA_HOME || path.join(homedir(), ".local", "share"), "opencode")
+
+          return yield* Effect.promise(() => importHerdrSkill(source, data))
+        }),
       FilesOpenFilePicker: ({ options }, context) =>
         files
           .openFilePicker(

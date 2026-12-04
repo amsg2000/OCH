@@ -109,7 +109,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           port,
           cors: options.cors ?? config.cors,
           password,
-          pty: { handoff },
+          pty: { handoff, herdr: OPENCODE_CHANNEL === "herdr-rc" },
           simulation: truthy(process.env.OPENCODE_SIMULATE),
           database: {
             path: databasePath(global.data),

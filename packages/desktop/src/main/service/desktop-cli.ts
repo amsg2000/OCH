@@ -6,6 +6,7 @@ import { promisify } from "node:util"
 import { app } from "electron"
 import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
 import installer from "../../../../../install?raw"
+import { HERDR_DEVELOPMENT } from "../constants"
 import { DesktopPaths } from "../paths"
 import { BUNDLED_CLI_VERSION_KEY } from "../storage/keys"
 import { getStore } from "../storage/store"
@@ -70,6 +71,7 @@ const make = Effect.fn("DesktopCli.resolve")(function* () {
           "--cwd",
           development,
           "--define=OPENCODE_VERSION=process.env.OPENCODE_VERSION",
+          ...(HERDR_DEVELOPMENT ? ['--define=OPENCODE_CHANNEL="herdr-rc"'] : []),
           "src/index.ts",
         ],
         binary: undefined,

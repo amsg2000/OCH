@@ -44,6 +44,16 @@ const listed = () =>
   ]).state
 
 describe("terminal machine", () => {
+  test("opens Herdr only after the session requests the picker", () => {
+    const initial = listed()
+    const result = transition(initial, { type: "create.requested", sessionID: "ses_1", herdr: true })
+
+    expect(result.commands).toEqual([
+      { type: "create-terminal", sessionID: "ses_1", attempt: 3, known: [info("pty_1")], herdr: true },
+    ])
+    expect(transition(result.state, { type: "create.requested", sessionID: "ses_1", herdr: true }).commands).toEqual([])
+  })
+
   test("a list that fails with an error other than 503 shows its error and its tabs, and retries on request", () => {
     const failed = replay([
       { type: "session.loaded", sessionID: "ses_1" },

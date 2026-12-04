@@ -1,5 +1,19 @@
 import { useDialog } from "@opencode/ui/context/dialog"
-import { createEffect, createMemo, For, on, onCleanup, onMount, Show, Switch, Match, type Accessor } from "solid-js"
+import { Herdr } from "@opencode/schema/herdr"
+import {
+  createEffect,
+  createMemo,
+  For,
+  lazy,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+  Suspense,
+  Switch,
+  Match,
+  type Accessor,
+} from "solid-js"
 import { createStore } from "solid-js/store"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
@@ -33,8 +47,11 @@ import { ProjectSettingsExtensions } from "./workspaces/project-extensions"
 import { useSettingsSurface } from "./surface"
 import { settingsViewRedirect } from "./route"
 import { pageIcons, pageLabels } from "./pages"
+import { useSettings } from "./model"
 import { PluginSettingsPages } from "@/runtime/plugin/settings-page-view"
 import "@/settings/settings.css"
+
+const SettingsHerdr = lazy(() => import("./herdr"))
 
 const rootClientTabs = [
   { value: "general", icon: pageIcons.general, label: "settings.tab.preferences" },
@@ -46,6 +63,7 @@ const rootClientTabs = [
 const serverTabs = [
   { value: "providers", icon: pageIcons.providers, label: "settings.providers.title" },
   { value: "models", icon: pageIcons.models, label: "settings.models.title" },
+  { value: "herdr", icon: pageIcons.herdr, label: "herdr.settings" },
   { value: "extensions", icon: pageIcons.extensions, label: "settings.tab.extensions" },
   { value: "projects", icon: pageIcons.projects, label: "settings.tab.projects" },
   { value: "workspaces", icon: pageIcons.workspaces, label: "settings.tab.workspaces" },
@@ -55,6 +73,7 @@ const serverTabs = [
 const serverPages = {
   providers: { title: "settings.providers.title", description: "settings.providers.description" },
   models: { title: "settings.models.title", description: "settings.models.description" },
+  herdr: { title: "herdr.settings", description: "herdr.settings.description" },
   extensions: { title: "settings.tab.extensions", description: "settings.extensions.description" },
   projects: { title: "settings.projects.title", description: "settings.projects.description" },
   workspaces: { title: "settings.tab.workspaces", description: "settings.workspaces.description" },
@@ -170,6 +189,7 @@ function RootSettings() {
   const platform = usePlatform()
   const dialog = useDialog()
   const surface = useSettingsSurface()
+  const settings = useSettings()
   const inventory = useSettingsServers()
 
   const [state, setState] = createStore<{ worktreeFilterReset: number; modelProvider: string | undefined }>({
@@ -188,6 +208,20 @@ function RootSettings() {
 
   const prefetchWorkspaces = useWorkspacesPrefetch(reachable)
   const activeDirectory = useSettingsDirectory(reachable)
+  const serverCtx = useServerCtx(reachable)
+
+  const showHerdr = () => {
+    if (Herdr.isRelease(platform.version) || Herdr.isDevelopment(platform.version) || surface.view().tab === "herdr")
+      return true
+    const server = reachable()
+
+    if (server && settings.herdr.get(ServerConnection.key(server))) return true
+    const location = serverCtx()?.data.location
+    const directory = activeDirectory()
+
+    return location?.flag("herdr") || (directory && location?.flag("herdr", { directory }))
+  }
+
   createEffect(() => {
     const view = surface.view()
 
@@ -211,11 +245,17 @@ function RootSettings() {
       { items: rootClientTabs.map((item) => ({ ...item, label: language.t(item.label) })) },
       {
         items: [
-          ...serverTabs.map((item) => ({
-            ...item,
-            label: language.t(item.label),
-            onPrefetch: item.value === "workspaces" ? prefetchWorkspaces : undefined,
-          })),
+          ...serverTabs.flatMap((item) =>
+            item.value === "herdr" && !showHerdr()
+              ? []
+              : [
+                  {
+                    ...item,
+                    label: language.t(item.label),
+                    onPrefetch: item.value === "workspaces" ? prefetchWorkspaces : undefined,
+                  },
+                ],
+          ),
           {
             value: "servers",
             icon: pageIcons.servers,
@@ -315,6 +355,13 @@ function RootSettings() {
                 headerAction={<SettingsServerSwitcher />}
                 onConsumeTarget={() => setState("modelProvider", undefined)}
               />
+            </SettingsPanel>
+            <SettingsPanel value="herdr">
+              <Show when={surface.view().tab === "herdr"}>
+                <Suspense fallback={<h2>{language.t("herdr.settings")}</h2>}>
+                  <SettingsHerdr directory={activeDirectory()} />
+                </Suspense>
+              </Show>
             </SettingsPanel>
             <SettingsPanel value="extensions">
               <SettingsExtensions

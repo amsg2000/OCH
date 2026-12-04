@@ -25,6 +25,7 @@ export type SessionComposerRegionViewController = Pick<
 export function SessionComposerRegion(props: {
   controller: SessionComposerRegionViewController
   above?: JSX.Element
+  below?: JSX.Element
   composer: JSX.Element
   subagent: JSX.Element
 }) {
@@ -95,6 +96,7 @@ export function SessionComposerRegion(props: {
               </div>
             )}
           </ComposerMorph>
+          <Show when={controller.showComposer() && !controller.child()}>{props.below}</Show>
           <Show when={controller.showComposer() && controller.child()}>{props.subagent}</Show>
         </div>
       </div>

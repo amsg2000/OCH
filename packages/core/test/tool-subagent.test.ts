@@ -4,7 +4,9 @@ import { AIError, InvalidRequestError, LanguageModel, StreamEvent } from "@openc
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import path from "path"
+import { chmod } from "node:fs/promises"
 import { Money } from "@opencode/schema/money"
+import { Herdr } from "@opencode/schema/herdr"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -25,6 +27,7 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
+import { HerdrSession } from "@opencode/core/session/herdr"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
@@ -36,8 +39,10 @@ import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Permission } from "@opencode/core/permission"
 import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
+import { HerdrTool } from "@opencode/core/tool/plugin/herdr"
 import { Tool } from "@opencode/core/tool"
 import { tmpdirScoped } from "./fixture/tmpdir"
+import { withEnv } from "./fixture/env"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
@@ -150,18 +155,18 @@ const replacements = [
   Global.node.replace(tempGlobalLayer),
   offlineModels,
 ] satisfies LayerNode.Replacements
-const productionIt = testEffect(AppNodeBuilder.build(nodes, replacements))
+const productionIt = testEffect(AppNodeBuilder.build(LayerNode.group([nodes, Global.node]), replacements))
 const it = testEffect(
   AppNodeBuilder.build(nodes, [...replacements, PluginSupervisor.node.replace(subagentPluginSupervisor)]),
 )
 const completionLLM = TestLLM.testLayer({ fallback: TestLLM.text(childText, "completion") })
-const completionIt = testEffect(
+const completionLayer = (plugins: LayerNode.Replacements) =>
   Layer.merge(
     completionLLM,
     AppNodeBuilder.build(LayerNode.group([nodes, SessionRestart.node, KV.node]), [
       Global.node.replace(tempGlobalLayer),
       offlineModels,
-      PluginSupervisor.node.replace(subagentPluginSupervisor),
+      ...plugins,
       LayerNodePlatform.aiClient.replace(completionLLM),
       SessionRunnerModel.node.replace(
         Layer.succeed(SessionRunnerModel.Service, {
@@ -180,8 +185,9 @@ const completionIt = testEffect(
         }),
       ),
     ]),
-  ),
-)
+  )
+const completionIt = testEffect(completionLayer([PluginSupervisor.node.replace(subagentPluginSupervisor)]))
+const herdrIt = testEffect(completionLayer([]))
 
 const withSubagent = (location: Location.Ref) =>
   Effect.gen(function* () {
@@ -223,6 +229,77 @@ const withSubagent = (location: Location.Ref) =>
   })
 
 describe("SubagentTool", () => {
+  herdrIt.live("parks Herdr Programming until its read-only planning decision comes back", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      yield* Effect.promise(() =>
+        Bun.write(path.join(dir.path, "opencode.json"), JSON.stringify({ experimental: { herdr: true } })),
+      )
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      const bus = yield* Bus.Service
+      const beganReview = yield* Deferred.make<{ tools: string[]; system: string }>()
+      const releaseReview = yield* Deferred.make<void>()
+      const resumed = yield* Deferred.make<void>()
+      const blocker = "Which compiler versions must this support?"
+      const decision = "Keep compatibility with the current minimum compiler."
+      const resumedText = "Continuing implementation with the minimum compiler."
+      const parent = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }),
+        agent: Agent.ID.make("build"),
+        model: parentModel,
+        title: "Programming task",
+        permissions: [{ action: "*", resource: "*", effect: "allow" }],
+        metadata: {
+          herdr: {
+            mode: "programming",
+            settings: { coordinator: parentModel, programming: { workers: [] } },
+            planning: { profile: { workers: [], rules: "Review compiler constraints." } },
+          },
+        },
+      })
+      yield* withSubagent(parent.location)
+      yield* bus.project(SessionEvent.Text.Ended, (event) =>
+        event.data.sessionID === parent.id && event.data.text === resumedText
+          ? Deferred.succeed(resumed, undefined).pipe(Effect.asVoid)
+          : Effect.void,
+      )
+      yield* llm.serve((request) => {
+        const message = JSON.stringify(request.messages)
+        const tools = request.tools.map((tool) => tool.name)
+        if (message.includes("<background-result") && message.includes(decision))
+          return TestLLM.text(resumedText, "resumed")
+        if (tools.includes(HerdrSession.planTool) && !message.includes(blocker))
+          return TestLLM.toolCall("call-herdr-plan", HerdrSession.planTool, { blocker })
+        if (tools.includes(HerdrSession.tool) && !tools.includes(HerdrSession.planTool) && message.includes(blocker))
+          return Stream.unwrap(
+            Deferred.succeed(beganReview, { tools, system: JSON.stringify(request.system) }).pipe(
+              Effect.andThen(Deferred.await(releaseReview)),
+              Effect.as(Stream.fromIterable(TestLLM.text(decision, "decision"))),
+            ),
+          )
+        return TestLLM.text("Unexpected model request.", "unexpected")
+      })
+
+      yield* sessions.prompt({ sessionID: parent.id, text: "Implement the requested change." })
+      const review = yield* Deferred.await(beganReview)
+      expect(review.system).toContain("Review compiler constraints.")
+      expect(review.tools).toContain("read")
+      expect(review.tools.filter((tool) => !["read", "glob", "grep", "list", "skill", "herdr"].includes(tool))).toEqual([])
+      yield* sessions.wait(parent.id)
+      expect((yield* sessions.context(parent.id)).some((message) => message.type === "synthetic")).toBe(false)
+
+      yield* Deferred.succeed(releaseReview, undefined)
+      yield* Deferred.await(resumed)
+      yield* sessions.wait(parent.id)
+      const children = (yield* sessions.list({ parentID: parent.id })).data
+      expect(children.map((child) => child.location)).toEqual([parent.location])
+      expect((yield* sessions.context(parent.id)).filter((message) => message.type === "synthetic")).toMatchObject([
+        { text: expect.stringContaining(decision), metadata: { agent: HerdrSession.planningAgent } },
+      ])
+    }).pipe(Effect.timeout("15 seconds")),
+  )
+
   completionIt.live("admits one durable completion across live delivery and restart replay", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
@@ -877,6 +954,235 @@ describe("SubagentTool", () => {
           expect(synthetic[0]?.text).toContain(childText)
           expect(yield* jobs.pendingBackground).toEqual([])
         }),
+      ),
+    ),
+  )
+})
+
+productionIt.live("routes Herdr messages inside the team and reuses the selected worker sessions", () =>
+  tmpdirScoped().pipe(
+    Effect.flatMap((dir) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          Bun.write(path.join(dir.path, "opencode.json"), JSON.stringify({ experimental: { herdr: true } })),
+        )
+        const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+        const sessions = yield* Session.Service
+        const coordinator = yield* sessions.create({
+          location,
+          model: parentModel,
+          metadata: { herdr: { settings: { reviewer: childModel } } },
+        })
+        yield* withSubagent(coordinator.location)
+        const locations = yield* LocationServiceMap.Service
+        const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(coordinator.location)))
+        const send = (from: Session.ID, to: string, message: string) =>
+          executeTool(registry, {
+            ...toolIdentity,
+            sessionID: from,
+            call: { type: "tool-call", id: `call-${to}-${message}`, name: HerdrTool.name, input: { to, message } },
+          })
+
+        expect((yield* send(coordinator.id, "implementer", "Make the change")).status).toBe("completed")
+        expect((yield* send(coordinator.id, "reviewer", "Review the change")).status).toBe("completed")
+        const children = (yield* sessions.list({ parentID: coordinator.id })).data
+        const implementer = children.find((item) => HerdrSession.membership(item)?.worker === "implementer")
+        const reviewer = children.find((item) => HerdrSession.membership(item)?.worker === "reviewer")
+        if (!implementer || !reviewer) return yield* Effect.die("Expected both Herdr workers")
+        expect(implementer.model).toMatchObject(parentModel)
+        expect(reviewer.model).toMatchObject(childModel)
+
+        expect((yield* send(implementer.id, "reviewer", "The test is ready")).status).toBe("completed")
+        expect((yield* send(reviewer.id, "coordinator", "Which platform should I test?")).status).toBe("completed")
+        expect((yield* sessions.list({ parentID: coordinator.id })).data).toHaveLength(2)
+        expect(yield* sessions.inbox(reviewer.id)).toContainEqual(
+          expect.objectContaining({
+            payload: expect.objectContaining({
+              text: '<herdr-message from="implementer" to="reviewer">\nThe test is ready\n</herdr-message>',
+            }),
+          }),
+        )
+        expect(yield* sessions.inbox(coordinator.id)).toContainEqual(
+          expect.objectContaining({
+            payload: expect.objectContaining({
+              metadata: { herdr: { from: "reviewer", to: "coordinator", sessionID: reviewer.id } },
+            }),
+          }),
+        )
+        const activation = "37c238f5-737d-4e04-83a5-75d20af30b90"
+        yield* sessions.setMetadata({
+          sessionID: coordinator.id,
+          metadata: { herdr: { activation, settings: { reviewer: childModel } } },
+        })
+        expect((yield* send(reviewer.id, "coordinator", "An old team message")).status).toBe("error")
+        expect((yield* send(coordinator.id, "reviewer", "Review for the active team")).status).toBe("completed")
+        const restarted = yield* sessions.get(HerdrSession.workerID(coordinator.id, "reviewer", activation))
+        expect(restarted.id).not.toBe(reviewer.id)
+        expect(HerdrSession.membership(restarted)?.activation).toBe(activation)
+        expect(yield* sessions.inbox(restarted.id)).toHaveLength(1)
+
+        const unrelated = yield* sessions.create({ location, model: parentModel })
+        expect((yield* send(unrelated.id, "implementer", "Do not deliver")).status).toBe("error")
+        expect((yield* sessions.list({ parentID: unrelated.id })).data).toEqual([])
+      }),
+    ),
+  ),
+)
+
+// The subscription executables below are POSIX scripts; no provider credentials or inference are used.
+describe.skipIf(process.platform === "win32")("Herdr subscription workers", () => {
+  productionIt.live("runs only the selected team's CLI workers and delivers one peer message directly", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        withEnv({ PATH: `${dir.path}${path.delimiter}${process.env.PATH}` }, () =>
+          Effect.gen(function* () {
+            const global = yield* Global.Service
+            const skill = { id: "54c9f14b-7f1d-4957-8788-2896b5d1abd2", name: "local-checklist" }
+            const skillDirectory = path.join(global.data, Herdr.importedSkillsFolder, skill.id)
+            yield* Effect.promise(() => Bun.write(path.join(skillDirectory, "SKILL.md"), "Follow the local checklist."))
+            yield* Effect.promise(() =>
+              Bun.write(path.join(dir.path, "opencode.json"), JSON.stringify({ experimental: { herdr: true } })),
+            )
+            yield* Effect.forEach(
+              [
+                {
+                  bin: "claude",
+                  output: {
+                    is_error: false,
+                    result: 'Plan draft.\nHERDR_PEER {"to":"critic","message":"Check the acceptance criteria"}',
+                  },
+                },
+                {
+                  bin: "agy",
+                  output: { event: "result", result: { status: "SUCCESS", response: "Criteria checked." } },
+                },
+                {
+                  bin: "codex",
+                  output: { type: "item.completed", item: { type: "agent_message", text: "Code reviewed." } },
+                },
+                { bin: "local-agent", output: "External CLI worked." },
+              ],
+              (fixture) =>
+                Effect.promise(async () => {
+                  const file = path.join(dir.path, fixture.bin)
+                  const output = typeof fixture.output === "string" ? fixture.output : JSON.stringify(fixture.output)
+                  const script = `#!/bin/sh\nset -eu\nprintf '%s\\n' "$@" > "$0.args"\ncat > "$0.stdin"\ncat <<'RESULT'\n${output}\nRESULT\n`
+                  await Bun.write(file, script)
+                  await chmod(file, 0o755)
+                }),
+              { discard: true },
+            )
+            const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+            const sessions = yield* Session.Service
+            const planning = yield* sessions.create({
+              location,
+              model: parentModel,
+              metadata: {
+                herdr: {
+                  mode: "planning",
+                  settings: {
+                    planning: {
+                      workers: [
+                        { id: "architect", engine: "claude", cliModel: "opus", rules: "Write acceptance criteria." },
+                        { id: "critic", engine: "antigravity", cliModel: "gemini-test", skills: "Check edge cases." },
+                      ],
+                    },
+                  },
+                },
+              },
+            })
+            const programming = yield* sessions.create({
+              location,
+              model: parentModel,
+              metadata: {
+                herdr: {
+                  mode: "persona-maintainer",
+                  settings: {
+                    catalog: [
+                      { id: "codex", models: [] },
+                      {
+                        id: "cli-local",
+                        executable: path.join(dir.path, "local-agent"),
+                        args: "--model={model}\n--format=text",
+                        models: ["local-model"],
+                      },
+                    ],
+                    personas: [
+                      {
+                        id: "persona-maintainer",
+                        name: "Maintainer",
+                        behavior: "programming",
+                        workers: [
+                          { id: "reviewer", engine: "codex", effort: "medium" },
+                          {
+                            id: "external",
+                            engine: "custom",
+                            cliID: "cli-local",
+                            cliModel: "local-model",
+                            rules: "Use the local rules.",
+                            importedSkills: [skill],
+                          },
+                          { id: "removed", engine: "custom", cliID: "cli-removed" },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              },
+            })
+            const locations = yield* LocationServiceMap.Service
+            yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(
+              Effect.provide(locations.get(planning.location)),
+            )
+            const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(planning.location)))
+            const send = (from: Session.ID, to: string, task: string) =>
+              executeTool(registry, {
+                ...toolIdentity,
+                sessionID: from,
+                call: {
+                  type: "tool-call",
+                  id: `call-herdr-cli-${to}`,
+                  name: HerdrTool.name,
+                  input: { to, message: task },
+                },
+              })
+            const codexArgs = () => Bun.file(path.join(dir.path, "codex.args"))
+            expect((yield* send(planning.id, "reviewer", "Do not start other teams")).status).toBe("error")
+            expect(yield* Effect.promise(() => codexArgs().exists())).toBe(false)
+            const plan = yield* send(planning.id, "architect", "Plan the change")
+            expect(plan.error).toBeUndefined()
+            expect(plan.status).toBe("completed")
+            expect(plan.output).toContain("Plan draft.")
+            expect(plan.output).toContain("Criteria checked.")
+            const prompt = yield* Effect.promise(() => Bun.file(path.join(dir.path, "claude.stdin")).text())
+            expect(prompt).toContain("Write acceptance criteria.")
+            expect(prompt).toContain("Plan the change")
+            expect(prompt).not.toContain("Follow the local checklist.")
+            const peer = yield* Effect.promise(() => Bun.file(path.join(dir.path, "agy.stdin")).text())
+            expect(peer).toContain("Check edge cases.")
+            expect(peer).toContain("Check the acceptance criteria")
+            expect(yield* Effect.promise(() => codexArgs().exists())).toBe(false)
+            expect((yield* send(programming.id, "reviewer", "Review the code")).output).toContain("Code reviewed.")
+            const codex = yield* Effect.promise(() => codexArgs().text())
+            expect(codex).toContain("model_reasoning_effort=medium")
+            expect(codex).toContain("workspace-write")
+            const custom = yield* send(programming.id, "external", "Check the implementation")
+            expect(custom.status).toBe("completed")
+            expect(custom.output).toContain("External CLI worked.")
+            const args = yield* Effect.promise(() => Bun.file(path.join(dir.path, "local-agent.args")).text())
+            expect(args).toBe("--model=local-model\n--format=text\n")
+            const stdin = yield* Effect.promise(() => Bun.file(path.join(dir.path, "local-agent.stdin")).text())
+            expect(stdin).toContain('active Herdr persona "Maintainer"')
+            expect(stdin).toContain("Check the implementation")
+            expect(stdin).toContain("Use the local rules.")
+            expect(stdin).toContain("Follow the local checklist.")
+            expect(stdin).toContain(`Base directory for this skill: ${skillDirectory}`)
+            const removed = yield* send(programming.id, "removed", "Do not launch")
+            expect(removed.error?.message).toContain("missing from the Herdr catalog")
+            expect((yield* sessions.list({ parentID: planning.id })).data).toEqual([])
+            expect((yield* sessions.list({ parentID: programming.id })).data).toEqual([])
+          }),
+        ),
       ),
     ),
   )

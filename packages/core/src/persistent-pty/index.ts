@@ -4,6 +4,7 @@ import { stat } from "node:fs/promises"
 import path from "node:path"
 import { Context, Effect, FiberSet, Layer, Schema, Stream } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { AppProcess } from "@opencode/util/process"
 import {
   Added,
   Handoff,
@@ -19,6 +20,7 @@ import { Bus } from "../bus.js"
 import { Pty } from "@opencode/schema/pty"
 import { Global } from "@opencode/util/global"
 import { ShellSelect } from "../shell/select.js"
+import { HerdrDaemon } from "./herdr.js"
 import {
   makeDaemonTransport,
   type DaemonAttachment,
@@ -41,6 +43,8 @@ export const Options = Schema.Struct({
   handoff: Schema.optional(Handoff),
   /** Parent of per-server daemon runtime directories; defaults to `<state>/pty`. */
   root: Schema.optional(Schema.String),
+  /** Own the Herdr core used by the desktop's Herdr terminal. */
+  herdr: Schema.optional(Schema.Boolean),
 })
 export type Options = typeof Options.Type
 
@@ -188,10 +192,13 @@ const makeLayer = (options: Options = {}) =>
     Effect.gen(function* () {
       const bus = yield* Bus.Service
       const global = yield* Global.Service
+      const processes = yield* AppProcess.Service
       const runFork = yield* FiberSet.makeRuntime()
+      const root = options.root ?? path.join(global.state, "pty")
+      const herdr = options.herdr ? HerdrDaemon.make(root, global, processes) : undefined
       let binary: Promise<string> | undefined
       const daemon = yield* makeDaemonTransport(
-        options.root ?? path.join(global.state, "pty"),
+        root,
         crypto.randomUUID(),
         () =>
           (binary ??= resolveBinary(global.bin).catch((error) => {
@@ -235,6 +242,9 @@ const makeLayer = (options: Options = {}) =>
           ),
         )
         if (!directory) return yield* new InvalidCwdError({ cwd, message: `cwd is not a directory: ${cwd}` })
+        const env = herdr && HerdrDaemon.terminal(input.command, input.env)
+          ? { ...input.env, ...(yield* herdr.start.pipe(Effect.mapError(unavailable))) }
+          : input.env
         const response = yield* request(
           daemon,
           {
@@ -244,7 +254,7 @@ const makeLayer = (options: Options = {}) =>
             cwd,
             title: input.title,
             group_id: sessionID,
-            env: input.env,
+            env,
             cols: input.cols ?? 80,
             rows: input.rows ?? 24,
           },
@@ -339,11 +349,18 @@ const makeLayer = (options: Options = {}) =>
 
       // When the prepared handoff's ticket expires; 0 when none is prepared.
       let handoffExpiresAt = 0
+      if (herdr)
+        yield* Effect.addFinalizer(() =>
+          Date.now() < handoffExpiresAt
+            ? Effect.void
+            : herdr.stop.pipe(Effect.catch((error) => Effect.logWarning("Could not stop managed Herdr", error))),
+        )
 
       const shutdown = Effect.fn("PersistentPty.shutdown")(function* () {
         handoffExpiresAt = 0
         const response = yield* daemon.shutdown.pipe(Effect.mapError(unavailable))
         current.clear()
+        if (herdr) yield* herdr.stop.pipe(Effect.mapError(unavailable))
         if (!response) return
         if (response.type !== "ok") return yield* unexpected(response)
       })
@@ -507,7 +524,7 @@ export const configured = (options?: Options) =>
   makeGlobalNode({
     service: Service,
     layer: options === undefined ? layer : makeLayer(options),
-    deps: [Bus.node, Global.node],
+    deps: [Bus.node, Global.node, AppProcess.node],
   })
 export const node = configured()
 

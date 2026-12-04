@@ -3,6 +3,7 @@ import { createEffect, createMemo } from "solid-js"
 import { createMediaQuery } from "@solid-primitives/media"
 import { Effect, Option, Predicate, Schema, SchemaGetter } from "effect"
 import { createSimpleContext } from "@opencode/ui/context"
+import { Herdr } from "@opencode/schema/herdr"
 import { timelinePresets, type TimelineCategory, type TimelineDetail } from "@opencode/session-ui/timeline/detail"
 import { persisted } from "@/runtime/persistence/storage"
 import { Persistence } from "@/runtime/persistence/schema"
@@ -256,6 +257,7 @@ export const settingsSchema = Persistence.struct({
   notifications: notificationsSchema,
   sounds: soundsSchema,
   navigation: Persistence.optional(navigationSchema),
+  herdr: Persistence.optional(Persistence.record(Herdr.Settings)),
 })
 
 function storedTimelineCategory(category: TimelineCategory) {
@@ -444,7 +446,11 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
   name: "Settings",
   gate: false,
   init: () => {
-    const [store, setStore, , ready] = persisted({ key: "settings.v3", sync: true }, settingsPersistence, defaultSettings)
+    const [store, setStore, , ready] = persisted(
+      { key: "settings.v3", sync: true },
+      settingsPersistence,
+      defaultSettings,
+    )
 
     const prototypes = recentSessionsAvailable(usePlatform().platform, import.meta.env.VITE_OPENCODE_CHANNEL)
 
@@ -521,6 +527,48 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
       ready,
       get current() {
         return store
+      },
+      herdr: {
+        get: (server: string) => store.herdr?.[server],
+        setCatalog(server: string, catalog: ReadonlyArray<Herdr.Cli>) {
+          setStore("herdr", { ...store.herdr, [server]: { ...store.herdr?.[server], catalog } })
+        },
+        setCoordinator(server: string, coordinator: Herdr.Settings["coordinator"]) {
+          const previous = store.herdr?.[server]
+          setStore("herdr", {
+            ...store.herdr,
+            [server]: {
+              ...previous,
+              coordinator,
+              planning: previous?.planning && { ...previous.planning, coordinator: undefined },
+              programming: previous?.programming && { ...previous.programming, coordinator: undefined },
+            },
+          })
+        },
+        setPersonas(
+          server: string,
+          update: (personas: readonly Herdr.CustomPersona[]) => readonly Herdr.CustomPersona[],
+        ) {
+          const previous = store.herdr?.[server]
+          setStore("herdr", {
+            ...store.herdr,
+            [server]: { ...previous, personas: update(previous?.personas ?? []) },
+          })
+        },
+        set(server: string, mode: Herdr.Selection, update: (profile: Herdr.Profile) => Herdr.Profile) {
+          const previous = store.herdr?.[server]
+
+          const next =
+            mode === "planning" || mode === "programming"
+              ? { [mode]: update(Herdr.profile(previous, mode)) }
+              : {
+                  personas: previous?.personas?.map((persona) =>
+                    persona.id === mode ? { ...persona, ...update(persona) } : persona,
+                  ),
+                }
+
+          setStore("herdr", { ...store.herdr, [server]: { ...previous, ...next } })
+        },
       },
       general: {
         timelineDetail: withFallback(() => store.general?.timelineDetail, defaultSettings.general.timelineDetail),

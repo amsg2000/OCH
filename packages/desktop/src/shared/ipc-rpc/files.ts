@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { Transferable } from "effect/workers"
+import { Herdr } from "@opencode/schema/herdr"
 
 const OptionalString = Schema.optional(Schema.String)
 
@@ -34,6 +35,11 @@ export const FilesOpenDirectoryPicker = Rpc.make("FilesOpenDirectoryPicker", {
 export const FilesOpenFilePicker = Rpc.make("FilesOpenFilePicker", {
   payload: { options: Schema.optional(FilePickerOptions) },
   success: Schema.NullOr(PickedFiles),
+})
+
+const FilesImportHerdrSkill = Rpc.make("FilesImportHerdrSkill", {
+  payload: { title: Schema.String },
+  success: Schema.NullOr(Herdr.SkillImport),
 })
 
 export const FilesReadPickedFile = Rpc.make("FilesReadPickedFile", {
@@ -87,6 +93,7 @@ export const FilesWriteClipboardText = Rpc.make("FilesWriteClipboardText", {
 export const FileRpcs = RpcGroup.make(
   FilesOpenDirectoryPicker,
   FilesOpenFilePicker,
+  FilesImportHerdrSkill,
   FilesReadPickedFile,
   FilesReleasePickedFiles,
   FilesSaveFile,

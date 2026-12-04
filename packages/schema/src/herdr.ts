@@ -1,0 +1,156 @@
+export * as Herdr from "./herdr.js"
+
+import { Schema } from "effect"
+import { Model } from "./model.js"
+import { SessionMessage } from "./session-message.js"
+
+export const Mode = Schema.Literals(["planning", "programming"])
+export type Mode = typeof Mode.Type
+const PersonaID = Schema.String.check(Schema.isPattern(/^persona-[a-z0-9-]{1,24}$/))
+export const Selection = Schema.Union([Mode, PersonaID])
+export type Selection = typeof Selection.Type
+
+export const BuiltInCli = Schema.Literals(["claude", "antigravity", "codex"])
+export type BuiltInCli = typeof BuiltInCli.Type
+export const Engine = Schema.Literals(["opencode", ...BuiltInCli.literals, "custom"])
+export type Engine = typeof Engine.Type
+export const Effort = Schema.Literals(["low", "medium", "high", "xhigh", "max"])
+export type Effort = typeof Effort.Type
+
+export const Worker = Schema.String.check(Schema.isPattern(/^(?!coordinator$)[a-z][a-z0-9-]{0,31}$/))
+export type Worker = typeof Worker.Type
+
+export const maxWorkers = 8
+export const maxPersonas = 24
+export const maxInstructionLength = 8000
+export const maxModelLength = 120
+export const maxCliTools = 32
+export const maxCliModels = 64
+
+const CliModel = Schema.String.check(Schema.isMaxLength(maxModelLength))
+
+export const Cli = Schema.Struct({
+  id: Worker,
+  name: Schema.optional(Schema.String.check(Schema.isMaxLength(80))),
+  executable: Schema.optional(Schema.String.check(Schema.isMaxLength(1024))),
+  args: Schema.optional(Schema.String.check(Schema.isMaxLength(4096))),
+  models: Schema.Array(CliModel).check(Schema.isMaxLength(maxCliModels)),
+  defaultModel: Schema.optional(CliModel),
+})
+export type Cli = typeof Cli.Type
+
+export const maxImportedSkills = 12
+export const maxSkillManifestBytes = 64 * 1024
+export const importedSkillsFolder = "herdr-skills"
+export const ImportedSkill = Schema.Struct({
+  id: Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)),
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+})
+export type ImportedSkill = typeof ImportedSkill.Type
+
+export const SkillImport = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("imported"), skill: ImportedSkill }),
+  Schema.Struct({ status: Schema.Literals(["invalid", "too-large", "failed"]) }),
+])
+export type SkillImport = typeof SkillImport.Type
+
+export const Instructions = Schema.Struct({
+  rules: Schema.optional(Schema.String.check(Schema.isMaxLength(maxInstructionLength))),
+  skills: Schema.optional(Schema.String.check(Schema.isMaxLength(maxInstructionLength))),
+  importedSkills: Schema.optional(Schema.Array(ImportedSkill).check(Schema.isMaxLength(maxImportedSkills))),
+})
+export type Instructions = typeof Instructions.Type
+
+export const Persona = Schema.Struct({
+  ...Instructions.fields,
+  id: Worker,
+  name: Schema.optional(Schema.String.check(Schema.isMaxLength(80))),
+  engine: Engine,
+  cliID: Schema.optional(Worker),
+  model: Schema.optional(Model.Ref),
+  cliModel: Schema.optional(CliModel),
+  effort: Schema.optional(Effort),
+})
+export type Persona = typeof Persona.Type
+
+export const Profile = Schema.Struct({
+  ...Instructions.fields,
+  // Older profiles stored their own coordinator model.
+  coordinator: Schema.optional(Model.Ref),
+  workers: Schema.Array(Persona).check(Schema.isMaxLength(maxWorkers)),
+})
+export type Profile = typeof Profile.Type
+
+export const CustomPersona = Schema.Struct({
+  ...Instructions.fields,
+  id: PersonaID,
+  name: Schema.optional(Schema.String.check(Schema.isMaxLength(80))),
+  behavior: Schema.optional(Mode),
+  workers: Profile.fields.workers,
+})
+export type CustomPersona = typeof CustomPersona.Type
+
+export const Settings = Schema.Struct({
+  coordinator: Schema.optional(Model.Ref),
+  implementer: Schema.optional(Model.Ref),
+  reviewer: Schema.optional(Model.Ref),
+  planning: Schema.optional(Profile),
+  programming: Schema.optional(Profile),
+  personas: Schema.optional(Schema.Array(CustomPersona).check(Schema.isMaxLength(maxPersonas))),
+  // An empty list records an explicit removal of every entry. An omitted list is an older settings record.
+  catalog: Schema.optional(Schema.Array(Cli).check(Schema.isMaxLength(maxCliTools))),
+})
+export type Settings = typeof Settings.Type
+
+export const Membership = Schema.Struct({
+  settings: Settings,
+  mode: Schema.optional(Selection),
+  worker: Schema.optional(Worker),
+  activation: Schema.optional(Schema.String.check(Schema.isUUID())),
+  planning: Schema.optional(
+    Schema.Struct({
+      profile: Profile,
+      catalog: Settings.fields.catalog,
+    }),
+  ),
+  /** The programming coordinator message that requested this read-only consultation. */
+  consultation: Schema.optional(SessionMessage.ID),
+})
+export type Membership = typeof Membership.Type
+
+export const cliID = (worker: Persona) =>
+  worker.engine === "custom" ? worker.cliID : worker.engine === "opencode" ? undefined : worker.engine
+
+export function isRelease(version: string | undefined) {
+  return version !== undefined && /^\d+\.\d+\.\d+-herdr\.rc\.\d+$/.test(version)
+}
+
+export function isDevelopment(version: string | undefined) {
+  return version !== undefined && /^\d+\.\d+\.\d+-herdr\.dev\.\d+$/.test(version)
+}
+
+export function coordinator(settings: Settings | undefined) {
+  return settings?.coordinator ?? settings?.planning?.coordinator ?? settings?.programming?.coordinator
+}
+
+export function customPersona(settings: Settings | undefined, id: Selection | undefined) {
+  return settings?.personas?.find((persona) => persona.id === id)
+}
+
+export function profile(settings: Settings | undefined, mode: Mode): Profile {
+  const saved = settings?.[mode]
+  if (saved) return saved
+  if (mode === "planning")
+    return {
+      workers: [
+        { id: "architect", engine: "opencode" },
+        { id: "critic", engine: "opencode" },
+      ],
+    }
+  return {
+    workers: [
+      { id: "implementer", engine: "opencode", model: settings?.implementer },
+      { id: "reviewer", engine: "opencode", model: settings?.reviewer },
+    ],
+  }
+}

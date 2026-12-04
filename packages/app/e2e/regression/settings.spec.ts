@@ -115,6 +115,34 @@ test("a settings page survives refresh", async ({ page }) => {
   await expect(page).toHaveURL("/settings?tab=appearance")
 })
 
+test("Herdr settings stay visible while the server capability loads", async ({ page }) => {
+  await mockWorkspace(page, { name: "Herdr", directory, flags: { herdr: true } })
+  const flags = await holdRoute(page, (url) => url.pathname === "/api/experimental/flag")
+  await page.goto("/settings?tab=herdr")
+
+  try {
+    await flags.arrived
+    await expect(page.getByRole("heading", { name: "Herdr settings", exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Planning", exact: true })).toBeVisible()
+    await expect(page.getByText("Herdr is unavailable on this server.")).toBeHidden()
+  } finally {
+    flags.release()
+  }
+
+  await expect(page.getByRole("button", { name: "Programming", exact: true })).toBeVisible()
+})
+
+test("saved Herdr settings stay in navigation when the active server flag is off", async ({ page }) => {
+  const { settings } = await open(page, { flags: { herdr: false }, seed: { settings: { herdr: { [SERVER]: {} } } } })
+  const entry = settings.getByRole("tab", { name: "Herdr settings", exact: true })
+
+  await expect(entry).toBeVisible()
+  await entry.click()
+  await expect(settings.getByRole("button", { name: "CLI Catalog", exact: true })).toBeVisible()
+  await settings.getByRole("tab", { name: "Preferences", exact: true }).click()
+  await expect(entry).toBeVisible()
+})
+
 // The Arabic dictionary chunks: built (`_assets/ar-<hash>.js`) and dev (`.../i18n/ar.ts`), for the app and the UI.
 const arabic = /\/(?:_assets\/ar-[\w-]+\.js|i18n\/ar\.ts)(?:\?|$)/
 

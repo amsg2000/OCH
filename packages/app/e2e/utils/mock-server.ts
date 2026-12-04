@@ -70,6 +70,7 @@ export interface MockServerConfig {
   // Without it, writes answer 501 MockUnsupported.
   onFileWrite?: (input: { path: string; directory: string; body: string }) => void
   configEntries?: unknown[]
+  flags?: Record<string, boolean>
   directory: string
   project: unknown
   // Replaces the `/api/project` inventory, which defaults to `[project]`. A location inside a listed project
@@ -973,9 +974,11 @@ function mockHandlers(
           Effect.sync(() => ({ location: location(config), data: resolve(config.websearchProviders ?? []) })),
         // No scenario signs in to an OpenCode Console workspace, so none has usage limits.
         usageLimits: () => Effect.succeed({ location: location(config), data: null }),
-        // No scenario turns on a feature flag, so every flag is off.
         flagList: (ctx) =>
-          Effect.sync(() => ({ location: location(config, requestDirectory(config, ctx.request)), data: {} })),
+          Effect.sync(() => ({
+            location: location(config, requestDirectory(config, ctx.request)),
+            data: config.flags ?? {},
+          })),
         // No scenario runs background jobs (Code Mode scripts or subagent work), so none is running.
         jobList: () => Effect.succeed({ data: [] }),
         automationList: (ctx) =>
@@ -1352,6 +1355,24 @@ function mockHandlers(
               ? Effect.succeed({ data: currentSession(session, config.directory) })
               : Effect.fail(new MockNotFound({ message: "Session not found" }))
           }),
+        sessionMove: (ctx) =>
+          Effect.sync(() => {
+            const session = config.sessions.find((item) => item.id === ctx.params.sessionID)
+
+            if (!session) return
+            const location = { directory: ctx.payload.directory }
+            const next = currentSession(session, config.directory)
+            session.location = location
+            state.emit([
+              {
+                id: `evt_moved_${session.id}_${Date.now()}`,
+                created: Date.now(),
+                type: "session.moved",
+                durable: { aggregateID: session.id, seq: 1, version: 1 },
+                data: { sessionID: session.id, projectID: next.projectID, location },
+              },
+            ])
+          }).pipe(Effect.andThen(noContent)),
         sessionRemove: () => noContent,
         sessionShell: () => noContent,
         sessionView: (ctx) =>
@@ -1496,6 +1517,8 @@ function mockHandlers(
             if (!session || !update) return
 
             if (update.title !== undefined) session.title = update.title
+
+            if (update.metadata !== undefined) session.metadata = update.metadata
 
             if (update.archived !== undefined) {
               const archived = update.archived ? Date.now() : undefined
@@ -1696,7 +1719,7 @@ export function currentSession(session: MockSession, fallbackDirectory?: string)
   return {
     id: session.id,
     parentID: session.parentID,
-    projectID: session.projectID ?? "project",
+    projectID: seed.projectID ?? "project",
     agent: session.agent ?? "build",
     model: session.model,
     cost: session.cost ?? 0,
@@ -1705,6 +1728,7 @@ export function currentSession(session: MockSession, fallbackDirectory?: string)
     time: { created: seed.time?.created ?? 0, updated: seed.time?.updated ?? 0, ...seed.time },
     title: session.title ?? session.id,
     location: { directory: seed.location?.directory ?? seed.directory ?? fallbackDirectory },
+    metadata: seed.metadata,
     subpath: session.subpath ?? session.path,
     revert: session.revert,
   }
@@ -1737,7 +1761,11 @@ const decodeSessionCreate = Schema.decodeUnknownOption(
 )
 
 const decodeSessionUpdate = Schema.decodeUnknownOption(
-  Schema.Struct({ title: Schema.optionalKey(Schema.String), archived: Schema.optionalKey(Schema.Boolean) }),
+  Schema.Struct({
+    title: Schema.optionalKey(Schema.String),
+    archived: Schema.optionalKey(Schema.Boolean),
+    metadata: Schema.optionalKey(Schema.JsonObject),
+  }),
 )
 
 const decodeRevertStage = Schema.decodeUnknownOption(Schema.Struct({ messageID: Schema.String }))
@@ -1798,6 +1826,8 @@ const decodeSession = Schema.decodeUnknownSync(
       }),
     ),
     location: lenient(Schema.Struct({ directory: lenient(Schema.String) })),
+    projectID: lenient(Schema.String),
+    metadata: lenient(Schema.JsonObject),
     directory: lenient(Schema.String),
   }),
 )

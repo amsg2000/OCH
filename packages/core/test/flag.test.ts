@@ -50,6 +50,18 @@ describe("Flag.resolve", () => {
     )
   })
 
+  test("the Herdr release candidate enables only Herdr by default", () => {
+    const channel = "herdr-rc"
+    expect(Flag.resolve({ entries: [], channel })).toEqual({
+      ...every({ enabled: false, source: "default" }),
+      herdr: { enabled: true, source: "default" },
+    })
+    expect(Flag.resolve({ entries: [document({ herdr: false })], channel }).herdr).toEqual({
+      enabled: false,
+      source: "config",
+    })
+  })
+
   test.each(["todo"] as const)("%s is opt-in only: on only when named in OPENCODE_FLAGS or experimental.%s", (key) => {
     expect(Flag.resolve({ entries: [], channel: "dev", overrides: "all" })[key]).toEqual({
       enabled: false,
