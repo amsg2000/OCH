@@ -1,0 +1,180 @@
+import { describe, expect, test } from "bun:test"
+import { Effect } from "effect"
+import { ChildProcess } from "effect/process"
+import path from "node:path"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { HerdrWorkflowEngine } from "@opencode/core/herdr/workflow"
+import { HerdrWorkflow } from "@opencode/schema/herdr-workflow"
+import { LayerNode } from "@opencode/util/effect/layer-node"
+import { AppProcess } from "@opencode/util/process"
+import { tmpdirScoped } from "./fixture/tmpdir"
+import { testEffect } from "./lib/effect"
+
+const pkg = (id: string, overrides: Partial<HerdrWorkflow.WorkPackage> = {}): HerdrWorkflow.WorkPackage => ({
+  id: HerdrWorkflow.PackageID.make(id),
+  title: `Package ${id}`,
+  status: "todo",
+  retries: 0,
+  dependsOn: [],
+  objective: "Implement the feature cleanly",
+  steps: "1. Edit file\n2. Run tests",
+  tools: "bun test",
+  files: ["src/index.ts"],
+  acceptance: "All unit tests pass",
+  acceptanceCommand: "echo ok",
+  constraints: "No unrelated edits",
+  ...overrides,
+})
+
+const it = testEffect(AppNodeBuilder.build(LayerNode.group([AppProcess.node]), []))
+
+describe("HerdrWorkflowEngine deterministic gates", () => {
+  test("rejects duplicate IDs, missing dependencies, self-dependencies, and cycles", () => {
+    expect(HerdrWorkflowEngine.validatePlan([]).length).toBeGreaterThan(0)
+    expect(HerdrWorkflowEngine.validatePlan([pkg("1.1.1.1"), pkg("1.1.1.1")]).join(" ")).toContain("duplicate")
+    expect(
+      HerdrWorkflowEngine.validatePlan([pkg("1.1.1.1", { dependsOn: [HerdrWorkflow.PackageID.make("1.1.1.1")] })]).join(
+        " ",
+      ),
+    ).toContain("itself")
+    expect(
+      HerdrWorkflowEngine.validatePlan([pkg("1.1.1.1", { dependsOn: [HerdrWorkflow.PackageID.make("1.1.1.9")] })]).join(
+        " ",
+      ),
+    ).toContain("not in this plan")
+    expect(
+      HerdrWorkflowEngine.validatePlan([
+        pkg("1.1.1.1", { dependsOn: [HerdrWorkflow.PackageID.make("1.1.1.2")] }),
+        pkg("1.1.1.2", { dependsOn: [HerdrWorkflow.PackageID.make("1.1.1.1")] }),
+      ]).join(" "),
+    ).toContain("cycle")
+  })
+
+  test("enforces peer agreements, plan lock, findings closure, reviewer read-only, acceptance override, and evidence seal", () => {
+    const p1 = pkg("1.1.1.1")
+    const p2 = pkg("1.1.1.2", { dependsOn: [p1.id] })
+    const submitted = HerdrWorkflowEngine.submitPlan(undefined, [p1, p2])
+    expect(submitted.ok).toBe(true)
+    if (!submitted.ok) return
+
+    const peers = ["architect", "critic"]
+    // Cannot start before approval.
+    expect(HerdrWorkflowEngine.startPackage(submitted.state, p1.id).ok).toBe(false)
+    // Cannot approve while peers are missing.
+    const blockedApprove = HerdrWorkflowEngine.approvePlan(submitted.state, peers)
+    expect(blockedApprove.ok).toBe(false)
+
+    // Record agreements + one objection.
+    let state = HerdrWorkflowEngine.recordAgreement(submitted.state, "architect")
+    state = HerdrWorkflowEngine.recordObjection(state, "critic", "Prefer narrower file scope")
+    state = HerdrWorkflowEngine.recordAgreement(state, "critic")
+    const approved = HerdrWorkflowEngine.approvePlan(state, peers)
+    expect(approved.ok).toBe(true)
+    if (!approved.ok) return
+    expect(approved.objections).toHaveLength(1)
+    expect(approved.objections[0]?.reason).toBe("Prefer narrower file scope")
+    state = approved.state
+
+    // Tampering with a locked field breaks verifyLock.
+    const tampered: HerdrWorkflow.State = {
+      ...state,
+      packages: state.packages.map((item) => (item.id === p1.id ? { ...item, objective: "Drifted scope" } : item)),
+    }
+    expect(HerdrWorkflowEngine.verifyLock(tampered)).toContain("changed after approval")
+
+    // Minor amendment re-locks cleanly.
+    const amended = HerdrWorkflowEngine.amendPackage(state, p1.id, { files: ["src/index.ts", "src/helper.ts"] })
+    expect(amended.ok).toBe(true)
+    if (!amended.ok) return
+    state = amended.state
+    expect(HerdrWorkflowEngine.verifyLock(state)).toBeUndefined()
+
+    // Cannot start p2 before dependency p1 is done.
+    expect(HerdrWorkflowEngine.startPackage(state, p2.id).ok).toBe(false)
+
+    // Start p1 and submit executor report.
+    const started = HerdrWorkflowEngine.startPackage(state, p1.id)
+    expect(started.ok).toBe(true)
+    if (!started.ok) return
+    state = started.state
+
+    const reported = HerdrWorkflowEngine.submitExecutorReport(state, "Implemented feature", {}, "hash-v1")
+    expect(reported.ok).toBe(true)
+    if (!reported.ok) return
+    state = reported.state
+
+    // Reviewer-may-not-edit snapshot gate refuses if source hash changed during review.
+    const editedByReviewer = HerdrWorkflowEngine.submitReview(state, {
+      verdict: "PASS",
+      report: "Looks good",
+      postReviewSourceHash: "hash-mutated-by-reviewer",
+      check: { command: "echo ok", status: "passed", exitCode: 0, output: "ok", sourceHash: "hash-mutated-by-reviewer", at: 1 },
+    })
+    expect(editedByReviewer.ok).toBe(false)
+
+    // Acceptance failure overrides PASS to FAIL and creates numbered finding F-1.
+    const overridden = HerdrWorkflowEngine.submitReview(state, {
+      verdict: "PASS",
+      report: "Looks good",
+      postReviewSourceHash: "hash-v1",
+      check: { command: "bun test", status: "failed", exitCode: 1, output: "fail", sourceHash: "hash-v1", at: 2 },
+    })
+    expect(overridden.ok).toBe(true)
+    if (!overridden.ok) return
+    expect(overridden.effectiveVerdict).toBe("FAIL")
+    expect(overridden.overridden).toBe(true)
+    expect(overridden.state.active?.findings[0]?.id).toBe("F-1")
+    state = overridden.state
+
+    // Executor report skipping F-1 is refused.
+    expect(HerdrWorkflowEngine.submitExecutorReport(state, "Fixed", {}, "hash-v2").ok).toBe(false)
+
+    // Executor answers F-1 -> review passes -> seal is created.
+    const fixed = HerdrWorkflowEngine.submitExecutorReport(state, "Fixed F-1", { "F-1": "Fixed failing test" }, "hash-v2")
+    expect(fixed.ok).toBe(true)
+    if (!fixed.ok) return
+    state = fixed.state
+
+    const passed = HerdrWorkflowEngine.submitReview(state, {
+      verdict: "PASS",
+      report: "Verified fix",
+      postReviewSourceHash: "hash-v2",
+      check: { command: "bun test", status: "passed", exitCode: 0, output: "pass", sourceHash: "hash-v2", at: 3 },
+    })
+    expect(passed.ok).toBe(true)
+    if (!passed.ok) return
+    expect(passed.effectiveVerdict).toBe("PASS")
+    expect(passed.state.active?.seal).toBeDefined()
+    state = passed.state
+
+    // Closing with a drifted source hash fails the evidence seal gate.
+    expect(HerdrWorkflowEngine.closePackage(state, "hash-drifted-after-review").ok).toBe(false)
+
+    // Closing with matching source hash succeeds and unlocks p2.
+    const closed = HerdrWorkflowEngine.closePackage(state, "hash-v2")
+    expect(closed.ok).toBe(true)
+    if (!closed.ok) return
+    expect(closed.state.packages.find((item) => item.id === p1.id)?.status).toBe("done")
+    expect(HerdrWorkflowEngine.startPackage(closed.state, p2.id).ok).toBe(true)
+  })
+
+  it.live("runs acceptance commands, strips code-span backticks, and rejects checks that mutate source files", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const processes = yield* AppProcess.Service
+          yield* processes.run(ChildProcess.make("git", ["init", "-q"], { cwd: dir.path }), { timeout: "5 seconds" })
+          yield* Effect.promise(() => Bun.write(path.join(dir.path, "a.txt"), "hello\n"))
+
+          const ok = yield* HerdrWorkflowEngine.runAcceptance("`echo acceptance-ok`", dir.path, processes)
+          expect(ok.status).toBe("passed")
+          expect(ok.output).toContain("acceptance-ok")
+
+          const mutated = yield* HerdrWorkflowEngine.runAcceptance("echo dirty >> a.txt", dir.path, processes)
+          expect(mutated.status).toBe("failed")
+          expect(mutated.error).toContain("modified source files")
+        }),
+      ),
+    ),
+  )
+})

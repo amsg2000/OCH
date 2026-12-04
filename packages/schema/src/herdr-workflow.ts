@@ -1,0 +1,103 @@
+export * as HerdrWorkflow from "./herdr-workflow.js"
+
+import { Schema } from "effect"
+import { Herdr } from "./herdr.js"
+
+export const PackageID = Schema.String.check(Schema.isPattern(/^\d+\.\d+\.\d+\.\d+$/))
+export type PackageID = typeof PackageID.Type
+
+export const PackageStatus = Schema.Literals(["todo", "doing", "review", "rework", "done", "blocked"])
+export type PackageStatus = typeof PackageStatus.Type
+
+export const Verdict = Schema.Literals(["PASS", "FAIL"])
+export type Verdict = typeof Verdict.Type
+
+export const WorkPackage = Schema.Struct({
+  id: PackageID,
+  title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  status: PackageStatus,
+  retries: Schema.Number,
+  notes: Schema.optional(Schema.String.check(Schema.isMaxLength(4000))),
+  dependsOn: Schema.Array(PackageID),
+  objective: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)),
+  steps: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8000)),
+  tools: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
+  files: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512))),
+  acceptance: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)),
+  acceptanceCommand: Schema.optional(Schema.String.check(Schema.isMaxLength(2000))),
+  constraints: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)),
+})
+export type WorkPackage = typeof WorkPackage.Type
+
+export const Agreement = Schema.Struct({
+  worker: Herdr.Worker,
+  fingerprint: Schema.String,
+  at: Schema.Number,
+})
+export type Agreement = typeof Agreement.Type
+
+export const Objection = Schema.Struct({
+  worker: Herdr.Worker,
+  fingerprint: Schema.String,
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)),
+  at: Schema.Number,
+})
+export type Objection = typeof Objection.Type
+
+export const Finding = Schema.Struct({
+  id: Schema.String,
+  message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
+  resolution: Schema.optional(Schema.String.check(Schema.isMaxLength(2000))),
+})
+export type Finding = typeof Finding.Type
+
+export const CheckRecord = Schema.Struct({
+  command: Schema.String,
+  status: Schema.Literals(["passed", "failed", "manual"]),
+  exitCode: Schema.optional(Schema.Number),
+  output: Schema.String,
+  sourceHash: Schema.String,
+  error: Schema.optional(Schema.String),
+  at: Schema.Number,
+})
+export type CheckRecord = typeof CheckRecord.Type
+
+export const ReviewSeal = Schema.Struct({
+  packageID: PackageID,
+  packageHash: Schema.String,
+  sourceHash: Schema.String,
+  reportHash: Schema.String,
+  checkHash: Schema.String,
+  at: Schema.Number,
+})
+export type ReviewSeal = typeof ReviewSeal.Type
+
+export const PackageRun = Schema.Struct({
+  packageID: PackageID,
+  executorReport: Schema.optional(Schema.String),
+  reviewerReport: Schema.optional(Schema.String),
+  verdict: Schema.optional(Verdict),
+  findings: Schema.Array(Finding),
+  preReviewSourceHash: Schema.optional(Schema.String),
+  check: Schema.optional(CheckRecord),
+  seal: Schema.optional(ReviewSeal),
+})
+export type PackageRun = typeof PackageRun.Type
+
+export const ApprovedPlan = Schema.Struct({
+  fingerprint: Schema.String,
+  locks: Schema.Record(Schema.String, Schema.String),
+  approvedAt: Schema.Number,
+})
+export type ApprovedPlan = typeof ApprovedPlan.Type
+
+export const State = Schema.Struct({
+  version: Schema.Literal(1),
+  packages: Schema.Array(WorkPackage),
+  fingerprint: Schema.String,
+  approved: Schema.optional(ApprovedPlan),
+  agreements: Schema.Array(Agreement),
+  objections: Schema.Array(Objection),
+  active: Schema.optional(PackageRun),
+})
+export type State = typeof State.Type

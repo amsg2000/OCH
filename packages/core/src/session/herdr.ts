@@ -8,6 +8,7 @@ import { Option, Schema } from "effect"
 
 export const tool = "herdr"
 export const planTool = "herdr_plan"
+export const workflowTool = "herdr_workflow"
 export const planningAgent = "Herdr Planning"
 const decodeMembership = Schema.decodeUnknownOption(Herdr.Membership)
 

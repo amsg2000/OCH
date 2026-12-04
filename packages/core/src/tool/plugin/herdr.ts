@@ -4,6 +4,7 @@ import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Agent } from "@opencode/schema/agent"
 import { Herdr } from "@opencode/schema/herdr"
+import { HerdrWorkflow } from "@opencode/schema/herdr-workflow"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { AppProcess } from "@opencode/util/process"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -11,8 +12,10 @@ import { Global } from "@opencode/util/global"
 import { Effect, Option, Schema } from "effect"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
+import { HerdrWorkflowEngine } from "../../herdr/workflow.js"
 import { HerdrInstructions } from "../../instructions/herdr.js"
 import { Job } from "../../job.js"
+import { KV } from "../../kv.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
 import { HerdrSession } from "../../session/herdr.js"
@@ -27,6 +30,38 @@ const inputSchema = Schema.Struct({ to: address, message: messageText })
 const decodePeer = Schema.decodeUnknownOption(Schema.fromJsonString(inputSchema))
 const peerPrefix = "\nHERDR_PEER "
 const planningInput = Schema.Struct({ blocker: messageText })
+const workflowInput = Schema.Struct({
+  action: Schema.Literals([
+    "status",
+    "submit_plan",
+    "agree",
+    "object",
+    "approve_plan",
+    "amend",
+    "start_package",
+    "submit_report",
+    "submit_review",
+    "close_package",
+  ]),
+  packages: Schema.optional(Schema.Array(HerdrWorkflow.WorkPackage)),
+  worker: Schema.optional(Herdr.Worker),
+  reason: Schema.optional(Schema.String),
+  packageID: Schema.optional(HerdrWorkflow.PackageID),
+  patch: Schema.optional(
+    Schema.Struct({
+      objective: Schema.optional(Schema.String),
+      steps: Schema.optional(Schema.String),
+      tools: Schema.optional(Schema.String),
+      constraints: Schema.optional(Schema.String),
+      files: Schema.optional(Schema.Array(Schema.String)),
+      notes: Schema.optional(Schema.String),
+    }),
+  ),
+  report: Schema.optional(Schema.String),
+  resolutions: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  verdict: Schema.optional(HerdrWorkflow.Verdict),
+  findings: Schema.optional(Schema.Array(Schema.String)),
+})
 
 export const Plugin = {
   id: "opencode.tool.herdr",
@@ -34,6 +69,7 @@ export const Plugin = {
     const flags = yield* Flag.Service
     const sessions = yield* Session.Service
     const jobs = yield* Job.Service
+    const kv = yield* KV.Service
     const subagents = yield* SubagentJob.Service
     const permission = yield* Permission.Service
     const environment = yield* Environment.Service
@@ -362,6 +398,208 @@ export const Plugin = {
               }).pipe(Effect.uninterruptible)
               return { output: waiting }
             }).pipe(Effect.mapError(toolFailure("Unable to request Herdr planning"))),
+        })
+        editor.add({
+          name: HerdrSession.workflowTool,
+          description:
+            "Deterministic workflow gate controller for Herdr teams: validates and locks level-4 plans, tracks peer agreements/objections, requires explicit user approval, enforces reviewer read-only snapshot checks, re-runs acceptance commands, and verifies cryptographic evidence seals before closing packages.",
+          input: workflowInput,
+          output: Schema.String,
+          options: { permission: name, codemode: false },
+          execute: (input, context) =>
+            Effect.gen(function* () {
+              const caller = yield* sessions.get(context.sessionID)
+              const member = HerdrSession.membership(caller)
+              if (!flags.current().herdr.enabled || !member)
+                return yield* new ToolFailure({ message: "Herdr is not enabled for this session" })
+              const coordinator = member.worker && caller.parentID ? yield* sessions.get(caller.parentID) : caller
+              const team = HerdrSession.membership(coordinator)
+              if (!team || team.worker)
+                return yield* new ToolFailure({ message: "The Herdr team is unavailable" })
+              const profile = HerdrSession.profile(team)
+              const requiredPeers = profile.workers.map((worker) => worker.id)
+              const current = yield* HerdrWorkflowEngine.load(kv, coordinator.id)
+
+              if (input.action === "status") {
+                if (!current) return { output: JSON.stringify({ status: "no_plan", requiredPeers }) }
+                return {
+                  output: JSON.stringify({
+                    fingerprint: current.fingerprint,
+                    approved: Boolean(current.approved),
+                    lockError: HerdrWorkflowEngine.verifyLock(current),
+                    missingAgreements: HerdrWorkflowEngine.missingAgreements(current, requiredPeers),
+                    objections: HerdrWorkflowEngine.currentObjections(current),
+                    active: current.active,
+                    packages: current.packages.map((pkg) => ({
+                      id: pkg.id,
+                      title: pkg.title,
+                      status: pkg.status,
+                      retries: pkg.retries,
+                      dependsOn: pkg.dependsOn,
+                    })),
+                  }),
+                }
+              }
+
+              if (input.action === "submit_plan") {
+                if (!input.packages) return yield* new ToolFailure({ message: "packages is required for submit_plan" })
+                const res = HerdrWorkflowEngine.submitPlan(current, input.packages)
+                if (!res.ok) return yield* new ToolFailure({ message: res.error })
+                yield* HerdrWorkflowEngine.save(kv, coordinator.id, res.state)
+                return {
+                  output: JSON.stringify({
+                    status: "submitted",
+                    fingerprint: res.state.fingerprint,
+                    missingAgreements: HerdrWorkflowEngine.missingAgreements(res.state, requiredPeers),
+                  }),
+                }
+              }
+
+              if (!current) return yield* new ToolFailure({ message: "No plan has been submitted yet." })
+
+              if (input.action === "agree") {
+                const actor = member.worker ?? input.worker
+                if (!actor || !requiredPeers.includes(actor))
+                  return yield* new ToolFailure({ message: "Specify a valid active worker ID for agree" })
+                const next = HerdrWorkflowEngine.recordAgreement(current, actor)
+                yield* HerdrWorkflowEngine.save(kv, coordinator.id, next)
+                return {
+                  output: JSON.stringify({
+                    status: "agreed",
+                    worker: actor,
+                    fingerprint: next.fingerprint,
+                    missingAgreements: HerdrWorkflowEngine.missingAgreements(next, requiredPeers),
+                  }),
+                }
+              }
+
+              if (input.action === "object") {
+                const actor = member.worker ?? input.worker
+                if (!actor || !requiredPeers.includes(actor) || !input.reason?.trim())
+                  return yield* new ToolFailure({ message: "Specify a valid active worker ID and reason for object" })
+                const next = HerdrWorkflowEngine.recordObjection(current, actor, input.reason.trim())
+                yield* HerdrWorkflowEngine.save(kv, coordinator.id, next)
+                return {
+                  output: JSON.stringify({
+                    status: "objection_recorded",
+                    worker: actor,
+                    fingerprint: next.fingerprint,
+                    objections: HerdrWorkflowEngine.currentObjections(next),
+                  }),
+                }
+              }
+
+              if (input.action === "approve_plan") {
+                if (member.worker)
+                  return yield* new ToolFailure({ message: "Only the coordinator may request plan approval from the user" })
+                const res = HerdrWorkflowEngine.approvePlan(current, requiredPeers)
+                if (!res.ok) return yield* new ToolFailure({ message: res.error })
+                // User must explicitly approve the plan; no agent can approve in the user's name.
+                yield* permission.assert({
+                  action: "herdr_approve_plan",
+                  resources: [current.fingerprint.slice(0, 12)],
+                  save: [],
+                  ...Permission.invocation(context),
+                })
+                yield* HerdrWorkflowEngine.save(kv, coordinator.id, res.state)
+                return {
+                  output: JSON.stringify({
+                    status: "approved_and_locked",
+                    fingerprint: res.state.fingerprint,
+                    objections: res.objections,
+                  }),
+                }
+              }
+
+              if (input.action === "amend") {
+                if (member.worker)
+                  return yield* new ToolFailure({ message: "Only the coordinator may request a minor amendment" })
+                if (!input.packageID || !input.patch)
+                  return yield* new ToolFailure({ message: "packageID and patch are required for amend" })
+                const res = HerdrWorkflowEngine.amendPackage(current, input.packageID, input.patch)
+                if (!res.ok) return yield* new ToolFailure({ message: res.error })
+                yield* permission.assert({
+                  action: "herdr_amend_plan",
+                  resources: [input.packageID],
+                  save: [],
+                  ...Permission.invocation(context),
+                })
+                yield* HerdrWorkflowEngine.save(kv, coordinator.id, res.state)
+                return { output: JSON.stringify({ status: "amended", fingerprint: res.state.fingerprint }) }
+              }
+
+              if (input.action === "start_package") {
+                if (!input.packageID) return yield* new ToolFailure({ message: "packageID is required for start_package" })
+                const res = HerdrWorkflowEngine.startPackage(current, input.packageID)
+                if (!res.ok) return yield* new ToolFailure({ message: res.error })
+                yield* HerdrWorkflowEngine.save(kv, coordinator.id, res.state)
+                return { output: JSON.stringify({ status: "started", packageID: input.packageID }) }
+              }
+
+              if (input.action === "submit_report") {
+                if (!input.report?.trim())
+                  return yield* new ToolFailure({ message: "report is required for submit_report" })
+                const snapshot = yield* HerdrWorkflowEngine.sourceSnapshot(coordinator.location.directory, processes)
+                const res = HerdrWorkflowEngine.submitExecutorReport(
+                  current,
+                  input.report.trim(),
+                  input.resolutions ?? {},
+                  snapshot,
+                )
+                if (!res.ok) return yield* new ToolFailure({ message: res.error })
+                yield* HerdrWorkflowEngine.save(kv, coordinator.id, res.state)
+                return {
+                  output: JSON.stringify({
+                    status: "in_review",
+                    packageID: res.state.active?.packageID,
+                    sourceHash: snapshot,
+                  }),
+                }
+              }
+
+              if (input.action === "submit_review") {
+                if (!input.verdict || !input.report?.trim())
+                  return yield* new ToolFailure({ message: "verdict and report are required for submit_review" })
+                const activeID = current.active?.packageID
+                const pkg = current.packages.find((item) => item.id === activeID)
+                if (!pkg) return yield* new ToolFailure({ message: "No active work package in review." })
+                const postHash = yield* HerdrWorkflowEngine.sourceSnapshot(coordinator.location.directory, processes)
+                const check = yield* HerdrWorkflowEngine.runAcceptance(
+                  pkg.acceptanceCommand,
+                  coordinator.location.directory,
+                  processes,
+                )
+                const res = HerdrWorkflowEngine.submitReview(current, {
+                  verdict: input.verdict,
+                  report: input.report.trim(),
+                  findings: input.findings,
+                  postReviewSourceHash: postHash,
+                  check,
+                })
+                if (!res.ok) return yield* new ToolFailure({ message: res.error })
+                yield* HerdrWorkflowEngine.save(kv, coordinator.id, res.state)
+                return {
+                  output: JSON.stringify({
+                    status: res.effectiveVerdict === "PASS" ? "sealed" : "rework",
+                    verdict: res.effectiveVerdict,
+                    overriddenByAcceptance: res.overridden,
+                    check,
+                    findings: res.state.active?.findings ?? [],
+                    seal: res.state.active?.seal,
+                  }),
+                }
+              }
+
+              if (input.action === "close_package") {
+                const currentHash = yield* HerdrWorkflowEngine.sourceSnapshot(coordinator.location.directory, processes)
+                const res = HerdrWorkflowEngine.closePackage(current, currentHash)
+                if (!res.ok) return yield* new ToolFailure({ message: res.error })
+                yield* HerdrWorkflowEngine.save(kv, coordinator.id, res.state)
+                return { output: JSON.stringify({ status: "done", closed: current.active?.packageID }) }
+              }
+
+              return yield* new ToolFailure({ message: `Unknown action: ${input.action}` })
+            }).pipe(Effect.mapError(toolFailure("Herdr workflow gate refused"))),
         })
       })
       .pipe(Effect.orDie)

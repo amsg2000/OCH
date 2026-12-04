@@ -67,6 +67,8 @@ export function make(member: Herdr.Membership, storage?: Storage): Instructions.
       : "Handle simple requests yourself. Delegate focused work only when needed. Native workers report asynchronously. Subscription CLI workers run as persistent sessions (and on hc can run in parallel and message each other directly) and return their result in the tool response. Do not poll native workers or resend work that is still running.",
     !worker &&
       "Translate questions and results into the user's language. Preserve technical identifiers. Consolidate questions, then send the answer to the worker that asked, with the relevant context.",
+    !worker &&
+      "Use herdr_workflow when executing structured multi-package plans: submit level-4 work packages, collect peer agree/object on the exact fingerprint, request user approve_plan to lock the plan, then run start_package -> submit_report -> submit_review (enforcing read-only review + acceptance re-run + evidence seal) -> close_package.",
     HerdrSession.canRequestPlanning(member) &&
       "When a design or requirements decision blocks implementation, call herdr_plan with the exact question, current work, relevant paths and the worker that needs the decision. Issue it alone. Planning's background report returns to this session automatically. Continue the original task using the decision, relaying just the relevant parts to the blocked worker. Ask the user only if the decision requires information or authorization they have not given.",
     member.consultation &&
