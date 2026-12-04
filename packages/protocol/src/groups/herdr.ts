@@ -5,12 +5,21 @@ import { Schema } from "effect"
 import { HttpApiEndpoint, OpenApi } from "effect/http-api"
 import { InvalidRequestError, SessionNotFoundError } from "../errors.js"
 
+export const LiveTerminal = Schema.Struct({
+  address: Schema.String,
+  name: Schema.String,
+  state: Schema.String,
+  status: Schema.optional(Schema.String),
+}).annotate({ identifier: "Herdr.LiveTerminal" })
+export type LiveTerminal = typeof LiveTerminal.Type
+
 export const WorkflowResponse = Schema.Struct({
   state: Schema.NullOr(HerdrWorkflow.State),
   requiredPeers: Schema.Array(Herdr.Worker),
   missingAgreements: Schema.Array(Herdr.Worker),
   objections: Schema.Array(HerdrWorkflow.Objection),
   lockError: Schema.optional(Schema.String),
+  terminals: Schema.Array(LiveTerminal),
 }).annotate({ identifier: "Herdr.WorkflowResponse" })
 export type WorkflowResponse = typeof WorkflowResponse.Type
 

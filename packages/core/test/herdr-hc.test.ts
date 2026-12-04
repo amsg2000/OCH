@@ -139,6 +139,10 @@ done
               expect(second).toContain("ARCHITECT_REMEMBERED_TURN_2")
               expect(parallelCritic).toContain("CRITIC_PARALLEL_OK")
 
+              // Live hc workers are discoverable by session label for the API/UI.
+              const listed = yield* daemon.listSession(sessionID)
+              expect(listed.map((item) => item.name).sort()).toEqual([architectTerminal, criticTerminal].sort())
+
               // Session cleanup kills both hc terminals.
               yield* daemon.cleanupSession(sessionID)
             }).pipe(Effect.ensuring(daemon.stop.pipe(Effect.ignore)))

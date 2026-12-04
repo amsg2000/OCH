@@ -43,11 +43,19 @@ const workflowInput = Schema.Struct({
     "submit_report",
     "submit_review",
     "close_package",
+    "batch_start",
+    "batch_next",
+    "auto_replan",
+    "stage_check",
+    "export_plan",
   ]),
   packages: Schema.optional(Schema.Array(HerdrWorkflow.WorkPackage)),
+  packageIDs: Schema.optional(Schema.Array(HerdrWorkflow.PackageID)),
   worker: Schema.optional(Herdr.Worker),
   reason: Schema.optional(Schema.String),
   packageID: Schema.optional(HerdrWorkflow.PackageID),
+  stage: Schema.optional(Schema.String),
+  command: Schema.optional(Schema.String),
   patch: Schema.optional(
     Schema.Struct({
       objective: Schema.optional(Schema.String),
@@ -614,6 +622,63 @@ export const Plugin = {
                 }
                 yield* HerdrWorkflowEngine.save(kv, coordinator.id, res.state)
                 return { output: JSON.stringify({ status: "done", closed: closedID, git: gitResult }) }
+              }
+
+              if (input.action === "batch_start") {
+                const res = HerdrWorkflowEngine.startBatch(current, input.packageIDs, input.commit ?? true)
+                if (!res.ok) return yield* new ToolFailure({ message: res.error })
+                yield* HerdrWorkflowEngine.save(kv, coordinator.id, res.state)
+                return {
+                  output: JSON.stringify({
+                    status: "batch_started",
+                    batch: res.state.batch,
+                    next: HerdrWorkflowEngine.nextBatchPackage(res.state),
+                  }),
+                }
+              }
+
+              if (input.action === "batch_next") {
+                const next = HerdrWorkflowEngine.nextBatchPackage(current)
+                if (next.kind === "completed" && current.batch) {
+                  yield* HerdrWorkflowEngine.save(kv, coordinator.id, {
+                    ...current,
+                    batch: { ...current.batch, status: "completed" },
+                  })
+                }
+                if (next.kind === "blocked" && current.batch) {
+                  yield* HerdrWorkflowEngine.save(kv, coordinator.id, {
+                    ...current,
+                    batch: { ...current.batch, status: "blocked", pauseReason: next.reason },
+                  })
+                }
+                return { output: JSON.stringify(next) }
+              }
+
+              if (input.action === "auto_replan") {
+                if (!input.packageID || !input.reason?.trim())
+                  return yield* new ToolFailure({ message: "packageID and reason are required for auto_replan" })
+                const res = HerdrWorkflowEngine.recordAutoReplan(current, input.packageID, input.reason.trim())
+                if (!res.ok) return yield* new ToolFailure({ message: res.error })
+                yield* HerdrWorkflowEngine.save(kv, coordinator.id, res.state)
+                return { output: JSON.stringify({ status: "replan_allowed", signature: res.signature }) }
+              }
+
+              if (input.action === "stage_check") {
+                if (!input.stage?.trim())
+                  return yield* new ToolFailure({ message: "stage (e.g. 1.1) is required for stage_check" })
+                const check = yield* HerdrWorkflowEngine.runAcceptance(
+                  input.command,
+                  coordinator.location.directory,
+                  processes,
+                )
+                const res = HerdrWorkflowEngine.recordStageCheck(current, input.stage.trim(), check)
+                if (!res.ok) return yield* new ToolFailure({ message: res.error })
+                yield* HerdrWorkflowEngine.save(kv, coordinator.id, res.state)
+                return { output: JSON.stringify({ status: check.status, stage: input.stage.trim(), check }) }
+              }
+
+              if (input.action === "export_plan") {
+                return { output: HerdrWorkflowEngine.renderPlanMarkdown(current) }
               }
 
               return yield* new ToolFailure({ message: `Unknown action: ${input.action}` })

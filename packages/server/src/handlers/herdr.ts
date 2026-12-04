@@ -1,17 +1,26 @@
 import { HerdrWorkflowEngine } from "@opencode/core/herdr/workflow"
 import { KV } from "@opencode/core/kv"
+import { HerdrDaemon } from "@opencode/core/persistent-pty/herdr"
 import { Session } from "@opencode/core/session"
 import { HerdrSession } from "@opencode/core/session/herdr"
 import { InvalidRequestError } from "@opencode/protocol/errors"
 import type { WorkflowResponse } from "@opencode/protocol/groups/herdr"
 import type { HerdrWorkflow } from "@opencode/schema/herdr-workflow"
-import { Effect } from "effect"
+import { Global } from "@opencode/util/global"
+import { AppProcess } from "@opencode/util/process"
+import { Effect, Option } from "effect"
 import { missingSession } from "./session-error"
 
 /** `herdr.*` in the `server.experimental` group. */
 export const makeHerdr = Effect.gen(function* () {
   const sessions = yield* Session.Service
   const kv = yield* KV.Service
+  const global = yield* Effect.serviceOption(Global.Service)
+  const processes = yield* Effect.serviceOption(AppProcess.Service)
+  const daemon =
+    Option.isSome(global) && Option.isSome(processes)
+      ? HerdrDaemon.make(HerdrDaemon.profilePath(global.value), global.value, processes.value)
+      : undefined
 
   const resolve = Effect.fn("HerdrHandler.resolve")(function* (sessionID: Session.ID) {
     const session = yield* sessions.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
@@ -25,19 +34,27 @@ export const makeHerdr = Effect.gen(function* () {
     return { coordinator, requiredPeers }
   })
 
-  const view = (state: HerdrWorkflow.State | undefined, requiredPeers: readonly string[]): WorkflowResponse => ({
+  const view = (
+    state: HerdrWorkflow.State | undefined,
+    requiredPeers: readonly string[],
+    terminals: readonly HerdrDaemon.LiveTerminal[],
+  ): WorkflowResponse => ({
     state: state ?? null,
     requiredPeers: [...requiredPeers],
     missingAgreements: state ? HerdrWorkflowEngine.missingAgreements(state, requiredPeers) : [...requiredPeers],
     objections: state ? HerdrWorkflowEngine.currentObjections(state) : [],
     lockError: state ? HerdrWorkflowEngine.verifyLock(state) : undefined,
+    terminals: [...terminals],
   })
 
   return {
     workflow: Effect.fn("HerdrHandler.workflow")(function* (sessionID: Session.ID) {
       const { coordinator, requiredPeers } = yield* resolve(sessionID)
-      const state = yield* HerdrWorkflowEngine.load(kv, coordinator.id)
-      return view(state, requiredPeers)
+      const [state, terminals] = yield* Effect.all([
+        HerdrWorkflowEngine.load(kv, coordinator.id),
+        daemon ? daemon.listSession(coordinator.id) : Effect.succeed([]),
+      ])
+      return view(state, requiredPeers, terminals)
     }),
     approve: Effect.fn("HerdrHandler.approve")(function* (sessionID: Session.ID) {
       const { coordinator, requiredPeers } = yield* resolve(sessionID)
@@ -46,7 +63,8 @@ export const makeHerdr = Effect.gen(function* () {
       const result = HerdrWorkflowEngine.approvePlan(current, requiredPeers)
       if (!result.ok) return yield* new InvalidRequestError({ message: result.error })
       yield* HerdrWorkflowEngine.save(kv, coordinator.id, result.state)
-      return view(result.state, requiredPeers)
+      const terminals = daemon ? yield* daemon.listSession(coordinator.id) : []
+      return view(result.state, requiredPeers, terminals)
     }),
   }
 })

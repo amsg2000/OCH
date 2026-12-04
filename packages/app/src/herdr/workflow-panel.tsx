@@ -71,6 +71,7 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined }) 
   }
 
   const state = () => workflow()?.state ?? undefined
+  const terminals = () => workflow()?.terminals ?? []
   const doneCount = createMemo(() => state()?.packages.filter((item) => item.status === "done").length ?? 0)
   const totalCount = createMemo(() => state()?.packages.length ?? 0)
 
@@ -81,87 +82,111 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined }) 
   })
 
   return (
-    <Show when={state()}>
-      {(plan) => (
-        <div class="mb-2 rounded-lg border border-v2-border-border-base bg-v2-surface-surface-raised px-3 py-2 text-12-regular text-v2-text-text-base">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              class="flex items-center gap-2 text-left font-medium text-v2-text-text-strong"
-              onClick={() => setExpanded((value) => !value)}
-            >
-              <span>{expanded() ? "▾" : "▸"}</span>
-              <span>Herdr Plan</span>
-              <span class="rounded bg-v2-surface-surface-base px-1.5 py-0.5 text-11-regular text-v2-text-text-weak">
-                {plan().approved ? "Locked" : "Draft"}
-              </span>
-              <span class="text-11-regular text-v2-text-text-weak">
-                {doneCount()}/{totalCount()} done
-              </span>
-            </button>
-            <div class="flex items-center gap-2">
-              <Show when={!plan().approved && (workflow()?.missingAgreements.length ?? 0) > 0}>
-                <span class="text-11-regular text-v2-text-text-weak">
-                  Waiting for: {workflow()?.missingAgreements.join(", ")}
-                </span>
-              </Show>
-              <Show when={canApprove()}>
-                <Button size="small" variant="contrast" disabled={approving()} onClick={() => void approve()}>
-                  {approving() ? "Approving..." : "Approve & lock plan"}
-                </Button>
-              </Show>
-            </div>
-          </div>
-
-          <Show when={(workflow()?.objections.length ?? 0) > 0}>
-            <div class="mt-2 rounded border border-v2-border-border-warning-base bg-v2-surface-surface-base px-2 py-1.5 text-11-regular">
-              <div class="font-medium text-v2-text-text-strong">Peer objections</div>
-              <For each={workflow()?.objections ?? []}>
-                {(item) => (
-                  <div class="mt-0.5 text-v2-text-text-base">
-                    <span class="font-medium">{item.worker}:</span> {item.reason}
-                  </div>
-                )}
-              </For>
-            </div>
-          </Show>
-
-          <Show when={expanded()}>
-            <div class="mt-2 flex flex-col gap-1 border-t border-v2-border-border-weak pt-2">
-              <For each={plan().packages}>
-                {(pkg) => (
-                  <div class="flex items-center justify-between gap-2 text-11-regular">
-                    <div class="min-w-0 truncate">
-                      <span class="font-mono text-v2-text-text-weak">{pkg.id}</span>{" "}
-                      <span class="text-v2-text-text-base">{pkg.title}</span>
-                    </div>
-                    <div class="flex shrink-0 items-center gap-1.5">
-                      <Show when={pkg.retries > 0}>
-                        <span class="text-v2-text-text-weak">retries: {pkg.retries}</span>
-                      </Show>
-                      <span class="rounded bg-v2-surface-surface-base px-1.5 py-0.5 font-mono text-11-regular">
-                        {pkg.status}
+    <Show when={state() || terminals().length > 0}>
+      <div class="mb-2 rounded-lg border border-v2-border-border-base bg-v2-surface-surface-raised px-3 py-2 text-12-regular text-v2-text-text-base">
+        <Show when={state()}>
+          {(plan) => (
+            <>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  class="flex items-center gap-2 text-left font-medium text-v2-text-text-strong"
+                  onClick={() => setExpanded((value) => !value)}
+                >
+                  <span>{expanded() ? "▾" : "▸"}</span>
+                  <span>Herdr Plan</span>
+                  <span class="rounded bg-v2-surface-surface-base px-1.5 py-0.5 text-11-regular text-v2-text-text-weak">
+                    {plan().approved ? "Locked" : "Draft"}
+                  </span>
+                  <span class="text-11-regular text-v2-text-text-weak">
+                    {doneCount()}/{totalCount()} done
+                  </span>
+                  <Show when={plan().batch}>
+                    {(batch) => (
+                      <span class="rounded bg-v2-surface-surface-base px-1.5 py-0.5 text-11-regular text-v2-text-text-weak">
+                        Batch: {batch().status}
                       </span>
-                    </div>
-                  </div>
-                )}
-              </For>
-              <Show when={(plan().active?.findings.length ?? 0) > 0}>
-                <div class="mt-1 border-t border-v2-border-border-weak pt-1.5 text-11-regular">
-                  <div class="font-medium text-v2-text-text-strong">Active findings</div>
-                  <For each={plan().active?.findings ?? []}>
-                    {(finding) => (
-                      <div class="mt-0.5 text-v2-text-text-weak">
-                        <span class="font-mono text-v2-text-text-strong">{finding.id}:</span> {finding.message}
+                    )}
+                  </Show>
+                </button>
+                <div class="flex items-center gap-2">
+                  <Show when={!plan().approved && (workflow()?.missingAgreements.length ?? 0) > 0}>
+                    <span class="text-11-regular text-v2-text-text-weak">
+                      Waiting for: {workflow()?.missingAgreements.join(", ")}
+                    </span>
+                  </Show>
+                  <Show when={canApprove()}>
+                    <Button size="small" variant="contrast" disabled={approving()} onClick={() => void approve()}>
+                      {approving() ? "Approving..." : "Approve & lock plan"}
+                    </Button>
+                  </Show>
+                </div>
+              </div>
+
+              <Show when={(workflow()?.objections.length ?? 0) > 0}>
+                <div class="mt-2 rounded border border-v2-border-border-warning-base bg-v2-surface-surface-base px-2 py-1.5 text-11-regular">
+                  <div class="font-medium text-v2-text-text-strong">Peer objections</div>
+                  <For each={workflow()?.objections ?? []}>
+                    {(item) => (
+                      <div class="mt-0.5 text-v2-text-text-base">
+                        <span class="font-medium">{item.worker}:</span> {item.reason}
                       </div>
                     )}
                   </For>
                 </div>
               </Show>
-            </div>
-          </Show>
-        </div>
-      )}
+
+              <Show when={expanded()}>
+                <div class="mt-2 flex flex-col gap-1 border-t border-v2-border-border-weak pt-2">
+                  <For each={plan().packages}>
+                    {(pkg) => (
+                      <div class="flex items-center justify-between gap-2 text-11-regular">
+                        <div class="min-w-0 truncate">
+                          <span class="font-mono text-v2-text-text-weak">{pkg.id}</span>{" "}
+                          <span class="text-v2-text-text-base">{pkg.title}</span>
+                        </div>
+                        <div class="flex shrink-0 items-center gap-1.5">
+                          <Show when={pkg.retries > 0}>
+                            <span class="text-v2-text-text-weak">retries: {pkg.retries}</span>
+                          </Show>
+                          <span class="rounded bg-v2-surface-surface-base px-1.5 py-0.5 font-mono text-11-regular">
+                            {pkg.status}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </For>
+                  <Show when={(plan().active?.findings.length ?? 0) > 0}>
+                    <div class="mt-1 border-t border-v2-border-border-weak pt-1.5 text-11-regular">
+                      <div class="font-medium text-v2-text-text-strong">Active findings</div>
+                      <For each={plan().active?.findings ?? []}>
+                        {(finding) => (
+                          <div class="mt-0.5 text-v2-text-text-weak">
+                            <span class="font-mono text-v2-text-text-strong">{finding.id}:</span> {finding.message}
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </div>
+              </Show>
+            </>
+          )}
+        </Show>
+
+        <Show when={terminals().length > 0}>
+          <div class="mt-1.5 flex flex-wrap items-center gap-1.5 text-11-regular text-v2-text-text-weak">
+            <span class="font-medium text-v2-text-text-base">hc workers:</span>
+            <For each={terminals()}>
+              {(term) => (
+                <span class="rounded bg-v2-surface-surface-base px-1.5 py-0.5 font-mono">
+                  {term.name} ({term.status ?? term.state})
+                </span>
+              )}
+            </For>
+          </div>
+        </Show>
+      </div>
     </Show>
   )
 }

@@ -22,11 +22,20 @@ const decodeList = Schema.decodeUnknownOption(
           address: Schema.String,
           name: Schema.optionalKey(Schema.NullOr(Schema.String)),
           state: Schema.String,
+          agent: Schema.optionalKey(Schema.NullOr(Schema.String)),
+          status: Schema.optionalKey(Schema.NullOr(Schema.Union([Schema.String, Schema.Struct({ state: Schema.String })]))),
         }),
       ),
     }),
   ),
 )
+
+export type LiveTerminal = {
+  readonly address: string
+  readonly name: string
+  readonly state: string
+  readonly status?: string
+}
 
 export function make(profile: string, global: Global.Interface, processes: AppProcess.Interface) {
   const uid = process.getuid?.()
@@ -70,6 +79,37 @@ export function make(profile: string, global: Global.Interface, processes: AppPr
         return { ...env, PATH: [path.dirname(bin), process.env.PATH].filter(Boolean).join(path.delimiter) }
       }),
     ),
+    listSession: (sessionID: string) =>
+      Effect.gen(function* (): Effect.fn.Return<readonly LiveTerminal[], never> {
+        const socket = yield* Effect.promise(() => lstat(env.HC_SOCKET).catch(() => undefined))
+        if (!socket?.isSocket()) return []
+        const bin = binary()
+        if (!bin) return []
+        const listed = yield* processes
+          .run(
+            ChildProcess.make(bin, ["ls", "--json", "--label", `opencode.session=${sessionID}`], {
+              env,
+              extendEnv: true,
+              stdin: "ignore",
+            }),
+            { timeout: "5 seconds", maxOutputBytes: 64 * 1024, maxErrorBytes: 4096 },
+          )
+          .pipe(Effect.option)
+        if (Option.isNone(listed) || listed.value.exitCode !== 0) return []
+        const parsed = Option.getOrUndefined(decodeList(listed.value.stdout.toString("utf8").trim()))
+        if (!parsed) return []
+        return parsed.terminals.map((item) => ({
+          address: item.address,
+          name: item.name ?? item.address,
+          state: item.state,
+          status:
+            typeof item.status === "string"
+              ? item.status
+              : item.status && typeof item.status === "object"
+                ? item.status.state
+                : undefined,
+        }))
+      }),
     cleanupSession: (sessionID: string) =>
       Effect.gen(function* () {
         const socket = yield* Effect.promise(() => lstat(env.HC_SOCKET).catch(() => undefined))

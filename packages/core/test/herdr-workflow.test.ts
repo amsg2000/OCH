@@ -217,4 +217,42 @@ describe("HerdrWorkflowEngine deterministic gates", () => {
       ),
     ),
   )
+
+  test("supports batch ordering, single-attempt auto-replan cap, stage checks, and Plan.md export", () => {
+    const p1 = pkg("1.1.1.1")
+    const p2 = pkg("1.1.1.2", { dependsOn: [p1.id] })
+    const submitted = HerdrWorkflowEngine.submitPlan(undefined, [p1, p2])
+    expect(submitted.ok).toBe(true)
+    if (!submitted.ok) return
+    const agreed = HerdrWorkflowEngine.recordAgreement(submitted.state, "architect")
+    const approved = HerdrWorkflowEngine.approvePlan(agreed, ["architect"])
+    expect(approved.ok).toBe(true)
+    if (!approved.ok) return
+
+    const batched = HerdrWorkflowEngine.startBatch(approved.state, [p1.id, p2.id], true)
+    expect(batched.ok).toBe(true)
+    if (!batched.ok) return
+    expect(HerdrWorkflowEngine.nextBatchPackage(batched.state)).toEqual({ kind: "ready", packageID: p1.id })
+
+    // Auto-replan allowed once per failure signature, refused on duplicate signature.
+    const replan1 = HerdrWorkflowEngine.recordAutoReplan(batched.state, p1.id, "missing export foo")
+    expect(replan1.ok).toBe(true)
+    if (!replan1.ok) return
+    expect(HerdrWorkflowEngine.recordAutoReplan(replan1.state, p1.id, "missing  export  foo").ok).toBe(false)
+
+    // Stage 1.1 is not complete until both p1 and p2 are done.
+    const check = { command: "bun test", status: "passed" as const, exitCode: 0, output: "ok", sourceHash: "h", at: 1 }
+    expect(HerdrWorkflowEngine.recordStageCheck(replan1.state, "1.1", check).ok).toBe(false)
+    const allDone: HerdrWorkflow.State = {
+      ...replan1.state,
+      packages: replan1.state.packages.map((item) => ({ ...item, status: "done" })),
+    }
+    expect(HerdrWorkflowEngine.nextBatchPackage(allDone)).toEqual({ kind: "completed" })
+    const staged = HerdrWorkflowEngine.recordStageCheck(allDone, "1.1", check)
+    expect(staged.ok).toBe(true)
+
+    const md = HerdrWorkflowEngine.renderPlanMarkdown(allDone)
+    expect(md).toContain("##### 1.1.1.1 Package 1.1.1.1")
+    expect(md).toContain("Approved & Locked")
+  })
 })

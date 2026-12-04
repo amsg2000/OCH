@@ -2694,6 +2694,29 @@ export type ExperimentalHerdrWorkflowOutput = {
             | undefined
         }
       | undefined
+    readonly batch?:
+      | {
+          readonly queue: ReadonlyArray<string>
+          readonly autoCommit: boolean
+          readonly status: "running" | "paused" | "completed" | "blocked"
+          readonly replanSignatures: ReadonlyArray<string>
+          readonly pauseReason?: string | undefined
+        }
+      | undefined
+    readonly stageChecks?:
+      | ReadonlyArray<{
+          readonly stage: string
+          readonly check: {
+            readonly command: string
+            readonly status: "passed" | "failed" | "manual"
+            readonly exitCode?: number | undefined
+            readonly output: string
+            readonly sourceHash: string
+            readonly error?: string | undefined
+            readonly at: number
+          }
+        }>
+      | undefined
   } | null
   readonly requiredPeers: ReadonlyArray<string>
   readonly missingAgreements: ReadonlyArray<string>
@@ -2704,6 +2727,12 @@ export type ExperimentalHerdrWorkflowOutput = {
     readonly at: number
   }>
   readonly lockError?: string | undefined
+  readonly terminals: ReadonlyArray<{
+    readonly address: string
+    readonly name: string
+    readonly state: string
+    readonly status?: string | undefined
+  }>
 }
 export type ExperimentalHerdrWorkflowOperation<E = never> = (
   input: ExperimentalHerdrWorkflowInput,
@@ -2774,6 +2803,29 @@ export type ExperimentalHerdrApproveOutput = {
             | undefined
         }
       | undefined
+    readonly batch?:
+      | {
+          readonly queue: ReadonlyArray<string>
+          readonly autoCommit: boolean
+          readonly status: "running" | "paused" | "completed" | "blocked"
+          readonly replanSignatures: ReadonlyArray<string>
+          readonly pauseReason?: string | undefined
+        }
+      | undefined
+    readonly stageChecks?:
+      | ReadonlyArray<{
+          readonly stage: string
+          readonly check: {
+            readonly command: string
+            readonly status: "passed" | "failed" | "manual"
+            readonly exitCode?: number | undefined
+            readonly output: string
+            readonly sourceHash: string
+            readonly error?: string | undefined
+            readonly at: number
+          }
+        }>
+      | undefined
   } | null
   readonly requiredPeers: ReadonlyArray<string>
   readonly missingAgreements: ReadonlyArray<string>
@@ -2784,6 +2836,12 @@ export type ExperimentalHerdrApproveOutput = {
     readonly at: number
   }>
   readonly lockError?: string | undefined
+  readonly terminals: ReadonlyArray<{
+    readonly address: string
+    readonly name: string
+    readonly state: string
+    readonly status?: string | undefined
+  }>
 }
 export type ExperimentalHerdrApproveOperation<E = never> = (
   input: ExperimentalHerdrApproveInput,

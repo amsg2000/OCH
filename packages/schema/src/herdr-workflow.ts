@@ -91,6 +91,21 @@ export const ApprovedPlan = Schema.Struct({
 })
 export type ApprovedPlan = typeof ApprovedPlan.Type
 
+export const BatchState = Schema.Struct({
+  queue: Schema.Array(PackageID),
+  autoCommit: Schema.Boolean,
+  status: Schema.Literals(["running", "paused", "completed", "blocked"]),
+  replanSignatures: Schema.Array(Schema.String),
+  pauseReason: Schema.optional(Schema.String),
+})
+export type BatchState = typeof BatchState.Type
+
+export const StageCheck = Schema.Struct({
+  stage: Schema.String,
+  check: CheckRecord,
+})
+export type StageCheck = typeof StageCheck.Type
+
 export const State = Schema.Struct({
   version: Schema.Literal(1),
   packages: Schema.Array(WorkPackage),
@@ -99,5 +114,7 @@ export const State = Schema.Struct({
   agreements: Schema.Array(Agreement),
   objections: Schema.Array(Objection),
   active: Schema.optional(PackageRun),
+  batch: Schema.optional(BatchState),
+  stageChecks: Schema.optional(Schema.Array(StageCheck)),
 })
 export type State = typeof State.Type

@@ -381,65 +381,7 @@ export type ArtifactID = string
 
 export type ArtifactTime = { created: number; updated: number }
 
-export type HerdrWorkflowResponse = {
-  state: {
-    version: 1
-    packages: Array<{
-      id: string
-      title: string
-      status: "todo" | "doing" | "review" | "rework" | "done" | "blocked"
-      retries: number
-      notes?: string | undefined
-      dependsOn: Array<string>
-      objective: string
-      steps: string
-      tools: string
-      files: Array<string>
-      acceptance: string
-      acceptanceCommand?: string | undefined
-      constraints: string
-    }>
-    fingerprint: string
-    approved?: { fingerprint: string; locks: { [x: string]: string }; approvedAt: number } | undefined
-    agreements: Array<{ worker: string; fingerprint: string; at: number }>
-    objections: Array<{ worker: string; fingerprint: string; reason: string; at: number }>
-    active?:
-      | {
-          packageID: string
-          executorReport?: string | undefined
-          reviewerReport?: string | undefined
-          verdict?: "PASS" | "FAIL" | undefined
-          findings: Array<{ id: string; message: string; resolution?: string | undefined }>
-          preReviewSourceHash?: string | undefined
-          check?:
-            | {
-                command: string
-                status: "passed" | "failed" | "manual"
-                exitCode?: number | undefined
-                output: string
-                sourceHash: string
-                error?: string | undefined
-                at: number
-              }
-            | undefined
-          seal?:
-            | {
-                packageID: string
-                packageHash: string
-                sourceHash: string
-                reportHash: string
-                checkHash: string
-                at: number
-              }
-            | undefined
-        }
-      | undefined
-  } | null
-  requiredPeers: Array<string>
-  missingAgreements: Array<string>
-  objections: Array<{ worker: string; fingerprint: string; reason: string; at: number }>
-  lockError?: string | undefined
-}
+export type HerdrLiveTerminal = { address: string; name: string; state: string; status?: string | undefined }
 
 export type MachineTransport =
   | { type: "websocket" }
@@ -1187,6 +1129,90 @@ export type ArtifactInfo = {
   entry: string
   url: string
   time: ArtifactTime
+}
+
+export type HerdrWorkflowResponse = {
+  state: {
+    version: 1
+    packages: Array<{
+      id: string
+      title: string
+      status: "todo" | "doing" | "review" | "rework" | "done" | "blocked"
+      retries: number
+      notes?: string | undefined
+      dependsOn: Array<string>
+      objective: string
+      steps: string
+      tools: string
+      files: Array<string>
+      acceptance: string
+      acceptanceCommand?: string | undefined
+      constraints: string
+    }>
+    fingerprint: string
+    approved?: { fingerprint: string; locks: { [x: string]: string }; approvedAt: number } | undefined
+    agreements: Array<{ worker: string; fingerprint: string; at: number }>
+    objections: Array<{ worker: string; fingerprint: string; reason: string; at: number }>
+    active?:
+      | {
+          packageID: string
+          executorReport?: string | undefined
+          reviewerReport?: string | undefined
+          verdict?: "PASS" | "FAIL" | undefined
+          findings: Array<{ id: string; message: string; resolution?: string | undefined }>
+          preReviewSourceHash?: string | undefined
+          check?:
+            | {
+                command: string
+                status: "passed" | "failed" | "manual"
+                exitCode?: number | undefined
+                output: string
+                sourceHash: string
+                error?: string | undefined
+                at: number
+              }
+            | undefined
+          seal?:
+            | {
+                packageID: string
+                packageHash: string
+                sourceHash: string
+                reportHash: string
+                checkHash: string
+                at: number
+              }
+            | undefined
+        }
+      | undefined
+    batch?:
+      | {
+          queue: Array<string>
+          autoCommit: boolean
+          status: "running" | "paused" | "completed" | "blocked"
+          replanSignatures: Array<string>
+          pauseReason?: string | undefined
+        }
+      | undefined
+    stageChecks?:
+      | Array<{
+          stage: string
+          check: {
+            command: string
+            status: "passed" | "failed" | "manual"
+            exitCode?: number | undefined
+            output: string
+            sourceHash: string
+            error?: string | undefined
+            at: number
+          }
+        }>
+      | undefined
+  } | null
+  requiredPeers: Array<string>
+  missingAgreements: Array<string>
+  objections: Array<{ worker: string; fingerprint: string; reason: string; at: number }>
+  lockError?: string | undefined
+  terminals: Array<HerdrLiveTerminal>
 }
 
 export type MachineStatus =

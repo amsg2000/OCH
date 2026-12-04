@@ -412,6 +412,137 @@ export function closePackage(
   }
 }
 
+export function startBatch(
+  state: HerdrWorkflow.State,
+  packageIDs: readonly HerdrWorkflow.PackageID[] | undefined,
+  autoCommit = true,
+): { ok: true; state: HerdrWorkflow.State } | { ok: false; error: string } {
+  const lockError = verifyLock(state)
+  if (lockError) return { ok: false, error: lockError }
+  const requested =
+    packageIDs && packageIDs.length > 0
+      ? [...packageIDs]
+      : state.packages.filter((pkg) => pkg.status !== "done").map((pkg) => pkg.id)
+  if (requested.length === 0) return { ok: false, error: "All work packages are already done." }
+  const known = new Set(state.packages.map((pkg) => pkg.id))
+  const unknown = requested.filter((id) => !known.has(id))
+  if (unknown.length > 0) return { ok: false, error: `Unknown work packages in batch: ${unknown.join(", ")}` }
+  return {
+    ok: true,
+    state: {
+      ...state,
+      batch: {
+        queue: requested,
+        autoCommit,
+        status: "running",
+        replanSignatures: state.batch?.replanSignatures ?? [],
+      },
+    },
+  }
+}
+
+export function nextBatchPackage(
+  state: HerdrWorkflow.State,
+):
+  | { kind: "ready"; packageID: HerdrWorkflow.PackageID }
+  | { kind: "active"; packageID: HerdrWorkflow.PackageID }
+  | { kind: "completed" }
+  | { kind: "blocked"; reason: string } {
+  if (!state.batch) return { kind: "blocked", reason: "No active batch." }
+  if (state.active) {
+    const activePkg = state.packages.find((item) => item.id === state.active?.packageID)
+    if (activePkg?.status === "blocked")
+      return { kind: "blocked", reason: `Active package ${activePkg.id} is blocked after ${activePkg.retries} retries.` }
+    return { kind: "active", packageID: state.active.packageID }
+  }
+  const done = new Set(state.packages.filter((pkg) => pkg.status === "done").map((pkg) => pkg.id))
+  const remaining = state.batch.queue.filter((id) => !done.has(id))
+  if (remaining.length === 0) return { kind: "completed" }
+  for (const id of remaining) {
+    const pkg = state.packages.find((item) => item.id === id)
+    if (!pkg || pkg.status === "blocked") continue
+    if (pkg.dependsOn.every((dep) => done.has(dep))) return { kind: "ready", packageID: id }
+  }
+  return { kind: "blocked", reason: `No dependency-ready package remaining in batch (${remaining.join(", ")}).` }
+}
+
+export function recordAutoReplan(
+  state: HerdrWorkflow.State,
+  packageID: HerdrWorkflow.PackageID,
+  failureSummary: string,
+): { ok: true; state: HerdrWorkflow.State; signature: string } | { ok: false; error: string } {
+  const signature = sha256(`${packageID}\x1f${normalize(failureSummary)}`).slice(0, 16)
+  const existing = state.batch?.replanSignatures ?? []
+  if (existing.includes(signature)) {
+    return {
+      ok: false,
+      error: `Auto-replan already attempted once for failure signature ${signature} on ${packageID}; escalating to user.`,
+    }
+  }
+  return {
+    ok: true,
+    signature,
+    state: {
+      ...state,
+      batch: state.batch
+        ? { ...state.batch, replanSignatures: [...existing, signature] }
+        : { queue: [packageID], autoCommit: false, status: "running", replanSignatures: [signature] },
+    },
+  }
+}
+
+export function stagePrefix(packageID: HerdrWorkflow.PackageID): string {
+  return packageID.split(".").slice(0, 2).join(".")
+}
+
+export function stageComplete(state: HerdrWorkflow.State, stage: string): boolean {
+  const inStage = state.packages.filter((pkg) => stagePrefix(pkg.id) === stage)
+  return inStage.length > 0 && inStage.every((pkg) => pkg.status === "done")
+}
+
+export function recordStageCheck(
+  state: HerdrWorkflow.State,
+  stage: string,
+  check: HerdrWorkflow.CheckRecord,
+): { ok: true; state: HerdrWorkflow.State } | { ok: false; error: string } {
+  if (!stageComplete(state, stage))
+    return { ok: false, error: `Stage ${stage} still has unfinished work packages.` }
+  const others = (state.stageChecks ?? []).filter((item) => item.stage !== stage)
+  return {
+    ok: true,
+    state: {
+      ...state,
+      stageChecks: [...others, { stage, check }],
+    },
+  }
+}
+
+export function renderPlanMarkdown(state: HerdrWorkflow.State): string {
+  const lines = [
+    "# Herdr Plan",
+    "",
+    `- Fingerprint: \`${state.fingerprint.slice(0, 12)}\``,
+    `- Status: ${state.approved ? "Approved & Locked" : "Draft"}`,
+    "",
+  ]
+  for (const pkg of state.packages) {
+    lines.push(`##### ${pkg.id} ${pkg.title}`)
+    lines.push(`- Status: ${pkg.status}`)
+    lines.push(`- Retries: ${pkg.retries}`)
+    lines.push(`- Depends on: ${pkg.dependsOn.length > 0 ? pkg.dependsOn.join(", ") : "-"}`)
+    lines.push(`- Objective: ${pkg.objective}`)
+    lines.push(`- Steps: ${pkg.steps}`)
+    lines.push(`- Tools: ${pkg.tools}`)
+    lines.push(`- Files: ${pkg.files.join(", ")}`)
+    lines.push(`- Acceptance: ${pkg.acceptance}`)
+    if (pkg.acceptanceCommand) lines.push(`- Acceptance command: \`${pkg.acceptanceCommand}\``)
+    lines.push(`- Constraints: ${pkg.constraints}`)
+    if (pkg.notes) lines.push(`- Notes: ${pkg.notes}`)
+    lines.push("")
+  }
+  return lines.join("\n")
+}
+
 export const sourceSnapshot = Effect.fn("HerdrWorkflowEngine.sourceSnapshot")(function* (
   directory: string,
   processes: AppProcess.Interface,
