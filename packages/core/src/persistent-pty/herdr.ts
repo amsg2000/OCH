@@ -2,7 +2,7 @@ export * as HerdrDaemon from "./herdr.js"
 
 import { AppProcess } from "@opencode/util/process"
 import { Global } from "@opencode/util/global"
-import { Effect, Semaphore } from "effect"
+import { Effect, Option, Schema, Semaphore } from "effect"
 import { ChildProcess } from "effect/process"
 import { createHash } from "node:crypto"
 import { lstat, mkdir } from "node:fs/promises"
@@ -11,6 +11,22 @@ import { which } from "../util/which.js"
 
 export const terminal = (command: string | undefined, env: Readonly<Record<string, string>>) =>
   command === "hc" && env.HC_SESSION === "opencode-herdr"
+
+export const profilePath = (global: Global.Interface) => path.join(global.state, "pty")
+
+const decodeList = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      terminals: Schema.Array(
+        Schema.Struct({
+          address: Schema.String,
+          name: Schema.optionalKey(Schema.NullOr(Schema.String)),
+          state: Schema.String,
+        }),
+      ),
+    }),
+  ),
+)
 
 export function make(profile: string, global: Global.Interface, processes: AppProcess.Interface) {
   const uid = process.getuid?.()
@@ -42,6 +58,8 @@ export function make(profile: string, global: Global.Interface, processes: AppPr
       .pipe(Effect.flatMap(AppProcess.requireSuccess))
 
   return {
+    binary,
+    env,
     start: lock.withPermit(
       Effect.gen(function* () {
         const bin = binary()
@@ -52,6 +70,38 @@ export function make(profile: string, global: Global.Interface, processes: AppPr
         return { ...env, PATH: [path.dirname(bin), process.env.PATH].filter(Boolean).join(path.delimiter) }
       }),
     ),
+    cleanupSession: (sessionID: string) =>
+      Effect.gen(function* () {
+        const socket = yield* Effect.promise(() => lstat(env.HC_SOCKET).catch(() => undefined))
+        if (!socket?.isSocket()) return
+        const bin = binary()
+        if (!bin) return
+        const listed = yield* processes
+          .run(
+            ChildProcess.make(bin, ["ls", "--json", "--label", `opencode.session=${sessionID}`], {
+              env,
+              extendEnv: true,
+              stdin: "ignore",
+            }),
+            { timeout: "5 seconds", maxOutputBytes: 64 * 1024, maxErrorBytes: 4096 },
+          )
+          .pipe(Effect.option)
+        if (Option.isNone(listed) || listed.value.exitCode !== 0) return
+        const parsed = Option.getOrUndefined(decodeList(listed.value.stdout.toString("utf8").trim()))
+        if (!parsed) return
+        yield* Effect.forEach(
+          parsed.terminals,
+          (item) =>
+            processes
+              .run(ChildProcess.make(bin, ["kill", "--json", item.address], { env, extendEnv: true, stdin: "ignore" }), {
+                timeout: "5 seconds",
+                maxOutputBytes: 8192,
+                maxErrorBytes: 4096,
+              })
+              .pipe(Effect.ignore),
+          { concurrency: "unbounded", discard: true },
+        )
+      }),
     stop: lock.withPermit(
       Effect.gen(function* () {
         // Looking up server status can start the core. A socket check keeps shutdown lazy.

@@ -137,6 +137,52 @@ export const Plugin = {
                       message: "This worker's CLI tool is missing from the Herdr catalog",
                     })
                   const { HerdrCli } = yield* Effect.promise(() => import("./herdr-cli.js"))
+                  if (persona.engine !== "custom" && HerdrCli.supportsHc(persona, global, processes)) {
+                    const builtin = { ...persona, engine: persona.engine }
+                    const terminalName = HerdrSession.terminalName(coordinator.id, persona.id, team.activation)
+                    const cliTeammates = profile.workers.flatMap((worker) =>
+                      worker.id !== persona.id && worker.engine !== "opencode" && worker.engine !== "custom"
+                        ? [
+                            {
+                              worker: { ...worker, engine: worker.engine },
+                              terminalName: HerdrSession.terminalName(coordinator.id, worker.id, team.activation),
+                            },
+                          ]
+                        : [],
+                    )
+                    const peerLine =
+                      cliTeammates.length > 0
+                        ? `Your hc terminal is ${JSON.stringify(terminalName)}. Active CLI teammates on hc: ${cliTeammates.map((peer) => `${peer.worker.id} (${JSON.stringify(peer.terminalName)})`).join(", ")}. You can communicate directly with teammates using \`hc send --wait <terminal-name> "<message>"\` and \`hc read <terminal-name>\` (never sleep or poll).`
+                        : `Your hc terminal is ${JSON.stringify(terminalName)}.`
+                    const initialPrompt = [
+                      `You are worker ${persona.id}${persona.name ? ` (${JSON.stringify(persona.name)})` : ""} for the active Herdr persona ${label}. Work on this assignment only.`,
+                      mode === "planning" &&
+                        "Analyze and review plans. Leave implementation to a separate Programming session.",
+                      mode === "programming" &&
+                        "If implementation is blocked by a design or requirement decision, report the blocker, attempted work and exact question to the coordinator, then stop.",
+                      "Return a concise result with any blockers. If the user's decision is needed, return the exact question and stop.",
+                      peerLine,
+                      yield* HerdrInstructions.persona(persona, { fs, data: global.data }),
+                      message.text,
+                    ]
+                      .filter(Boolean)
+                      .join("\n\n")
+                    const answer = yield* HerdrCli.runHc({
+                      worker: builtin,
+                      terminalName,
+                      sessionID: coordinator.id,
+                      activation: team.activation,
+                      mode,
+                      directory: coordinator.location.directory,
+                      initialPrompt,
+                      followupPrompt: message.text,
+                      teammates: team.consultation ? undefined : cliTeammates,
+                      global,
+                      processes,
+                      cancel: context.cancel,
+                    })
+                    return `Herdr ${persona.id} (${persona.engine} via hc:${terminalName}):\n${answer}`
+                  }
                   const teammates = profile.workers
                     .filter((worker) => worker.id !== persona.id)
                     .map((worker) => worker.id)

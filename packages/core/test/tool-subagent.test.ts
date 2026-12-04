@@ -1034,7 +1034,7 @@ describe.skipIf(process.platform === "win32")("Herdr subscription workers", () =
   productionIt.live("runs only the selected team's CLI workers and delivers one peer message directly", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
-        withEnv({ PATH: `${dir.path}${path.delimiter}${process.env.PATH}` }, () =>
+        withEnv({ PATH: `${dir.path}${path.delimiter}${process.env.PATH}`, OPENCODE_HERDR_HC: "0" }, () =>
           Effect.gen(function* () {
             const global = yield* Global.Service
             const skill = { id: "54c9f14b-7f1d-4957-8788-2896b5d1abd2", name: "local-checklist" }

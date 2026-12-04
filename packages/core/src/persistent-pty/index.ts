@@ -194,7 +194,7 @@ const makeLayer = (options: Options = {}) =>
       const global = yield* Global.Service
       const processes = yield* AppProcess.Service
       const runFork = yield* FiberSet.makeRuntime()
-      const root = options.root ?? path.join(global.state, "pty")
+      const root = options.root ?? HerdrDaemon.profilePath(global)
       const herdr = options.herdr ? HerdrDaemon.make(root, global, processes) : undefined
       let binary: Promise<string> | undefined
       const daemon = yield* makeDaemonTransport(
@@ -387,29 +387,35 @@ const makeLayer = (options: Options = {}) =>
       }
 
       const removeSession = (sessionID: Session.ID) =>
-        list(sessionID).pipe(
-          Effect.flatMap((terminals) =>
-            Effect.forEach(
-              terminals,
-              (terminal) =>
-                remove(terminal.id).pipe(
-                  Effect.catchTags({
-                    "PersistentPty.NotFoundError": () => Effect.void,
-                    "PersistentPty.UnavailableError": (error) =>
-                      Effect.logWarning("failed to remove deleted session's terminal", {
-                        sessionID,
-                        id: terminal.id,
-                        error: error.message,
+        Effect.all(
+          [
+            list(sessionID).pipe(
+              Effect.flatMap((terminals) =>
+                Effect.forEach(
+                  terminals,
+                  (terminal) =>
+                    remove(terminal.id).pipe(
+                      Effect.catchTags({
+                        "PersistentPty.NotFoundError": () => Effect.void,
+                        "PersistentPty.UnavailableError": (error) =>
+                          Effect.logWarning("failed to remove deleted session's terminal", {
+                            sessionID,
+                            id: terminal.id,
+                            error: error.message,
+                          }),
                       }),
-                  }),
+                    ),
+                  { discard: true },
                 ),
-              { discard: true },
+              ),
+              Effect.catchTag("PersistentPty.UnavailableError", (error) =>
+                Effect.logWarning("failed to list deleted session's terminals", { sessionID, error: error.message }),
+              ),
+              Effect.ensuring(Effect.sync(() => current.delete(sessionID))),
             ),
-          ),
-          Effect.catchTag("PersistentPty.UnavailableError", (error) =>
-            Effect.logWarning("failed to list deleted session's terminals", { sessionID, error: error.message }),
-          ),
-          Effect.ensuring(Effect.sync(() => current.delete(sessionID))),
+            herdr ? herdr.cleanupSession(sessionID) : Effect.void,
+          ],
+          { concurrency: "unbounded", discard: true },
         )
 
       // Errors are handled per event so one failed cleanup does not end the subscription.
