@@ -12,6 +12,7 @@ import { VoiceComposer } from "@/voice/composer"
 import { useComposerState } from "@/composer/persistence"
 import { createComposerControls, createComposerModelSelection } from "@/composer/selection"
 import { readHerdrMembership } from "@/herdr/session"
+import { HerdrWorkflowPanel } from "@/herdr/workflow-panel"
 import { setCursorPosition } from "@/composer/editor/dom"
 import { promptLength } from "@/composer/prompt-parts"
 import { useCommand } from "@/shell/commands/command"
@@ -675,6 +676,7 @@ export function ActiveSessionComposerRegion(props: {
             </Show>
             <SessionPluginPills session={props.view()} screen={props.screen} alignment={alignment} />
           </SessionComposerLane>
+          <HerdrWorkflowPanel session={props.session.data.info()} />
           <SessionQueuePanel queue={props.model.queue} hidden={props.model.region.state.blocked()} />
           <SessionGoLimitTray
             sessionID={props.session.identity.params.id}

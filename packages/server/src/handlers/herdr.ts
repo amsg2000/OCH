@@ -1,0 +1,52 @@
+import { HerdrWorkflowEngine } from "@opencode/core/herdr/workflow"
+import { KV } from "@opencode/core/kv"
+import { Session } from "@opencode/core/session"
+import { HerdrSession } from "@opencode/core/session/herdr"
+import { InvalidRequestError } from "@opencode/protocol/errors"
+import type { WorkflowResponse } from "@opencode/protocol/groups/herdr"
+import type { HerdrWorkflow } from "@opencode/schema/herdr-workflow"
+import { Effect } from "effect"
+import { missingSession } from "./session-error"
+
+/** `herdr.*` in the `server.experimental` group. */
+export const makeHerdr = Effect.gen(function* () {
+  const sessions = yield* Session.Service
+  const kv = yield* KV.Service
+
+  const resolve = Effect.fn("HerdrHandler.resolve")(function* (sessionID: Session.ID) {
+    const session = yield* sessions.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+    const member = HerdrSession.membership(session)
+    const coordinator =
+      member?.worker && session.parentID
+        ? yield* sessions.get(session.parentID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+        : session
+    const team = HerdrSession.membership(coordinator)
+    const requiredPeers = team ? HerdrSession.profile(team).workers.map((worker) => worker.id) : []
+    return { coordinator, requiredPeers }
+  })
+
+  const view = (state: HerdrWorkflow.State | undefined, requiredPeers: readonly string[]): WorkflowResponse => ({
+    state: state ?? null,
+    requiredPeers: [...requiredPeers],
+    missingAgreements: state ? HerdrWorkflowEngine.missingAgreements(state, requiredPeers) : [...requiredPeers],
+    objections: state ? HerdrWorkflowEngine.currentObjections(state) : [],
+    lockError: state ? HerdrWorkflowEngine.verifyLock(state) : undefined,
+  })
+
+  return {
+    workflow: Effect.fn("HerdrHandler.workflow")(function* (sessionID: Session.ID) {
+      const { coordinator, requiredPeers } = yield* resolve(sessionID)
+      const state = yield* HerdrWorkflowEngine.load(kv, coordinator.id)
+      return view(state, requiredPeers)
+    }),
+    approve: Effect.fn("HerdrHandler.approve")(function* (sessionID: Session.ID) {
+      const { coordinator, requiredPeers } = yield* resolve(sessionID)
+      const current = yield* HerdrWorkflowEngine.load(kv, coordinator.id)
+      if (!current) return yield* new InvalidRequestError({ message: "No Herdr plan has been submitted yet." })
+      const result = HerdrWorkflowEngine.approvePlan(current, requiredPeers)
+      if (!result.ok) return yield* new InvalidRequestError({ message: result.error })
+      yield* HerdrWorkflowEngine.save(kv, coordinator.id, result.state)
+      return view(result.state, requiredPeers)
+    }),
+  }
+})

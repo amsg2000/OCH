@@ -290,6 +290,10 @@ import type {
   ExperimentalArtifactsDeleteOutput,
   ExperimentalArtifactsViewInput,
   ExperimentalArtifactsViewOutput,
+  ExperimentalHerdrWorkflowInput,
+  ExperimentalHerdrWorkflowOutput,
+  ExperimentalHerdrApproveInput,
+  ExperimentalHerdrApproveOutput,
   ExperimentalJobListInput,
   ExperimentalJobListOutput,
   ExperimentalJobCancelInput,
@@ -1884,6 +1888,32 @@ export function make(options: ClientOptions) {
               declaredStatuses: [400, 401, 403, 404, 503],
               empty: false,
               binary: true,
+            },
+            requestOptions,
+          ),
+      },
+      herdr: {
+        workflow: (input: ExperimentalHerdrWorkflowInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHerdrWorkflowOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/herdr/workflow`,
+              query: { sessionID: input["sessionID"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        approve: (input: ExperimentalHerdrApproveInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHerdrApproveOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/herdr/workflow/approve`,
+              body: { sessionID: input["sessionID"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
             },
             requestOptions,
           ),

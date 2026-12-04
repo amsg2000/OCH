@@ -381,6 +381,66 @@ export type ArtifactID = string
 
 export type ArtifactTime = { created: number; updated: number }
 
+export type HerdrWorkflowResponse = {
+  state: {
+    version: 1
+    packages: Array<{
+      id: string
+      title: string
+      status: "todo" | "doing" | "review" | "rework" | "done" | "blocked"
+      retries: number
+      notes?: string | undefined
+      dependsOn: Array<string>
+      objective: string
+      steps: string
+      tools: string
+      files: Array<string>
+      acceptance: string
+      acceptanceCommand?: string | undefined
+      constraints: string
+    }>
+    fingerprint: string
+    approved?: { fingerprint: string; locks: { [x: string]: string }; approvedAt: number } | undefined
+    agreements: Array<{ worker: string; fingerprint: string; at: number }>
+    objections: Array<{ worker: string; fingerprint: string; reason: string; at: number }>
+    active?:
+      | {
+          packageID: string
+          executorReport?: string | undefined
+          reviewerReport?: string | undefined
+          verdict?: "PASS" | "FAIL" | undefined
+          findings: Array<{ id: string; message: string; resolution?: string | undefined }>
+          preReviewSourceHash?: string | undefined
+          check?:
+            | {
+                command: string
+                status: "passed" | "failed" | "manual"
+                exitCode?: number | undefined
+                output: string
+                sourceHash: string
+                error?: string | undefined
+                at: number
+              }
+            | undefined
+          seal?:
+            | {
+                packageID: string
+                packageHash: string
+                sourceHash: string
+                reportHash: string
+                checkHash: string
+                at: number
+              }
+            | undefined
+        }
+      | undefined
+  } | null
+  requiredPeers: Array<string>
+  missingAgreements: Array<string>
+  objections: Array<{ worker: string; fingerprint: string; reason: string; at: number }>
+  lockError?: string | undefined
+}
+
 export type MachineTransport =
   | { type: "websocket" }
   | { type: "iroh"; route?: { path: "direct" | "relayed"; rtt: number } }
@@ -5134,6 +5194,14 @@ export type ExperimentalArtifactsViewInput = {
 }
 
 export type ExperimentalArtifactsViewOutput = globalThis.Uint8Array
+
+export type ExperimentalHerdrWorkflowInput = { readonly sessionID: string }
+
+export type ExperimentalHerdrWorkflowOutput = HerdrWorkflowResponse
+
+export type ExperimentalHerdrApproveInput = { readonly sessionID: string }
+
+export type ExperimentalHerdrApproveOutput = HerdrWorkflowResponse
 
 export type ExperimentalJobListInput = {
   readonly sessionID?: string | undefined

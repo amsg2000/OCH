@@ -3,6 +3,7 @@ import { Effect } from "effect"
 import { ChildProcess } from "effect/process"
 import path from "node:path"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { HerdrGit } from "@opencode/core/herdr/git"
 import { HerdrWorkflowEngine } from "@opencode/core/herdr/workflow"
 import { HerdrWorkflow } from "@opencode/schema/herdr-workflow"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -173,6 +174,45 @@ describe("HerdrWorkflowEngine deterministic gates", () => {
           const mutated = yield* HerdrWorkflowEngine.runAcceptance("echo dirty >> a.txt", dir.path, processes)
           expect(mutated.status).toBe("failed")
           expect(mutated.error).toContain("modified source files")
+        }),
+      ),
+    ),
+  )
+
+  it.live("commits only declared package files on a task branch without touching unrelated dirty files", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const processes = yield* AppProcess.Service
+          const git = (args: string[]) =>
+            processes.run(ChildProcess.make("git", args, { cwd: dir.path, stdin: "ignore" }), { timeout: "5 seconds" })
+          yield* git(["init", "-q", "-b", "main"])
+          yield* git(["config", "user.email", "test@example.com"])
+          yield* git(["config", "user.name", "Test User"])
+          yield* Effect.promise(() => Bun.write(path.join(dir.path, "README.md"), "init\n"))
+          yield* git(["add", "README.md"])
+          yield* git(["commit", "-q", "-m", "init"])
+
+          // Write both a package file and an unrelated user file.
+          yield* Effect.promise(() => Bun.write(path.join(dir.path, "pkg.ts"), "export const x = 1\n"))
+          yield* Effect.promise(() => Bun.write(path.join(dir.path, "user-wip.txt"), "keep untouched\n"))
+
+          const res = yield* HerdrGit.commitPackage({
+            directory: dir.path,
+            pkg: pkg("1.1.1.1", { files: ["pkg.ts"] }),
+            processes,
+          })
+          expect(res.committed).toBe(true)
+          if (!res.committed) return
+          expect(res.branch).toBe("herdr-work")
+          expect(res.files).toEqual(["pkg.ts"])
+
+          const log = (yield* git(["log", "-1", "--pretty=%s"])).stdout.toString("utf8").trim()
+          expect(log).toBe("1.1.1.1: Package 1.1.1.1")
+
+          // Unrelated user file remains untracked and untouched.
+          const remaining = (yield* git(["status", "--porcelain=v1"])).stdout.toString("utf8").trim()
+          expect(remaining).toBe("?? user-wip.txt")
         }),
       ),
     ),

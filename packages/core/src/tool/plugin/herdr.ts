@@ -12,6 +12,7 @@ import { Global } from "@opencode/util/global"
 import { Effect, Option, Schema } from "effect"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
+import { HerdrGit } from "../../herdr/git.js"
 import { HerdrWorkflowEngine } from "../../herdr/workflow.js"
 import { HerdrInstructions } from "../../instructions/herdr.js"
 import { Job } from "../../job.js"
@@ -61,6 +62,7 @@ const workflowInput = Schema.Struct({
   resolutions: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   verdict: Schema.optional(HerdrWorkflow.Verdict),
   findings: Schema.optional(Schema.Array(Schema.String)),
+  commit: Schema.optional(Schema.Boolean),
 })
 
 export const Plugin = {
@@ -592,10 +594,26 @@ export const Plugin = {
 
               if (input.action === "close_package") {
                 const currentHash = yield* HerdrWorkflowEngine.sourceSnapshot(coordinator.location.directory, processes)
+                const closedID = current.active?.packageID
+                const closedPkg = current.packages.find((item) => item.id === closedID)
                 const res = HerdrWorkflowEngine.closePackage(current, currentHash)
                 if (!res.ok) return yield* new ToolFailure({ message: res.error })
+                let gitResult: HerdrGit.CommitResult | undefined
+                if (input.commit && closedPkg) {
+                  yield* permission.assert({
+                    action: "herdr_git_commit",
+                    resources: closedPkg.files,
+                    save: [],
+                    ...Permission.invocation(context),
+                  })
+                  gitResult = yield* HerdrGit.commitPackage({
+                    directory: coordinator.location.directory,
+                    pkg: closedPkg,
+                    processes,
+                  }).pipe(Effect.mapError((error) => new ToolFailure({ message: error.message })))
+                }
                 yield* HerdrWorkflowEngine.save(kv, coordinator.id, res.state)
-                return { output: JSON.stringify({ status: "done", closed: current.active?.packageID }) }
+                return { output: JSON.stringify({ status: "done", closed: closedID, git: gitResult }) }
               }
 
               return yield* new ToolFailure({ message: `Unknown action: ${input.action}` })
