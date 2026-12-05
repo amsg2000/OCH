@@ -12,6 +12,8 @@ import { createNewSessionWorkspaceController } from "./workspace/controller"
 import { useNewSessionCommands } from "./commands"
 import { createDraftMcpControls } from "./mcp"
 import { useData, useServer } from "@/runtime/server/current"
+import { useLanguage } from "@/runtime/i18n/language"
+import { useLocal } from "@/providers/models/selection"
 import { useSettings } from "@/settings/model"
 import { Herdr } from "@opencode/schema/herdr"
 import { herdrMembership } from "@/herdr/session"
@@ -25,6 +27,8 @@ export default function NewSessionPage(props: { draftId: string }) {
   const data = useData()
   const server = useServer()
   const settings = useSettings()
+  const language = useLanguage()
+  const local = useLocal()
 
   const draftTab = createMemo(() =>
     tabs.store.find((tab): tab is DraftTab => tab.type === "draft" && tab.draftID === search.draftId),
@@ -70,6 +74,10 @@ export default function NewSessionPage(props: { draftId: string }) {
     preparing: () => start.view().preparingMcp,
   })
 
+  const setHerdr = (mode?: Herdr.Selection) => tabs.updateDraft(props.draftId, { herdrMode: mode })
+
+  const defaultHerdrMode = (): Herdr.Mode => (local.agent.current()?.name === "plan" ? "planning" : "programming")
+
   const composer = createNewSessionComposerAdapter({
     draftID: props.draftId,
     worktree: workspace.selection.value,
@@ -79,12 +87,19 @@ export default function NewSessionPage(props: { draftId: string }) {
     mcp,
     start,
     herdr: () => (herdrAvailable() ? herdrMembership(herdrSettings(), herdrMode()) : undefined),
+    herdrAgents: herdrAvailable()
+      ? {
+          enabled: () => Boolean(herdrAvailable() && herdrMode()),
+          mode: herdrMode,
+          personas: () => herdrSettings()?.personas ?? [],
+          unnamedLabel: () => language.t("herdr.team.unnamed"),
+          onSelect: setHerdr,
+        }
+      : undefined,
     coordinator: () => (herdrAvailable() && herdrMode() ? Herdr.coordinator(herdrSettings()) : undefined),
   })
 
   const model = createComposerModel(composer.adapter)
-
-  const setHerdr = (mode?: Herdr.Selection) => tabs.updateDraft(props.draftId, { herdrMode: mode })
 
   useComposerCommands({ model: composer.model, fixedModel: composer.fixedModel })
 
@@ -153,7 +168,16 @@ export default function NewSessionPage(props: { draftId: string }) {
           project={project}
           workspace={workspace}
           location={location}
-          herdr={herdrAvailable() ? { mode: herdrMode, personas: herdrSettings()?.personas, set: setHerdr } : undefined}
+          herdr={
+            herdrAvailable()
+              ? {
+                  mode: herdrMode,
+                  defaultMode: defaultHerdrMode,
+                  personas: herdrSettings()?.personas,
+                  set: setHerdr,
+                }
+              : undefined
+          }
         />
       </div>
     </div>

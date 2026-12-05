@@ -7,6 +7,7 @@ export const dict = {
   "herdr.settings.description": "Choose a team next to the worktree when starting a new session.",
   "herdr.enable": "Enable Herdr for this session",
   "herdr.off": "Herdr off",
+  "herdr.on": "Herdr on",
   "herdr.activeTeam": "Herdr · {{team}}",
   "herdr.changeTeam": "Change Herdr team",
   "herdr.changeTeamFailed": "Failed to change Herdr team",

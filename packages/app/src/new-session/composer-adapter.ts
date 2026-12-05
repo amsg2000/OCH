@@ -6,7 +6,7 @@ import type { Model } from "@opencode/schema/model"
 import { createMemo, createSignal, onCleanup, startTransition, untrack } from "solid-js"
 import type { ComposerSession, NewSessionComposerAdapter } from "@/composer/adapter"
 import { useComposerState } from "@/composer/persistence"
-import { createComposerControls, createComposerModelSelection } from "@/composer/selection"
+import { createComposerControls, createComposerModelSelection, type ComposerHerdrAgents } from "@/composer/selection"
 import { createComposerProjectControls } from "./project/controller"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useLocal } from "@/providers/models/selection"
@@ -86,6 +86,7 @@ export function createNewSessionComposerAdapter(props: {
   mcp: DraftMcpControls
   start: NewSessionStartStore
   herdr?: () => Herdr.Membership | undefined
+  herdrAgents?: ComposerHerdrAgents
   coordinator?: () => Model.Ref | undefined
 }) {
   const prompt = useComposerState()
@@ -97,14 +98,14 @@ export function createNewSessionComposerAdapter(props: {
   const tabs = useTabs()
   const language = useLanguage()
 
-  const fixedModel = () => {
+  const coordinatorModel = () => {
     const ref = props.coordinator?.()
 
     if (ref) return { providerID: ref.providerID, modelID: ref.id, variant: ref.variant }
   }
 
-  const model = createComposerModelSelection({ agent: () => local.agent.current(), fixed: fixedModel })
-  const controls = createComposerControls({ model, fixed: () => !!fixedModel() })
+  const model = createComposerModelSelection({ agent: () => local.agent.current(), defaultModel: coordinatorModel })
+  const controls = createComposerControls({ model, herdr: props.herdrAgents })
 
   const adapter: NewSessionComposerAdapter = {
     kind: "new-session",
@@ -303,7 +304,7 @@ export function createNewSessionComposerAdapter(props: {
     adapter,
     project: createComposerProjectControls({ draftId: props.draftID, worktree: props.worktree }),
     model,
-    fixedModel: () => !!fixedModel(),
+    fixedModel: () => false,
     ready: prompt.ready,
   }
 }

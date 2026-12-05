@@ -524,9 +524,11 @@ export function createComposerModel(
       get agent() {
         const agents = adapter.controls().agents
 
-        return agents.visible && agents.options.length > 0
+        return agents.visible && (agents.items?.length ?? agents.options.length) > 0
           ? {
-              options: () => adapter.controls().agents.options.map((name) => ({ id: name, label: name })),
+              options: () =>
+                adapter.controls().agents.items ??
+                adapter.controls().agents.options.map((name) => ({ id: name, label: name })),
               current: () => adapter.controls().agents.current,
               onSelect: (value: string) => adapter.controls().agents.select(value),
               keybind: () => command.keybindParts("agent.cycle"),

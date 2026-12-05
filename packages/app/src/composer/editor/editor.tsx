@@ -1228,6 +1228,7 @@ function ComposerEditorSelect(props: {
                     {(option) => (
                       <Menu.RadioItem
                         value={option.id}
+                        disabled={option.disabled}
                         class={props.fitMenuToOptions ? "capitalize !gap-6" : "capitalize"}
                         closeOnSelect
                       >
@@ -1269,6 +1270,7 @@ function ComposerEditorSelect(props: {
                   {(option) => (
                     <Button
                       variant="ghost"
+                      disabled={option.disabled}
                       class="w-full !h-10 !justify-start !rounded-none !px-3 !font-[440] capitalize focus-visible:!outline-offset-[-2px]"
                       aria-pressed={props.current === option.id}
                       data-state={props.current === option.id ? "pressed" : undefined}

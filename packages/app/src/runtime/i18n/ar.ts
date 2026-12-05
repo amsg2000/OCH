@@ -481,6 +481,8 @@ export const dict = {
   "settings.providers.tag.other": "أخرى",
   "settings.models.title": "النماذج",
   "herdr.settings": "إعدادات ⁦Herdr⁩",
+  "herdr.off": "⁦Herdr⁩ متوقف",
+  "herdr.on": "⁦Herdr⁩ مفعّل",
   "herdr.enable": "تفعيل ⁦Herdr⁩ لهذه المحادثة",
   "herdr.coordinator": "نموذج المنسّق",
   "herdr.coordinator.description": "مشترك بين جميع الفرق.",

@@ -1,9 +1,9 @@
 import { Herdr } from "@opencode/schema/herdr"
-import { For } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 
 export interface HerdrSelection {
   mode: () => Herdr.Selection | undefined
+  defaultMode?: () => Herdr.Mode
   personas?: readonly Herdr.CustomPersona[]
   disabled?: boolean
   active?: boolean
@@ -12,40 +12,32 @@ export interface HerdrSelection {
 
 export function HerdrToggle(props: HerdrSelection) {
   const language = useLanguage()
+  const on = () => Boolean(props.mode())
 
   return (
-    <select
-      aria-label={language.t(props.active ? "herdr.changeTeam" : "herdr.enable")}
-      class="h-7 min-w-0 shrink-0 truncate rounded-[4px] bg-transparent px-1.5 text-v2-text-text-base hover:bg-[var(--v2-background-bg-layer-01)] disabled:opacity-60"
-      classList={{ "max-w-[40%]": props.active }}
-      disabled={props.disabled}
-      onChange={(event) => {
-        const value = event.currentTarget.value
-        event.currentTarget.value = props.mode() ?? ""
-        props.set(value || undefined)
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on()}
+      aria-label={language.t(on() ? "herdr.on" : "herdr.off")}
+      class="flex h-7 min-w-0 shrink-0 items-center gap-1.5 rounded-[4px] px-2 text-[12px] font-medium transition-colors disabled:opacity-60"
+      classList={{
+        "bg-v2-surface-surface-raised text-v2-text-text-strong hover:bg-[var(--v2-background-bg-layer-01)]": on(),
+        "bg-transparent text-v2-text-text-muted hover:bg-[var(--v2-background-bg-layer-01)] hover:text-v2-text-text-base":
+          !on(),
       }}
+      disabled={props.disabled}
+      onClick={() => props.set(on() ? undefined : (props.defaultMode?.() ?? "programming"))}
     >
-      <option value="" selected={!props.mode()}>
-        {language.t("herdr.off")}
-      </option>
-      <For each={Herdr.Mode.literals}>
-        {(mode) => (
-          <option value={mode} selected={props.mode() === mode}>
-            {props.active
-              ? language.t("herdr.activeTeam", { team: language.t(`herdr.mode.${mode}`) })
-              : language.t(`herdr.mode.${mode}`)}
-          </option>
-        )}
-      </For>
-      <For each={props.personas}>
-        {(persona) => (
-          <option value={persona.id} selected={props.mode() === persona.id}>
-            {props.active
-              ? language.t("herdr.activeTeam", { team: persona.name?.trim() || language.t("herdr.team.unnamed") })
-              : persona.name?.trim() || language.t("herdr.team.unnamed")}
-          </option>
-        )}
-      </For>
-    </select>
+      <span
+        aria-hidden="true"
+        class="size-1.5 shrink-0 rounded-full"
+        classList={{
+          "bg-v2-text-feedback-success": on(),
+          "bg-v2-text-text-weak": !on(),
+        }}
+      />
+      <span class="truncate">{language.t(on() ? "herdr.on" : "herdr.off")}</span>
+    </button>
   )
 }

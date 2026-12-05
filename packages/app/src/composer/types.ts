@@ -43,6 +43,7 @@ export type ComposerOption = {
   id: string
   label: string
   providerID?: string
+  disabled?: boolean
 }
 
 export type ComposerSuggestion = {

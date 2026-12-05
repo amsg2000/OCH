@@ -16,6 +16,7 @@ import { HerdrToggle } from "@/herdr/toggle"
 import { useWorktreeDialog } from "@/new-session/location/dialog"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServer } from "@/runtime/server/current"
+import { useLocal } from "@/providers/models/selection"
 import { useSettings } from "@/settings/model"
 import { errorMessage } from "@/shell/layout/helpers"
 import { showToast } from "@/shell/notifications/toast"
@@ -32,6 +33,7 @@ export function SessionComposerLocation(props: {
 }) {
   const server = useServer()
   const language = useLanguage()
+  const local = useLocal()
   const settings = useSettings()
   const pickDirectory = useDirectoryPicker()
   const pickWorktree = useWorktreeDialog()
@@ -191,6 +193,7 @@ export function SessionComposerLocation(props: {
           <HerdrToggle
             active
             mode={mode}
+            defaultMode={() => (local.agent.current()?.name === "plan" ? "planning" : "programming")}
             personas={personas()}
             set={chooseTeam}
             disabled={props.disabled || !herdrEnabled()}

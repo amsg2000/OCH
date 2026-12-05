@@ -6,12 +6,14 @@ import type { ServerSDK } from "@/runtime/server/client"
 import type { SessionMessageHandoff } from "@/session/handoff"
 import type { ComposerStateTarget } from "./submission-state"
 import type { ComposerModelLabel } from "./model-label"
+import type { ComposerOption } from "./types"
 import type { ModelBadge } from "@/usage/limits"
 
 export type ComposerControls = {
   agents: {
     available: { name: string; hidden?: boolean; mode: string }[]
     options: string[]
+    items?: ComposerOption[]
     current: string
     visible: boolean
     select: (name: string | undefined) => void

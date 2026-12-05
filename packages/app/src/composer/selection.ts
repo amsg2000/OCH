@@ -1,3 +1,4 @@
+import { Herdr } from "@opencode/schema/herdr"
 import { batch, createEffect, createMemo, on } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { ComposerControls } from "./adapter"
@@ -24,11 +25,20 @@ import { useConfiguredModel } from "@/providers/models/configured"
 import { useGlobal } from "@/runtime/server/runtime"
 import { composerModelLabelKey, composerModelLabels, composerProviderName } from "./model-label"
 
+export type ComposerHerdrAgents = {
+  enabled: () => boolean
+  mode: () => Herdr.Selection | undefined
+  personas: () => readonly Herdr.CustomPersona[]
+  unnamedLabel: () => string
+  onSelect: (mode?: Herdr.Selection) => void
+}
+
 export function createComposerControls(
   input: {
     model?: ModelSelection
     sessionID?: () => string | undefined
     fixed?: () => boolean
+    herdr?: ComposerHerdrAgents
   } = {},
 ) {
   const local = useLocal()
@@ -117,13 +127,56 @@ export function createComposerControls(
     const key = selection.key()
     const current = selection.current()
 
+    const baseOptions = local.agent.list().map((agent) => agent.name)
+    const herdr = input.herdr
+    const herdrActive = herdr ? herdr.enabled() : false
+    const herdrMode = herdr?.mode()
+    const personas = herdr ? herdr.personas() : []
+    const activePersona = herdrActive ? personas.find((item) => item.id === herdrMode) : undefined
+
+    const items = herdr
+      ? [
+          ...baseOptions.map((name) => ({ id: name, label: name })),
+          ...personas.map((persona) => ({
+            id: persona.id,
+            label: persona.name?.trim() || herdr.unnamedLabel(),
+            disabled: !herdrActive,
+          })),
+        ]
+      : undefined
+
+    const selectAgent = (value: string | undefined) => {
+      if (!herdr) {
+        local.agent.set(value)
+
+        return
+      }
+
+      const persona = personas.find((item) => item.id === value)
+
+      if (persona) {
+        if (!herdr.enabled()) return
+        local.agent.set(persona.behavior === "programming" ? "build" : "plan")
+        herdr.onSelect(persona.id)
+
+        return
+      }
+
+      local.agent.set(value)
+
+      if (herdr.enabled()) {
+        herdr.onSelect(value === "plan" ? "planning" : "programming")
+      }
+    }
+
     return {
       agents: {
         available: normalizeAgentList(data.location.agent.list({ directory: sdk().directory }) ?? []),
-        options: local.agent.list().map((agent) => agent.name),
-        current: local.agent.current()?.name ?? "",
+        options: baseOptions,
+        items,
+        current: activePersona ? activePersona.id : (local.agent.current()?.name ?? ""),
         visible: local.agent.visible(),
-        select: local.agent.set,
+        select: selectAgent,
       },
       model: {
         selection,
@@ -149,6 +202,7 @@ export function createComposerControls(
 export function createComposerModelSelection(input: {
   agent: () => { name: string; model?: ModelKey; variant?: string } | undefined
   fixed?: () => ModelKey | undefined
+  defaultModel?: () => ModelKey | undefined
 }) {
   const sdk = useWorkspaceLocation()
   const models = useModels()
@@ -194,7 +248,7 @@ export function createComposerModelSelection(input: {
 
     if (!configuredModel.ready()) return
 
-    return [prompt.model.current(), input.agent()?.model, configuredModel(), recent(), fallback()].find(
+    return [prompt.model.current(), input.defaultModel?.(), input.agent()?.model, configuredModel(), recent(), fallback()].find(
       (item): item is ModelKey => !!item && valid(item),
     )
   }
