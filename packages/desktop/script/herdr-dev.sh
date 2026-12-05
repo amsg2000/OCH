@@ -9,8 +9,8 @@ if ! command -v bun >/dev/null 2>&1; then
   export PATH
 fi
 
-command -v bun >/dev/null 2>&1 || { echo "OpenCode Herdr development requires Bun." >&2; exit 1; }
-command -v node >/dev/null 2>&1 || { echo "OpenCode Herdr development requires Node.js." >&2; exit 1; }
+command -v bun >/dev/null 2>&1 || { echo "OCH development requires Bun." >&2; exit 1; }
+command -v node >/dev/null 2>&1 || { echo "OCH development requires Node.js." >&2; exit 1; }
 [ -f node_modules/electron/install.js ] || { echo "Install the workspace dependencies first." >&2; exit 1; }
 
 profile="${OPENCODE_DESKTOP_TEST_ROOT:-$HOME/Library/Application Support/ai.opencode.desktop.herdr-rc}"
@@ -18,8 +18,8 @@ if [ -L "$profile/desktop/SingletonLock" ]; then
   lock=$(readlink "$profile/desktop/SingletonLock")
   running=$(ps -p "${lock##*-}" -o comm= 2>/dev/null || :)
   case "$running" in
-    */Contents/MacOS/Electron|*/Contents/MacOS/"OpenCode Herdr RC")
-      echo "Close the running OpenCode Herdr window before building the development version." >&2
+    */Contents/MacOS/Electron|*/Contents/MacOS/"OCH")
+      echo "Close the running OCH window before building the development version." >&2
       exit 1
       ;;
   esac

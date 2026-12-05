@@ -32,7 +32,7 @@ fi
 mkdir -p "$out"
 if [ "$local_herdr" = true ]; then
   out=$(cd "$out" && pwd -P)
-  installed_app="$out/OpenCode Herdr RC.app"
+  installed_app="$out/OCH.app"
   apps=$(mktemp -d "$out/.herdr-release.XXXXXX")
   previous_app="$apps/previous.app"
   cleanup_local_herdr() {
@@ -89,7 +89,7 @@ for tarball in "$@"; do
 done
 
 if [ "$local_herdr" = true ]; then
-  if /bin/ps -ax -o comm= | grep -Fx -- "$installed_app/Contents/MacOS/OpenCode Herdr RC" >/dev/null; then
+  if /bin/ps -ax -o comm= | grep -Fx -- "$installed_app/Contents/MacOS/OCH" >/dev/null; then
     die "Quit the running Herdr release before replacing its bundle"
   fi
   if [ -e "$installed_app" ]; then

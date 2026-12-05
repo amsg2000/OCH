@@ -133,7 +133,7 @@ test("a Herdr candidate has a separate app identity and no OpenCode URL associat
   const config = load("prod", "darwin-arm64", "2.4.4-herdr.rc.1")
 
   expect(config.appId).toBe("ai.opencode.desktop.herdr-rc")
-  expect(config.productName).toBe("OpenCode Herdr RC")
+  expect(config.productName).toBe("OCH")
   expect(config.protocols).toEqual([])
   expect(config.extraMetadata?.version).toBe("2.4.4-herdr.rc.1")
 })

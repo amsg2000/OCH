@@ -14,7 +14,7 @@ export const HERDR_PROFILE = HERDR_DEVELOPMENT || (app.isPackaged && isHerdrRele
 
 const identity = resolveIdentity(CHANNEL, app.isPackaged)
 
-export const APP_NAME = HERDR_DEVELOPMENT ? "OpenCode Herdr Dev" : HERDR_PROFILE ? herdrRelease.appName : identity.appName
+export const APP_NAME = HERDR_DEVELOPMENT ? "OCH Dev" : HERDR_PROFILE ? herdrRelease.appName : identity.appName
 
 export const APP_ID = HERDR_PROFILE ? herdrRelease.appID : identity.appID
 
