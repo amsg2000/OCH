@@ -1207,6 +1207,7 @@ export type HerdrWorkflowResponse = {
           }
         }>
       | undefined
+    workerEpoch?: number | undefined
   } | null
   requiredPeers: Array<string>
   missingAgreements: Array<string>

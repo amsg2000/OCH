@@ -78,6 +78,7 @@ export const dict = {
   "herdr.cli.effort.max": "Maximum",
   "herdr.model.session": "Use session model",
   "herdr.model.coordinator": "Use coordinator model",
+  "herdr.model.coordinatorHint": "Inherits the coordinator model. Pick a lighter model here to reduce cost.",
   "herdr.unavailable": "Herdr is unavailable on this server.",
   "automations.new": "New automation",
   "automations.search": "Search",

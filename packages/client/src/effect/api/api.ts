@@ -2717,6 +2717,7 @@ export type ExperimentalHerdrWorkflowOutput = {
           }
         }>
       | undefined
+    readonly workerEpoch?: number | undefined
   } | null
   readonly requiredPeers: ReadonlyArray<string>
   readonly missingAgreements: ReadonlyArray<string>
@@ -2826,6 +2827,7 @@ export type ExperimentalHerdrApproveOutput = {
           }
         }>
       | undefined
+    readonly workerEpoch?: number | undefined
   } | null
   readonly requiredPeers: ReadonlyArray<string>
   readonly missingAgreements: ReadonlyArray<string>

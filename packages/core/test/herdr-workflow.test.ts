@@ -151,12 +151,19 @@ describe("HerdrWorkflowEngine deterministic gates", () => {
     // Closing with a drifted source hash fails the evidence seal gate.
     expect(HerdrWorkflowEngine.closePackage(state, "hash-drifted-after-review").ok).toBe(false)
 
-    // Closing with matching source hash succeeds and unlocks p2.
+    // Closing with matching source hash succeeds, rotates workerEpoch, and unlocks p2.
     const closed = HerdrWorkflowEngine.closePackage(state, "hash-v2")
     expect(closed.ok).toBe(true)
     if (!closed.ok) return
     expect(closed.state.packages.find((item) => item.id === p1.id)?.status).toBe("done")
+    expect(closed.state.workerEpoch).toBe(1)
     expect(HerdrWorkflowEngine.startPackage(closed.state, p2.id).ok).toBe(true)
+
+    // Updating only p2 reports only p2 in changedPackages.
+    const edited = HerdrWorkflowEngine.submitPlan(submitted.state, [p1, pkg("1.1.1.2", { dependsOn: [p1.id], objective: "Updated objective" })])
+    expect(edited.ok).toBe(true)
+    if (!edited.ok) return
+    expect(edited.changedPackages).toEqual(["1.1.1.2"])
   })
 
   it.live("runs acceptance commands, strips code-span backticks, and rejects checks that mutate source files", () =>
@@ -170,6 +177,15 @@ describe("HerdrWorkflowEngine deterministic gates", () => {
           const ok = yield* HerdrWorkflowEngine.runAcceptance("`echo acceptance-ok`", dir.path, processes)
           expect(ok.status).toBe("passed")
           expect(ok.output).toContain("acceptance-ok")
+
+          const verboseOk = yield* HerdrWorkflowEngine.runAcceptance(
+            "node -e 'console.log(\"x\".repeat(2000) + \"TAIL_MARKER\")'",
+            dir.path,
+            processes,
+          )
+          expect(verboseOk.status).toBe("passed")
+          expect(verboseOk.output).toContain("TAIL_MARKER")
+          expect(verboseOk.output.length).toBeLessThan(600)
 
           const mutated = yield* HerdrWorkflowEngine.runAcceptance("echo dirty >> a.txt", dir.path, processes)
           expect(mutated.status).toBe("failed")
@@ -234,11 +250,16 @@ describe("HerdrWorkflowEngine deterministic gates", () => {
     if (!batched.ok) return
     expect(HerdrWorkflowEngine.nextBatchPackage(batched.state)).toEqual({ kind: "ready", packageID: p1.id })
 
-    // Auto-replan allowed once per failure signature, refused on duplicate signature.
+    // Auto-replan allowed once per failure signature, refused on duplicate signature or per-package cap.
     const replan1 = HerdrWorkflowEngine.recordAutoReplan(batched.state, p1.id, "missing export foo")
     expect(replan1.ok).toBe(true)
     if (!replan1.ok) return
     expect(HerdrWorkflowEngine.recordAutoReplan(replan1.state, p1.id, "missing  export  foo").ok).toBe(false)
+    const replan2 = HerdrWorkflowEngine.recordAutoReplan(replan1.state, p1.id, "different failure phrasing")
+    expect(replan2.ok).toBe(true)
+    if (!replan2.ok) return
+    const replan3 = HerdrWorkflowEngine.recordAutoReplan(replan2.state, p1.id, "third rephrased failure")
+    expect(replan3.ok).toBe(false)
 
     // Stage 1.1 is not complete until both p1 and p2 are done.
     const check = { command: "bun test", status: "passed" as const, exitCode: 0, output: "ok", sourceHash: "h", at: 1 }

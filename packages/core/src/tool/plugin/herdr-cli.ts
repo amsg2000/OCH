@@ -20,7 +20,8 @@ const executable: Record<Herdr.BuiltInCli, string> = {
 }
 const permit = Semaphore.makeUnsafe(1)
 const terminalLocks = new Map<string, Semaphore.Semaphore>()
-const responseLimit = 16_000
+const primedTerminals = new Set<string>()
+const responseLimit = 8_000
 
 const lockFor = (name: string) => {
   const existing = terminalLocks.get(name)
@@ -155,8 +156,10 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
       if (Option.isSome(checked) && checked.value.exitCode === 0) {
         const info = Option.getOrUndefined(hcTerminal(checked.value.stdout.toString("utf8").trim()))
         if (info?.state === "live") return { existing: true }
+        primedTerminals.delete(name)
         yield* hc(["rm", "--json", name], "5 seconds").pipe(Effect.ignore)
       }
+      primedTerminals.delete(name)
       const command = executable[worker.engine]
       const bin = which(command, undefined, path.join(input.global.home, ".local", "bin"))
       if (!bin) {
@@ -227,7 +230,7 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
           ? (Option.getOrUndefined(hcRead(beforeRaw.value.stdout.toString("utf8").trim()))?.text ?? "")
           : ""
 
-      const message = state.existing ? input.followupPrompt : input.initialPrompt
+      const message = state.existing && primedTerminals.has(input.terminalName) ? input.followupPrompt : input.initialPrompt
       const sendRun = hc(["send", "--json", "--wait", "--timeout", "600", input.terminalName, message], "10 minutes").pipe(
         Effect.mapError(
           (error) => new ToolFailure({ message: `${input.worker.engine} did not complete in hc: ${error.message}` }),
@@ -250,6 +253,7 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
           message: `hc send to ${input.terminalName} failed${detail ? `: ${detail.slice(0, 600)}` : ""}`,
         })
       }
+      primedTerminals.add(input.terminalName)
 
       const parsedSend = Option.getOrUndefined(hcSendResult(sent.stdout.toString("utf8").trim()))
       const afterRaw = yield* hc(["read", "--json", "--lines", "120", input.terminalName], "5 seconds").pipe(
@@ -260,7 +264,7 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
           ? (Option.getOrUndefined(hcRead(afterRaw.value.stdout.toString("utf8").trim()))?.text ?? "")
           : ""
 
-      const delta = diffScreen(beforeText, afterText)
+      const delta = cleanTerminalOutput(diffScreen(beforeText, afterText))
       const note = statusNote(input.terminalName, parsedSend?.wait?.reason, parsedSend?.wait?.status ?? parsedSend?.status)
       const combined = [delta, note].filter(Boolean).join("\n\n").trim()
       if (!combined) return `[Herdr: ${input.terminalName} finished with no new screen output]`
@@ -286,6 +290,15 @@ function interactiveArgs(worker: Herdr.Persona & { engine: Herdr.BuiltInCli }, m
     ...modelArgs,
     ...(effort ? ["-c", `model_reasoning_effort=${effort}`] : []),
   ]
+}
+
+function cleanTerminalOutput(text: string) {
+  return text
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\r/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
 }
 
 function diffScreen(before: string, after: string) {

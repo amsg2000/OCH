@@ -107,6 +107,7 @@ export const Membership = Schema.Struct({
   mode: Schema.optional(Selection),
   worker: Schema.optional(Worker),
   activation: Schema.optional(Schema.String.check(Schema.isUUID())),
+  epoch: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   planning: Schema.optional(
     Schema.Struct({
       profile: Profile,

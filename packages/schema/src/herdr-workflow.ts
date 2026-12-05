@@ -116,5 +116,6 @@ export const State = Schema.Struct({
   active: Schema.optional(PackageRun),
   batch: Schema.optional(BatchState),
   stageChecks: Schema.optional(Schema.Array(StageCheck)),
+  workerEpoch: Schema.optional(Schema.Number),
 })
 export type State = typeof State.Type

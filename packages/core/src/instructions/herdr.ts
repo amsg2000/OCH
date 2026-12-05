@@ -7,10 +7,13 @@ import { HerdrSession } from "../session/herdr.js"
 import { Instructions } from "./index.js"
 
 const key = Instructions.Key.make("core/herdr/team")
+const maxInlineSkillBytes = 4 * 1024
+const maxTotalInlineSkillBytes = 16 * 1024
 
 type Storage = { fs: FileSystem.FileSystem; data: string }
 
 export const persona = Effect.fn("HerdrInstructions.persona")(function* (input: Herdr.Instructions, storage?: Storage) {
+  let remaining = maxTotalInlineSkillBytes
   const imported = storage
     ? yield* Effect.forEach(input.importedSkills ?? [], (skill) =>
         Effect.gen(function* () {
@@ -20,8 +23,19 @@ export const persona = Effect.fn("HerdrInstructions.persona")(function* (input: 
 
           if (info.type !== "File" || info.size > Herdr.maxSkillManifestBytes) return
 
+          const size = Number(info.size)
+          if (size > maxInlineSkillBytes || size > remaining) {
+            return [
+              `Imported skill ${JSON.stringify(skill.name)} (${Math.ceil(size / 1024)} KB, loaded on demand)`,
+              `Manifest: ${manifest}`,
+              `Base directory for this skill: ${directory}`,
+              "Read the manifest only when this skill is relevant to the current task.",
+            ].join("\n")
+          }
+
           const content = (yield* storage.fs.readFileString(manifest)).trim()
           if (!content) return
+          remaining -= size
 
           return [
             `Imported skill ${JSON.stringify(skill.name)}`,
@@ -68,7 +82,7 @@ export function make(member: Herdr.Membership, storage?: Storage): Instructions.
     !worker &&
       "Translate questions and results into the user's language. Preserve technical identifiers. Consolidate questions, then send the answer to the worker that asked, with the relevant context.",
     !worker &&
-      "Use herdr_workflow when executing structured multi-package plans: submit level-4 work packages, collect peer agree/object on the exact fingerprint, request user approve_plan to lock the plan, then run start_package -> submit_report -> submit_review (enforcing read-only review + acceptance re-run + evidence seal) -> close_package.",
+      "Use herdr_workflow when executing structured multi-package plans: submit level-4 work packages (on edits, send only changedPackages to peers for re-agreement), collect peer agree/object on the exact fingerprint, request user approve_plan to lock the plan, then run start_package -> submit_report -> submit_review -> close_package (pass startNext: true on batch_start/close_package to advance directly without extra turns).",
     HerdrSession.canRequestPlanning(member) &&
       "When a design or requirements decision blocks implementation, call herdr_plan with the exact question, current work, relevant paths and the worker that needs the decision. Issue it alone. Planning's background report returns to this session automatically. Continue the original task using the decision, relaying just the relevant parts to the blocked worker. Ask the user only if the decision requires information or authorization they have not given.",
     member.consultation &&

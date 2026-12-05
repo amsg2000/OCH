@@ -129,7 +129,7 @@ done
                     mode: "planning",
                     directory: dir.path,
                     initialPrompt: "DIRECT_CRITIC_TASK",
-                    followupPrompt: "DIRECT_CRITIC_TASK",
+                    followupPrompt: "SHOULD_NOT_SKIP_INITIAL_PROMPT",
                     global,
                     processes,
                   }),

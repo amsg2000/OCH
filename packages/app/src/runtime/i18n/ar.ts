@@ -486,6 +486,7 @@ export const dict = {
   "herdr.coordinator.description": "مشترك بين جميع الفرق.",
   "herdr.model.session": "استخدام نموذج المحادثة",
   "herdr.model.coordinator": "استخدام نموذج المنسّق",
+  "herdr.model.coordinatorHint": "يرث نموذج المنسّق تلقائيًا. اختر نموذجًا أخف هنا لتقليل الاستهلاك.",
   "herdr.unavailable": "خدمة ⁦Herdr⁩ غير متاحة على هذا الخادم.",
   "settings.models.description": "ستكون إعدادات النموذج قابلة للتكوين هنا.",
   "settings.permissions.tool.read.title": "قراءة",

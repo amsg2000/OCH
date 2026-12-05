@@ -25,6 +25,8 @@ import { toolFailure } from "../runtime.js"
 
 export const name = HerdrSession.tool
 const workerAgent = Agent.ID.make("general")
+const maxPeerMessages = 6
+const peerCounts = new Map<string, number>()
 const address = Schema.Union([Schema.Literal("coordinator"), Herdr.Worker])
 const messageText = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(8000))
 const inputSchema = Schema.Struct({ to: address, message: messageText })
@@ -71,6 +73,7 @@ const workflowInput = Schema.Struct({
   verdict: Schema.optional(HerdrWorkflow.Verdict),
   findings: Schema.optional(Schema.Array(Schema.String)),
   commit: Schema.optional(Schema.Boolean),
+  startNext: Schema.optional(Schema.Boolean),
 })
 
 export const Plugin = {
@@ -150,6 +153,18 @@ export const Plugin = {
                     message: `The worker ${target.to} is not part of the active Herdr persona ${label}`,
                   })
 
+                if (from === "coordinator") {
+                  peerCounts.set(coordinator.id, 0)
+                }
+                if (from !== "coordinator" && target.to !== "coordinator") {
+                  const used = (peerCounts.get(coordinator.id) ?? 0) + 1
+                  if (used > maxPeerMessages)
+                    return yield* new ToolFailure({
+                      message: `Peer-to-peer message limit (${maxPeerMessages}) reached for this turn. Report your current result or blocker to coordinator instead.`,
+                    })
+                  peerCounts.set(coordinator.id, used)
+                }
+
                 yield* permission.assert({
                   action: name,
                   resources: [target.to],
@@ -198,7 +213,7 @@ export const Plugin = {
                     )
                     const peerLine =
                       cliTeammates.length > 0
-                        ? `Your hc terminal is ${JSON.stringify(terminalName)}. Active CLI teammates on hc: ${cliTeammates.map((peer) => `${peer.worker.id} (${JSON.stringify(peer.terminalName)})`).join(", ")}. You can communicate directly with teammates using \`hc send --wait <terminal-name> "<message>"\` and \`hc read <terminal-name>\` (never sleep or poll).`
+                        ? `Your hc terminal is ${JSON.stringify(terminalName)}. Active CLI teammates on hc: ${cliTeammates.map((peer) => `${peer.worker.id} (${JSON.stringify(peer.terminalName)})`).join(", ")}. You can communicate directly with teammates using \`hc send --wait <terminal-name> "<message>"\` and \`hc read <terminal-name>\` (never sleep or poll). Limit peer messages to at most 2 concise exchanges; do not loop back and forth.`
                         : `Your hc terminal is ${JSON.stringify(terminalName)}.`
                     const initialPrompt = [
                       `You are worker ${persona.id}${persona.name ? ` (${JSON.stringify(persona.name)})` : ""} for the active Herdr persona ${label}. Work on this assignment only.`,
@@ -283,7 +298,8 @@ export const Plugin = {
                 }
 
                 const worker = persona.id
-                const id = HerdrSession.workerID(coordinator.id, worker, team.activation)
+                const workflowEpoch = (yield* HerdrWorkflowEngine.load(kv, coordinator.id))?.workerEpoch
+                const id = HerdrSession.workerID(coordinator.id, worker, team.activation, workflowEpoch)
                 const existing = yield* sessions
                   .get(id)
                   .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.succeed(undefined)))
@@ -308,7 +324,7 @@ export const Plugin = {
                     ...(team.consultation && { permissions: coordinator.permissions }),
                     metadata: {
                       ...coordinator.metadata,
-                      herdr: { ...team, worker },
+                      herdr: { ...team, worker, ...(workflowEpoch ? { epoch: workflowEpoch } : {}) },
                     },
                   })
                 if (from !== "coordinator") {
@@ -360,19 +376,19 @@ export const Plugin = {
                 save: ["planning"],
                 ...Permission.invocation(context),
               })
-              const childID = HerdrSession.planningID(coordinator.id, context.messageID)
+              const childID = HerdrSession.planningID(coordinator.id)
               const previous = yield* sessions
                 .get(childID)
                 .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.succeed(undefined)))
               if (previous && (previous.parentID !== coordinator.id || !HerdrSession.membership(previous)?.consultation))
                 return yield* new ToolFailure({ message: "The Herdr planning session is unavailable" })
-              if (previous?.time.idle) return { output: waiting }
 
               const profile = member.planning?.profile ?? Herdr.profile(undefined, "planning")
               const catalog = member.planning?.catalog
               // Arbitrary CLI adapters have no enforced planning mode. Built-in CLI workers use their read-only modes.
               const planningProfile = { ...profile, workers: profile.workers.filter((worker) => worker.engine !== "custom") }
               const description = "Herdr planning consultation"
+              const promptID = SessionMessage.ID.make(`msg_herdr_${context.messageID.replace(/^msg_/, "")}`)
               yield* Effect.gen(function* () {
                 if (!previous)
                   yield* sessions.create({
@@ -392,7 +408,7 @@ export const Plugin = {
                   })
                 yield* context.progress({ sessionID: childID, status: "running" })
                 yield* sessions.synthetic({
-                  id: SessionMessage.ID.make(childID.replace(/^ses_/, "msg_")),
+                  id: promptID,
                   sessionID: childID,
                   text: input.blocker,
                   description,
@@ -460,6 +476,7 @@ export const Plugin = {
                   output: JSON.stringify({
                     status: "submitted",
                     fingerprint: res.state.fingerprint,
+                    changedPackages: res.changedPackages,
                     missingAgreements: HerdrWorkflowEngine.missingAgreements(res.state, requiredPeers),
                   }),
                 }
@@ -549,6 +566,26 @@ export const Plugin = {
               if (input.action === "submit_report") {
                 if (!input.report?.trim())
                   return yield* new ToolFailure({ message: "report is required for submit_report" })
+                const activeID = current.active?.packageID
+                const pkg = current.packages.find((item) => item.id === activeID)
+                if (pkg?.acceptanceCommand && pkg.acceptanceCommand.trim() !== "-") {
+                  const precheck = yield* HerdrWorkflowEngine.runAcceptance(
+                    pkg.acceptanceCommand,
+                    coordinator.location.directory,
+                    processes,
+                  )
+                  if (precheck.status === "failed") {
+                    return {
+                      output: JSON.stringify({
+                        status: "acceptance_failed",
+                        packageID: pkg.id,
+                        message:
+                          "Acceptance command failed before review. Fix the failure with the implementer before invoking the reviewer.",
+                        check: precheck,
+                      }),
+                    }
+                  }
+                }
                 const snapshot = yield* HerdrWorkflowEngine.sourceSnapshot(coordinator.location.directory, processes)
                 const res = HerdrWorkflowEngine.submitExecutorReport(
                   current,
@@ -620,19 +657,61 @@ export const Plugin = {
                     processes,
                   }).pipe(Effect.mapError((error) => new ToolFailure({ message: error.message })))
                 }
-                yield* HerdrWorkflowEngine.save(kv, coordinator.id, res.state)
-                return { output: JSON.stringify({ status: "done", closed: closedID, git: gitResult }) }
+                let finalState = res.state
+                let next: ReturnType<typeof HerdrWorkflowEngine.nextBatchPackage> | undefined
+                let started: HerdrWorkflow.PackageID | undefined
+                const batch = finalState.batch
+                if (batch) {
+                  next = HerdrWorkflowEngine.nextBatchPackage(finalState)
+                  if (next.kind === "completed") {
+                    finalState = { ...finalState, batch: { ...batch, status: "completed" } }
+                  }
+                  if (next.kind === "blocked") {
+                    finalState = {
+                      ...finalState,
+                      batch: { ...batch, status: "blocked", pauseReason: next.reason },
+                    }
+                  }
+                  if (next.kind === "ready" && input.startNext) {
+                    const auto = HerdrWorkflowEngine.startPackage(finalState, next.packageID)
+                    if (auto.ok) {
+                      finalState = auto.state
+                      started = next.packageID
+                    }
+                  }
+                }
+                yield* HerdrWorkflowEngine.save(kv, coordinator.id, finalState)
+                return {
+                  output: JSON.stringify({
+                    status: "done",
+                    closed: closedID,
+                    git: gitResult,
+                    ...(next && { next }),
+                    ...(started && { started }),
+                  }),
+                }
               }
 
               if (input.action === "batch_start") {
                 const res = HerdrWorkflowEngine.startBatch(current, input.packageIDs, input.commit ?? true)
                 if (!res.ok) return yield* new ToolFailure({ message: res.error })
-                yield* HerdrWorkflowEngine.save(kv, coordinator.id, res.state)
+                let finalState = res.state
+                const next = HerdrWorkflowEngine.nextBatchPackage(finalState)
+                let started: HerdrWorkflow.PackageID | undefined
+                if (next.kind === "ready" && input.startNext) {
+                  const auto = HerdrWorkflowEngine.startPackage(finalState, next.packageID)
+                  if (auto.ok) {
+                    finalState = auto.state
+                    started = next.packageID
+                  }
+                }
+                yield* HerdrWorkflowEngine.save(kv, coordinator.id, finalState)
                 return {
                   output: JSON.stringify({
                     status: "batch_started",
-                    batch: res.state.batch,
-                    next: HerdrWorkflowEngine.nextBatchPackage(res.state),
+                    batch: finalState.batch,
+                    next,
+                    ...(started && { started }),
                   }),
                 }
               }

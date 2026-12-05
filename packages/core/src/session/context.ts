@@ -200,7 +200,10 @@ const layer = Layer.effect(
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
       const mode = { full: fullCodeMode && Tool.codeModeAvailable(policy), agents: codeModeAgents }
       const toolPolicy = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full })
-      if (!herdrEnabled) toolPolicy.hidden.add(HerdrSession.tool)
+      if (!herdrEnabled) {
+        toolPolicy.hidden.add(HerdrSession.tool)
+        toolPolicy.hidden.add(HerdrSession.workflowTool)
+      }
       if (!herdrEnabled || !HerdrSession.canRequestPlanning(herdr)) toolPolicy.hidden.add(HerdrSession.planTool)
       if (herdrEnabled) {
         toolPolicy.hidden.add("subagent")

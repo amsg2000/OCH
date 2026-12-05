@@ -9,7 +9,10 @@ import { ChildProcess } from "effect/process"
 import { KV } from "../kv.js"
 
 export const maxRetries = 3
+export const maxAutoReplansPerPackage = 2
 const kvPrefix = "herdr:workflow:"
+const passOutputLimit = 500
+const failOutputLimit = 4000
 const decodeState = Schema.decodeUnknownOption(HerdrWorkflow.State)
 
 export class WorkflowError extends Schema.TaggedError<WorkflowError>()("HerdrWorkflow.Error", {
@@ -110,13 +113,19 @@ export function currentObjections(state: HerdrWorkflow.State): HerdrWorkflow.Obj
 export function submitPlan(
   previous: HerdrWorkflow.State | undefined,
   packages: readonly HerdrWorkflow.WorkPackage[],
-): { ok: true; state: HerdrWorkflow.State } | { ok: false; error: string } {
+): { ok: true; state: HerdrWorkflow.State; changedPackages: readonly string[] } | { ok: false; error: string } {
   const errors = validatePlan(packages)
   if (errors.length > 0) return { ok: false, error: errors.join("; ") }
   const fingerprint = planFingerprint(packages)
   const unchanged = previous?.fingerprint === fingerprint
+  const changedPackages = unchanged
+    ? []
+    : previous
+      ? diffPackages(previous.packages, packages)
+      : packages.map((pkg) => pkg.id)
   return {
     ok: true,
+    changedPackages,
     state: {
       version: 1,
       packages,
@@ -125,8 +134,25 @@ export function submitPlan(
       agreements: unchanged ? previous.agreements : [],
       objections: unchanged ? previous.objections : [],
       active: unchanged ? previous.active : undefined,
+      workerEpoch: previous?.workerEpoch,
     },
   }
+}
+
+function diffPackages(
+  before: readonly HerdrWorkflow.WorkPackage[],
+  after: readonly HerdrWorkflow.WorkPackage[],
+): string[] {
+  const prev = new Map(before.map((pkg) => [pkg.id, packageHash(pkg)]))
+  const next = new Map(after.map((pkg) => [pkg.id, packageHash(pkg)]))
+  const changed = new Set<string>()
+  for (const [id, hash] of next) {
+    if (prev.get(id) !== hash) changed.add(id)
+  }
+  for (const id of prev.keys()) {
+    if (!next.has(id)) changed.add(id)
+  }
+  return [...changed].sort()
 }
 
 export function recordAgreement(state: HerdrWorkflow.State, worker: Herdr.Worker, now = Date.now()): HerdrWorkflow.State {
@@ -408,6 +434,7 @@ export function closePackage(
       ...state,
       packages: state.packages.map((item) => (item.id === pkg.id ? { ...item, status: "done" } : item)),
       active: undefined,
+      workerEpoch: (state.workerEpoch ?? 0) + 1,
     },
   }
 }
@@ -471,12 +498,20 @@ export function recordAutoReplan(
   packageID: HerdrWorkflow.PackageID,
   failureSummary: string,
 ): { ok: true; state: HerdrWorkflow.State; signature: string } | { ok: false; error: string } {
-  const signature = sha256(`${packageID}\x1f${normalize(failureSummary)}`).slice(0, 16)
+  const hash = sha256(`${packageID}\x1f${normalize(failureSummary)}`).slice(0, 16)
+  const signature = `${packageID}:${hash}`
   const existing = state.batch?.replanSignatures ?? []
   if (existing.includes(signature)) {
     return {
       ok: false,
       error: `Auto-replan already attempted once for failure signature ${signature} on ${packageID}; escalating to user.`,
+    }
+  }
+  const packageAttempts = existing.filter((item) => item.startsWith(`${packageID}:`)).length
+  if (packageAttempts >= maxAutoReplansPerPackage) {
+    return {
+      ok: false,
+      error: `Auto-replan limit (${maxAutoReplansPerPackage}) reached for ${packageID}; escalating to user.`,
     }
   }
   return {
@@ -631,21 +666,27 @@ export const runAcceptance = Effect.fn("HerdrWorkflowEngine.runAcceptance")(func
       command,
       status: "failed" as const,
       exitCode: result.value.exitCode,
-      output: output.slice(0, 8000),
+      output: tailOutput(output, failOutputLimit),
       sourceHash: after,
       error: "Acceptance check modified source files",
       at: Date.now(),
     } satisfies HerdrWorkflow.CheckRecord
   }
+  const passed = result.value.exitCode === 0
   return {
     command,
-    status: result.value.exitCode === 0 ? ("passed" as const) : ("failed" as const),
+    status: passed ? ("passed" as const) : ("failed" as const),
     exitCode: result.value.exitCode,
-    output: output.slice(0, 8000),
+    output: tailOutput(output, passed ? passOutputLimit : failOutputLimit),
     sourceHash: after,
     at: Date.now(),
   } satisfies HerdrWorkflow.CheckRecord
 })
+
+function tailOutput(output: string, limit: number) {
+  if (output.length <= limit) return output
+  return `[...truncated]\n${output.slice(-limit)}`
+}
 
 export const load = (kv: KV.Interface, sessionID: string) =>
   kv.get(`${kvPrefix}${sessionID}`).pipe(

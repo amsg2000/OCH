@@ -421,12 +421,19 @@ export default function SettingsHerdr(props: { directory?: string }) {
                                 <Show
                                   when={persona().engine !== "opencode"}
                                   fallback={
-                                    <ModelField
-                                      label={language.t("herdr.worker.model")}
-                                      inherited={language.t("herdr.model.coordinator")}
-                                      value={persona().model}
-                                      change={(model) => changeWorker(id, { model })}
-                                    />
+                                    <>
+                                      <ModelField
+                                        label={language.t("herdr.worker.model")}
+                                        inherited={language.t("herdr.model.coordinator")}
+                                        value={persona().model}
+                                        change={(model) => changeWorker(id, { model })}
+                                      />
+                                      <Show when={!persona().model}>
+                                        <p class="text-v2-text-text-muted">
+                                          {language.t("herdr.model.coordinatorHint")}
+                                        </p>
+                                      </Show>
+                                    </>
                                   }
                                 >
                                   <p class="text-v2-text-text-muted">{language.t("herdr.cli.account")}</p>
