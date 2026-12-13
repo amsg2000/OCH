@@ -101,9 +101,24 @@ describe("Zsh parenthesized loop acceptance", () => {
   })
 })
 
+function probeBashMajor(executable: string) {
+  const probe = Bun.spawnSync([executable, "--noprofile", "--norc", "-c", 'printf "%s" "${BASH_VERSINFO[0]}"'])
+  const major = probe.stdout.toString()
+  if (probe.exitCode !== 0 || !/^\d+$/.test(major))
+    throw new Error(
+      `Bash version probe failed: exit ${probe.exitCode}, stdout ${JSON.stringify(major)}, stderr ${JSON.stringify(probe.stderr.toString())}`,
+    )
+  return Number(major)
+}
+
+// Bash 3.2 ends `$(...)` at the first unparenthesized case-arm `)`, so it runs the equivalent parenthesized form.
+const unparenthesizedCase = `printf '%s' "$(probe() case value in value) scan_probe;; *) scan_other;; esac; probe)"`
+const parenthesizedCase = `printf '%s' "$(probe() case value in (value) scan_probe;; (*) scan_other;; esac; probe)"`
+
 describe("real-shell compound syntax", () => {
   for (const shell of ["bash", "zsh"]) {
     const executable = Bun.which(shell)
+    const legacyBash = shell === "bash" && executable ? probeBashMajor(executable) < 4 : false
     test
       .skipIf(!executable)
       .each([
@@ -117,7 +132,9 @@ describe("real-shell compound syntax", () => {
           executable,
           ...(shell === "bash" ? ["--noprofile", "--norc"] : ["-f"]),
           "-c",
-          `scan_probe() { printf 'executed\\n' >&2; }; ${source}; wait`,
+          `scan_probe() { printf 'executed\\n' >&2; }; ${
+            legacyBash && source === unparenthesizedCase ? parenthesizedCase : source
+          }; wait`,
         ],
         { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, timeout: 2_000 },
       )

@@ -741,7 +741,40 @@ describe("ShellTool scanner permissions", () => {
 })
 
 describe("ShellTool conditional process substitution", () => {
-  const test = isWindows || !Bun.which("bash") ? permissionIt.live.skip : permissionIt.live
+  const bashPath = Bun.which("bash")
+  const test = isWindows || !bashPath ? permissionIt.live.skip : permissionIt.live
+  // Bash before 4.4 cannot `wait` for a process substitution: `wait "$!"` exits 127 and bare `wait` returns early.
+  const supportsProcSubWait = !isWindows && bashPath ? probeProcSubWait(bashPath) : false
+
+  function probeProcSubWait(executable: string) {
+    const probe = Bun.spawnSync([
+      executable,
+      "--noprofile",
+      "--norc",
+      "-c",
+      'printf "%s.%s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"',
+    ])
+    const version = probe.stdout.toString()
+    if (probe.exitCode !== 0 || !/^\d+\.\d+$/.test(version))
+      throw new Error(
+        `Bash version probe failed: exit ${probe.exitCode}, stdout ${JSON.stringify(version)}, stderr ${JSON.stringify(probe.stderr.toString())}`,
+      )
+    const [major, minor] = version.split(".").map(Number)
+    return major > 4 || (major === 4 && minor >= 4)
+  }
+
+  // The substitution may still be writing after the shell exits, so a missing or empty marker is pending.
+  const awaitMarker = (marker: string) =>
+    Effect.promise(() =>
+      fs.readFile(marker, "utf8").catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return ""
+        throw error
+      }),
+    ).pipe(
+      Effect.repeat({ until: (text) => text !== "", schedule: Schedule.spaced("20 millis") }),
+      Effect.timeout("2 seconds"),
+    )
+
   test("a nested deny prevents the substitution from running", () =>
     withScanner(
       (registry, directory) =>
@@ -778,12 +811,20 @@ describe("ShellTool conditional process substitution", () => {
           Effect.gen(function* () {
             const saved = yield* PermissionSaved.Service
             const location = yield* Location.Service
-            yield* saved.add({ projectID: location.project.id, action: "shell", resources: ["wait *"] })
+            if (supportsProcSubWait)
+              yield* saved.add({ projectID: location.project.id, action: "shell", resources: ["wait *"] })
             const marker = path.join(directory.active, "marker")
-            const command = '[[ -n <(printf reached > marker) ]]; wait "$!"'
+            const command = supportsProcSubWait
+              ? '[[ -n <(printf reached > marker) ]]; wait "$!"'
+              : "[[ -n <(printf reached > marker) ]]"
+            const readMarker = supportsProcSubWait
+              ? Effect.promise(() => Bun.file(marker).text())
+              : awaitMarker(marker)
             const result = yield* runPermissionCommand(registry, command, marker, [reply])
             expect(result.requests).toMatchObject([
-              { action: "shell", resources: ["printf reached > marker", 'wait "$!"'], save: ["printf *", "wait *"] },
+              supportsProcSubWait
+                ? { action: "shell", resources: ["printf reached > marker", 'wait "$!"'], save: ["printf *", "wait *"] }
+                : { action: "shell", resources: ["printf reached > marker"], save: ["printf *"] },
             ])
             if (reply === "reject") {
               expect(Exit.isFailure(result.exit)).toBe(true)
@@ -794,10 +835,14 @@ describe("ShellTool conditional process substitution", () => {
               _tag: "Success",
               value: { status: "completed", metadata: { exit: 0 } },
             })
-            expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("reached")
+            expect(yield* readMarker).toBe("reached")
             yield* Effect.promise(() => fs.unlink(marker))
             const repeat = yield* runPermissionCommand(registry, command, marker, reply === "always" ? [] : ["reject"])
             expect(repeat.requests).toHaveLength(reply === "always" ? 0 : 1)
+            if (!supportsProcSubWait) {
+              expect(yield* readMarker).toBe("reached")
+              return
+            }
             expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(reply === "always")
           }),
         "bash",
