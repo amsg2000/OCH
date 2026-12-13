@@ -12,6 +12,7 @@ import {
 } from "../src/routes/session/find"
 import type { SessionRow } from "../src/routes/session/rows"
 import { createAppFixture } from "./fixture/app"
+import { waitForHighlightedFrame } from "./fixture/frame"
 import { directory, json } from "./fixture/tui-client"
 
 const chunk = (text: string): TextChunk => ({ __isChunk: true, text })
@@ -278,7 +279,7 @@ test("Find highlights prompts and markdown, moves between matches, and clears on
   await app.mockInput.typeText("needle")
   // The first match is the oldest, so the transcript scrolls up to it.
   await app.waitForFrame((frame) => frame.includes("Find · 1 of 5") && frame.includes("Where is the needle?"))
-  await app.waitFor(() => painted().length === 4)
+  await waitForHighlightedFrame(app, () => painted().length === 4)
   expect(painted()).toEqual(["needle", "Needle", "needle", "needle"])
   await app.waitFor(() => currentOn().length === 1)
   expect(currentOn()).toEqual(["Where is the needle?"])
@@ -329,7 +330,7 @@ test("Find highlights prompts and markdown, moves between matches, and clears on
     data: { sessionID, assistantMessageID: "message-01a", ordinal: 0, delta: "\n\n```sh\necho typescript\n```" },
   })
   await app.waitForFrame((frame) => frame.includes("Find · 1 of 2"))
-  await app.waitFor(() => painted("typescript").length === 2)
+  await waitForHighlightedFrame(app, () => painted("typescript").length === 2)
   app.mockInput.pressEscape()
   await app.waitForFrame((frame) => frame.includes("Demo Model"))
   await search("foobar")
