@@ -164,6 +164,7 @@ describe("Agent", () => {
       expect(agents.map((item) => String(item.id)).sort()).toEqual([
         "build",
         "compaction",
+        "conversation",
         "explore",
         "general",
         "summary",
