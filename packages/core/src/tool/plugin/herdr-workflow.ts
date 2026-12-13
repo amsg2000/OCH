@@ -7,7 +7,7 @@ import { Herdr } from "@opencode/schema/herdr"
 import { HerdrWorkflow } from "@opencode/schema/herdr-workflow"
 import { Global } from "@opencode/util/global"
 import { AppProcess } from "@opencode/util/process"
-import { Effect, Schema, Semaphore } from "effect"
+import { Effect, Schema } from "effect"
 import { Flag } from "../../flag.js"
 import { HerdrGit } from "../../herdr/git.js"
 import { HerdrWorkflowEngine } from "../../herdr/workflow.js"
@@ -19,18 +19,9 @@ import { HerdrSession } from "../../session/herdr.js"
 import { toolFailure } from "../runtime.js"
 
 const conversationAgent = Agent.ID.make("conversation")
-const workflowLocks = new Map<string, Semaphore.Semaphore>()
-
-const lockFor = (coordinatorID: string) => {
-  const existing = workflowLocks.get(coordinatorID)
-  if (existing) return existing
-  const created = Semaphore.makeUnsafe(1)
-  workflowLocks.set(coordinatorID, created)
-  return created
-}
 
 export function releaseWorkflowLock(sessionID: string) {
-  workflowLocks.delete(sessionID)
+  HerdrWorkflowEngine.releaseCoordinatorLock(sessionID)
 }
 
 export const workflowInput = Schema.Struct({
@@ -147,7 +138,8 @@ export const makeExecute = (deps: WorkflowDeps) => (input: typeof workflowInput.
     const profile = HerdrSession.profile(team)
     const requiredPeers = profile.workers.map((worker) => worker.id)
 
-    return yield* lockFor(coordinator.id).withPermit(
+    return yield* HerdrWorkflowEngine.withCoordinatorLock(
+      coordinator.id,
       Effect.gen(function* () {
         const current = yield* HerdrWorkflowEngine.load(deps.kv, coordinator.id)
 

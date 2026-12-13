@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Deferred, Effect, Fiber } from "effect"
 import { ChildProcess } from "effect/process"
 import path from "node:path"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -263,6 +263,50 @@ describe("HerdrWorkflowEngine deterministic gates", () => {
         }),
       ),
     ),
+  )
+
+  it.live("serializes read-modify-write mutations per coordinator without blocking other coordinators", () =>
+    Effect.gen(function* () {
+      const counters = new Map<string, number>()
+      const events: string[] = []
+      const firstEntered = yield* Deferred.make<void>()
+      const releaseFirst = yield* Deferred.make<void>()
+      const increment = (coordinatorID: string, name: string, gate?: Effect.Effect<void>) =>
+        HerdrWorkflowEngine.withCoordinatorLock(
+          coordinatorID,
+          Effect.gen(function* () {
+            events.push(`${name}:start`)
+            const current = counters.get(coordinatorID) ?? 0
+            if (gate) yield* gate
+            yield* Effect.yieldNow
+            counters.set(coordinatorID, current + 1)
+            events.push(`${name}:end`)
+          }),
+        )
+
+      const first = yield* increment(
+        "coordinator-a",
+        "a1",
+        Deferred.succeed(firstEntered, undefined).pipe(Effect.andThen(Deferred.await(releaseFirst))),
+      ).pipe(Effect.forkChild)
+      yield* Deferred.await(firstEntered)
+      const second = yield* increment("coordinator-a", "a2").pipe(Effect.forkChild)
+      // A different coordinator must finish while coordinator-a is still held.
+      yield* increment("coordinator-b", "b1").pipe(Effect.timeout("2 seconds"))
+      yield* Effect.sleep("20 millis")
+      expect(events).toEqual(["a1:start", "b1:start", "b1:end"])
+
+      yield* Deferred.succeed(releaseFirst, undefined)
+      yield* Fiber.join(first)
+      yield* Fiber.join(second)
+      expect(events).toEqual(["a1:start", "b1:start", "b1:end", "a1:end", "a2:start", "a2:end"])
+      expect(counters.get("coordinator-a")).toBe(2)
+      expect(counters.get("coordinator-b")).toBe(1)
+
+      HerdrWorkflowEngine.releaseCoordinatorLock("coordinator-a")
+      yield* increment("coordinator-a", "a3")
+      expect(counters.get("coordinator-a")).toBe(3)
+    }),
   )
 
   it.live("commits only declared package files on a task branch without touching unrelated dirty files", () =>

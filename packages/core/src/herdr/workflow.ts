@@ -4,7 +4,7 @@ import { Herdr } from "@opencode/schema/herdr"
 import { HerdrWorkflow } from "@opencode/schema/herdr-workflow"
 import { AppProcess } from "@opencode/util/process"
 import { createHash } from "node:crypto"
-import { Effect, Option, Schema } from "effect"
+import { Effect, Option, Schema, Semaphore } from "effect"
 import { ChildProcess } from "effect/process"
 import { KV } from "../kv.js"
 
@@ -21,6 +21,27 @@ const decodeState = Schema.decodeUnknownOption(HerdrWorkflow.State)
 export class WorkflowError extends Schema.TaggedError<WorkflowError>()("HerdrWorkflow.Error", {
   message: Schema.String,
 }) {}
+
+// One mutation lock per coordinator session, shared by the herdr_workflow tool and server handlers,
+// so concurrent read-modify-write updates of the same workflow state cannot overwrite each other.
+const coordinatorLocks = new Map<string, Semaphore.Semaphore>()
+
+export function withCoordinatorLock<A, E, R>(
+  coordinatorID: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> {
+  return Effect.suspend(() => {
+    const existing = coordinatorLocks.get(coordinatorID)
+    if (existing) return existing.withPermit(effect)
+    const created = Semaphore.makeUnsafe(1)
+    coordinatorLocks.set(coordinatorID, created)
+    return created.withPermit(effect)
+  })
+}
+
+export function releaseCoordinatorLock(coordinatorID: string) {
+  coordinatorLocks.delete(coordinatorID)
+}
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex")
 const normalize = (value: string) => value.trim().split(/\s+/).join(" ")
