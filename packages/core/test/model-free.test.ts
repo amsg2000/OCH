@@ -41,6 +41,13 @@ for (const flag of [undefined, "1"]) {
               model.time.released = 3000
               model.family = Model.Family.make("gpt-luna")
               model.capabilities = { ...model.capabilities, input: ["text"], output: ["text"] }
+              model.cost = [
+                {
+                  input: Money.USDPerMillionTokens.zero,
+                  output: Money.USDPerMillionTokens.zero,
+                  cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
+                },
+              ]
             })
             editor.models.update(providerID, paid, (model) => {
               model.time.released = 2000
