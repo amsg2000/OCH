@@ -4,7 +4,7 @@ import path from "node:path"
 import { FileRpcs } from "../../shared/ipc-rpc"
 import { DesktopFiles, openExternalURL } from "../files"
 import { IpcPortHandoff } from "../ipc-transport"
-import { importHerdrSkill } from "../files/herdr-skill"
+import { importHerdrSkill, removeHerdrSkill } from "../files/herdr-skill"
 import { sender } from "./context"
 
 export const fileHandlers = FileRpcs.toLayer(
@@ -23,6 +23,12 @@ export const fileHandlers = FileRpcs.toLayer(
           const data = path.join(process.env.XDG_DATA_HOME || path.join(homedir(), ".local", "share"), "opencode")
 
           return yield* Effect.promise(() => importHerdrSkill(source, data))
+        }),
+      FilesRemoveHerdrSkill: ({ id }) =>
+        Effect.promise(() => {
+          const data = path.join(process.env.XDG_DATA_HOME || path.join(homedir(), ".local", "share"), "opencode")
+
+          return removeHerdrSkill(id, data)
         }),
       FilesOpenFilePicker: ({ options }, context) =>
         files

@@ -380,7 +380,9 @@ function NewSessionLocation(props: {
             )}
           </Show>
           <Show when={props.herdr}>
-            {(herdr) => <HerdrToggle mode={herdr().mode} personas={herdr().personas} set={herdr().set} />}
+            {(herdr) => (
+              <HerdrToggle mode={herdr().mode} defaultMode={herdr().defaultMode} set={herdr().set} />
+            )}
           </Show>
         </div>
       </div>

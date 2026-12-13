@@ -4,9 +4,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 export interface HerdrSelection {
   mode: () => Herdr.Selection | undefined
   defaultMode?: () => Herdr.Mode
-  personas?: readonly Herdr.CustomPersona[]
   disabled?: boolean
-  active?: boolean
   set: (mode?: Herdr.Selection) => void
 }
 

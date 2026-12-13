@@ -49,22 +49,22 @@ export const makeHerdr = Effect.gen(function* () {
 
   return {
     workflow: Effect.fn("HerdrHandler.workflow")(function* (sessionID: Session.ID) {
-      const { coordinator, requiredPeers } = yield* resolve(sessionID)
+      const resolved = yield* resolve(sessionID)
       const [state, terminals] = yield* Effect.all([
-        HerdrWorkflowEngine.load(kv, coordinator.id),
-        daemon ? daemon.listSession(coordinator.id) : Effect.succeed([]),
+        HerdrWorkflowEngine.load(kv, resolved.coordinator.id),
+        daemon ? daemon.listSession(resolved.coordinator.id) : Effect.succeed([]),
       ])
-      return view(state, requiredPeers, terminals)
+      return view(state, resolved.requiredPeers, terminals)
     }),
     approve: Effect.fn("HerdrHandler.approve")(function* (sessionID: Session.ID) {
-      const { coordinator, requiredPeers } = yield* resolve(sessionID)
-      const current = yield* HerdrWorkflowEngine.load(kv, coordinator.id)
+      const resolved = yield* resolve(sessionID)
+      const current = yield* HerdrWorkflowEngine.load(kv, resolved.coordinator.id)
       if (!current) return yield* new InvalidRequestError({ message: "No Herdr plan has been submitted yet." })
-      const result = HerdrWorkflowEngine.approvePlan(current, requiredPeers)
+      const result = HerdrWorkflowEngine.approvePlan(current, resolved.requiredPeers)
       if (!result.ok) return yield* new InvalidRequestError({ message: result.error })
-      yield* HerdrWorkflowEngine.save(kv, coordinator.id, result.state)
-      const terminals = daemon ? yield* daemon.listSession(coordinator.id) : []
-      return view(result.state, requiredPeers, terminals)
+      yield* HerdrWorkflowEngine.save(kv, resolved.coordinator.id, result.state)
+      const terminals = daemon ? yield* daemon.listSession(resolved.coordinator.id) : []
+      return view(result.state, resolved.requiredPeers, terminals)
     }),
   }
 })

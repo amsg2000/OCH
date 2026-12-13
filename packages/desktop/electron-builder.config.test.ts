@@ -130,12 +130,18 @@ test.each(channels)("macOS bundle for $channel", ({ channel }) => {
 })
 
 test("a Herdr candidate has a separate app identity and no OpenCode URL association", () => {
-  const config = load("prod", "darwin-arm64", "2.4.4-herdr.rc.1")
+  for (const [channel, version] of [
+    ["prod", "2.4.4-herdr.rc.1"],
+    ["herdr-rc", "1.0.0"],
+  ] as const) {
+    const config = load(channel, "darwin-arm64", version)
 
-  expect(config.appId).toBe("ai.opencode.desktop.herdr-rc")
-  expect(config.productName).toBe("OCH")
-  expect(config.protocols).toEqual([])
-  expect(config.extraMetadata?.version).toBe("2.4.4-herdr.rc.1")
+    expect(config.appId).toBe("ai.opencode.desktop.herdr-rc")
+    expect(config.productName).toBe("OCH")
+    expect(config.protocols).toEqual([])
+    expect(config.publish).toBeNull()
+    expect(config.extraMetadata?.version).toBe(version)
+  }
 })
 
 test("the production Icon Composer package references its bundled artwork", async () => {

@@ -10,7 +10,10 @@ export const VERSION = app.isPackaged ? app.getVersion() : (process.env.OPENCODE
 
 export const HERDR_DEVELOPMENT = !app.isPackaged && process.env.OPENCODE_HERDR_DEVELOPMENT === "1"
 
-export const HERDR_PROFILE = HERDR_DEVELOPMENT || (app.isPackaged && isHerdrRelease(VERSION))
+export const HERDR_PROFILE =
+  HERDR_DEVELOPMENT ||
+  import.meta.env.OPENCODE_HERDR_RELEASE === "true" ||
+  (app.isPackaged && isHerdrRelease(VERSION))
 
 const identity = resolveIdentity(CHANNEL, app.isPackaged)
 

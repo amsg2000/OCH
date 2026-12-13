@@ -77,7 +77,7 @@ export function make(member: Herdr.Membership, storage?: Storage): Instructions.
       : `You coordinate the active Herdr team ${label}. ${scope}`,
     roster && `The worker IDs available to the herdr tool are: ${roster}.`,
     worker
-      ? "Use herdr to contact an active teammate, or send a concise question to coordinator when blocked. Skip acknowledgements. Your assignment results are reported to the coordinator."
+      ? "Use herdr to contact an active teammate, or send a concise question to coordinator when blocked. When reviewing a submitted plan, inspect it with herdr_workflow (action: status) and record your own agree or object directly. Skip acknowledgements. Your assignment results are reported to the coordinator."
       : "Handle simple requests yourself. Delegate focused work only when needed. Native workers report asynchronously. Subscription CLI workers run as persistent sessions (and on hc can run in parallel and message each other directly) and return their result in the tool response. Do not poll native workers or resend work that is still running.",
     !worker &&
       "Translate questions and results into the user's language. Preserve technical identifiers. Consolidate questions, then send the answer to the worker that asked, with the relevant context.",

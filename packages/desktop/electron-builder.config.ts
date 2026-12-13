@@ -235,7 +235,7 @@ const getBase = (appId: string): Configuration => {
 
 export function getConfig() {
   const channel = resolveChannel()
-  const candidate = isHerdrRelease(process.env.OPENCODE_VERSION)
+  const candidate = isHerdrRelease(process.env.OPENCODE_VERSION) || process.env.OPENCODE_CHANNEL === herdrRelease.channel
   const appId = candidate ? herdrRelease.appID : APP_IDS[channel]
   const base = getBase(appId)
 
@@ -246,14 +246,16 @@ export function getConfig() {
         appId,
         productName: candidate ? herdrRelease.appName : "OpenCode Dev",
         ...(candidate && { protocols: [] }),
-        publish: {
-          provider: "generic",
-          url: "https://opencode.ai/update/api/dev/desktop/opencode/",
-          channel: "latest",
-        },
+        publish: candidate
+          ? null
+          : {
+              provider: "generic",
+              url: "https://opencode.ai/update/api/dev/desktop/opencode/",
+              channel: "latest",
+            },
         deb: { fpm: [...previewCompressionFpm("deb"), metainfoFpm(appId)] },
         rpm: {
-          packageName: "opencode-dev",
+          packageName: candidate ? "och" : "opencode-dev",
           fpm: [rpmNoBuildIdLinksFpm, ...previewCompressionFpm("rpm"), metainfoFpm(appId)],
         },
       }

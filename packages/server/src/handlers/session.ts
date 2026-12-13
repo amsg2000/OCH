@@ -1,13 +1,18 @@
 import { Instance } from "@opencode/core/instance/service"
 import { Session } from "@opencode/core/session"
 import { SessionBackground } from "@opencode/core/session/background"
+import { HerdrDaemon } from "@opencode/core/persistent-pty/herdr"
+import { HerdrCli } from "@opencode/core/tool/plugin/herdr-cli"
 import { Job } from "@opencode/core/job"
+import { Global } from "@opencode/util/global"
+import { AppProcess } from "@opencode/util/process"
+import { isDeepStrictEqual } from "node:util"
 import { SessionStats } from "@opencode/core/session/stats"
 import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { Form } from "@opencode/core/form"
-import { DateTime, Effect, Stream } from "effect"
+import { DateTime, Effect, Option, Stream } from "effect"
 import { HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { SessionMediaMessageResponse } from "@opencode/protocol/groups/message"
@@ -43,6 +48,12 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
     const transfer = yield* SessionTransfer.Service
     const instructions = yield* InstructionEntry.Service
     const instances = yield* Instance.Service
+    const global = yield* Effect.serviceOption(Global.Service)
+    const processes = yield* Effect.serviceOption(AppProcess.Service)
+    const herdrDaemon =
+      Option.isSome(global) && Option.isSome(processes)
+        ? HerdrDaemon.make(HerdrDaemon.profilePath(global.value), global.value, processes.value)
+        : undefined
     const requireSession = (sessionID: Session.ID) =>
       session.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
     const requireOwnedForm = Effect.fnUntraced(function* (sessionID: Form.Info["sessionID"], formID: Form.ID) {
@@ -243,10 +254,9 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         "session.update",
         Effect.fnUntraced(function* (ctx) {
           const info = yield* requireSession(ctx.params.sessionID)
-          if (
-            ctx.payload.metadata !== undefined &&
-            JSON.stringify(info.metadata?.herdr) !== JSON.stringify(ctx.payload.metadata.herdr)
-          ) {
+          const herdrChanged =
+            ctx.payload.metadata !== undefined && !isDeepStrictEqual(info.metadata?.herdr, ctx.payload.metadata.herdr)
+          if (herdrChanged) {
             const active = yield* session.active
             if (
               active.has(info.id) ||
@@ -274,10 +284,15 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               )
             }
           }
-          if (ctx.payload.metadata !== undefined)
+          if (ctx.payload.metadata !== undefined) {
             yield* session
               .setMetadata({ sessionID: ctx.params.sessionID, metadata: ctx.payload.metadata })
               .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+            if (herdrChanged && herdrDaemon) {
+              const retired = yield* herdrDaemon.cleanupSession(info.id)
+              if (retired.length > 0) HerdrCli.releaseTerminals(retired)
+            }
+          }
           if (ctx.payload.permissions !== undefined)
             yield* session
               .setPermissions({ sessionID: ctx.params.sessionID, permissions: ctx.payload.permissions })

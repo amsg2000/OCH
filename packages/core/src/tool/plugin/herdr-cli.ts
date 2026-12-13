@@ -6,7 +6,6 @@ import { Global } from "@opencode/util/global"
 import { AppProcess } from "@opencode/util/process"
 import { Effect, Option, Schema, Semaphore } from "effect"
 import { ChildProcess } from "effect/process"
-import { homedir } from "node:os"
 import path from "node:path"
 import { HerdrDaemon } from "../../persistent-pty/herdr.js"
 import { which } from "../../util/which.js"
@@ -112,11 +111,19 @@ export function supportsHc(worker: Herdr.Persona, global: Global.Interface, proc
   return Boolean(daemon?.binary())
 }
 
+export function releaseTerminals(names: readonly string[]) {
+  names.forEach((name) => {
+    primedTerminals.delete(name)
+    terminalLocks.delete(name)
+  })
+}
+
 export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
   worker: Herdr.Persona & { engine: Herdr.BuiltInCli }
   terminalName: string
   sessionID: string
   activation?: string
+  epoch?: number
   mode: Herdr.Mode
   directory: string
   initialPrompt: string
@@ -176,6 +183,7 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
         "--label",
         `opencode.mode=${input.mode}`,
         ...(input.activation ? ["--label", `opencode.activation=${input.activation}`] : []),
+        ...(input.epoch !== undefined ? ["--label", `opencode.epoch=${input.epoch}`] : []),
       ]
       const launched = yield* hc(
         [
@@ -230,7 +238,9 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
           ? (Option.getOrUndefined(hcRead(beforeRaw.value.stdout.toString("utf8").trim()))?.text ?? "")
           : ""
 
-      const message = state.existing && primedTerminals.has(input.terminalName) ? input.followupPrompt : input.initialPrompt
+      const primed =
+        state.existing && (primedTerminals.has(input.terminalName) || beforeText.includes(input.terminalName))
+      const message = primed ? input.followupPrompt : input.initialPrompt
       const sendRun = hc(["send", "--json", "--wait", "--timeout", "600", input.terminalName, message], "10 minutes").pipe(
         Effect.mapError(
           (error) => new ToolFailure({ message: `${input.worker.engine} did not complete in hc: ${error.message}` }),
@@ -330,13 +340,14 @@ export const run = Effect.fn("HerdrCli.run")(function* (input: {
   mode: Herdr.Mode
   directory: string
   prompt: string
+  global: Global.Interface
   processes: AppProcess.Interface
 }) {
   const engine = input.worker.engine
   const command = engine === "custom" ? input.cli?.executable?.trim() : executable[engine]
   if (!command || /[\x00\r\n]/.test(command) || (!path.isAbsolute(command) && /[/\\]/.test(command)))
     return yield* new ToolFailure({ message: "Set an executable name or absolute path in the Herdr CLI catalog" })
-  const bin = which(command, undefined, path.join(homedir(), ".local", "bin"))
+  const bin = which(command, undefined, path.join(input.global.home, ".local", "bin"))
   if (!bin)
     return yield* new ToolFailure({
       message: `Herdr could not find ${command} on the OpenCode server's PATH.`,

@@ -45,6 +45,7 @@ export default defineConfig(({ command }) => {
       define: {
         // Local renderer/server mode still uses the dev application identity and updater policy.
         "import.meta.env.OPENCODE_CHANNEL": JSON.stringify(channel === "local" ? "dev" : channel),
+        "import.meta.env.OPENCODE_HERDR_RELEASE": JSON.stringify(process.env.OPENCODE_CHANNEL === "herdr-rc" ? "true" : ""),
       },
       build: {
         minify: command === "build",
@@ -107,6 +108,7 @@ export default defineConfig(({ command }) => {
       },
       define: {
         "import.meta.env.OPENCODE_VERSION": JSON.stringify(process.env.OPENCODE_VERSION),
+        "import.meta.env.OPENCODE_HERDR_RELEASE": JSON.stringify(process.env.OPENCODE_CHANNEL === "herdr-rc" ? "true" : ""),
         "import.meta.env.VITE_OPENCODE_CHANNEL": JSON.stringify(channel),
         "import.meta.env.OPENCODE_TEST_ONBOARDING": JSON.stringify(
           command === "serve" && process.env.OPENCODE_TEST_ONBOARDING === "1",

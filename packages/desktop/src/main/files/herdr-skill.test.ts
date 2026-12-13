@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { Herdr } from "@opencode/schema/herdr"
-import { importHerdrSkill } from "./herdr-skill"
+import { importHerdrSkill, removeHerdrSkill } from "./herdr-skill"
 
 test("copies a skill and its relative references independently of the download", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "opencode-import-skill-"))
@@ -26,6 +26,12 @@ test("copies a skill and its relative references independently of the download",
     expect(result.skill.name).toBe("review-docs")
     expect(await readFile(path.join(copy, "SKILL.md"), "utf8")).toBe(manifest)
     expect(await readFile(path.join(copy, "references", "checklist.md"), "utf8")).toBe("Verify the examples.")
+
+    await removeHerdrSkill("../ignored", data)
+    expect((await readdir(path.join(data, Herdr.importedSkillsFolder))).length).toBe(1)
+
+    await removeHerdrSkill(result.skill.id, data)
+    expect(await readdir(path.join(data, Herdr.importedSkillsFolder))).toEqual([])
   } finally {
     await rm(root, { recursive: true, force: true })
   }

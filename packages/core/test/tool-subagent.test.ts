@@ -1021,6 +1021,46 @@ productionIt.live("routes Herdr messages inside the team and reuses the selected
         expect(HerdrSession.membership(restarted)?.activation).toBe(activation)
         expect(yield* sessions.inbox(restarted.id)).toHaveLength(1)
 
+        const workflow = (from: Session.ID, input: Record<string, unknown>) =>
+          executeTool(registry, {
+            ...toolIdentity,
+            sessionID: from,
+            call: {
+              type: "tool-call",
+              id: `call-workflow-${String(input.action)}`,
+              name: HerdrSession.workflowTool,
+              input,
+            },
+          })
+
+        const planPkg = {
+          id: "1.1.1.1",
+          title: "Verify gates",
+          status: "todo",
+          retries: 0,
+          dependsOn: [],
+          objective: "Test role boundaries",
+          steps: "1. Run gate",
+          tools: "bun test",
+          files: ["src/a.ts"],
+          acceptance: "Passes",
+          constraints: "Scoped",
+        }
+        expect((yield* workflow(restarted.id, { action: "submit_plan", packages: [planPkg] })).status).toBe("error")
+        expect((yield* workflow(coordinator.id, { action: "submit_plan", packages: [planPkg] })).status).toBe(
+          "completed",
+        )
+        // Coordinator cannot spoof agreement on behalf of an OpenCode worker.
+        const spoofed = yield* workflow(coordinator.id, { action: "agree", worker: "reviewer" })
+        expect(spoofed).toMatchObject({
+          status: "error",
+          error: { message: expect.stringContaining('OpenCode worker "reviewer" must record its own') },
+        })
+        // Worker cannot vote as another teammate, only as itself, and cannot run coordinator-only gates.
+        expect((yield* workflow(restarted.id, { action: "agree", worker: "implementer" })).status).toBe("error")
+        expect((yield* workflow(restarted.id, { action: "agree" })).status).toBe("completed")
+        expect((yield* workflow(restarted.id, { action: "close_package" })).status).toBe("error")
+
         const unrelated = yield* sessions.create({ location, model: parentModel })
         expect((yield* send(unrelated.id, "implementer", "Do not deliver")).status).toBe("error")
         expect((yield* sessions.list({ parentID: unrelated.id })).data).toEqual([])

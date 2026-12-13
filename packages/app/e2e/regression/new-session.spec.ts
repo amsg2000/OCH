@@ -56,9 +56,9 @@ test("Herdr snapshots the teams and keeps the location below the composer after 
     ),
   })
   const settings = page.getByRole("button", { name: "Herdr settings", exact: true })
-  const toggle = page.getByRole("combobox", { name: "Enable Herdr for this session" })
+  const toggle = page.getByRole("switch", { name: /Herdr (on|off)/ })
   await expect(newSessionWorktree(page)).toBeVisible()
-  await expect(toggle).toHaveValue("")
+  await expect(toggle).toHaveAttribute("aria-checked", "false")
   await settings.click()
   const coordinator = page.getByRole("combobox", { name: "Coordinator model" })
   const planning = page.getByRole("button", { name: "Planning", exact: true })
@@ -95,8 +95,9 @@ test("Herdr snapshots the teams and keeps the location below the composer after 
   await page.getByRole("link", { name: "Session", exact: true }).click()
   await expect(editor(page)).toBeEditable()
 
-  await expect(toggle).toHaveValue("")
-  await toggle.selectOption("programming")
+  await expect(toggle).toHaveAttribute("aria-checked", "false")
+  await toggle.click()
+  await expect(toggle).toHaveAttribute("aria-checked", "true")
   await editor(page).fill("Delegate a focused task.")
 
   const created = page.waitForRequest(
@@ -105,6 +106,7 @@ test("Herdr snapshots the teams and keeps the location below the composer after 
 
   await submit(page).click()
   const request = (await created).postDataJSON()
+  expect(request.agent).toBe("build")
   expect(request.model).toMatchObject({ id: "fast", providerID: "opencode" })
   expect(request.metadata.herdr).toEqual({
     mode: "programming",
@@ -129,6 +131,7 @@ test("Herdr snapshots the teams and keeps the location below the composer after 
             cliModel: "opus",
             effort: "high",
           },
+          { id: "analyst", engine: "opencode" },
           { id: "critic", engine: "opencode" },
         ],
       },
@@ -137,7 +140,7 @@ test("Herdr snapshots the teams and keeps the location below the composer after 
 
   const dock = page.locator('[data-component="session-composer-dock"]')
   await expect(dock.locator('[data-component="composer-editor"]')).toBeEditable()
-  await expect(dock.getByRole("combobox", { name: "Change Herdr team" })).toHaveValue("programming")
+  await expect(dock.getByRole("switch", { name: "Herdr on" })).toHaveAttribute("aria-checked", "true")
   await expect(dock.getByText("Herdr", { exact: true })).toBeVisible()
   await expect(dock.getByText("feature/coordinate", { exact: true })).toBeVisible()
   await expect(dock.getByText("C:/OpenCode/Herdr", { exact: true })).toBeVisible()
@@ -211,9 +214,9 @@ test("Herdr keeps each team's instructions in the shared coordinator card", asyn
   await expect(coordinatorRules).toHaveValue("Review examples for accuracy.")
   await page.getByRole("link", { name: "Session", exact: true }).click()
   await expect(editor(page)).toBeEditable()
-  await page.getByRole("combobox", { name: "Enable Herdr for this session" }).selectOption({
-    label: "Documentation reviewer",
-  })
+  await page.getByRole("button", { name: "Choose agent", exact: true }).click()
+  await page.getByRole("menuitemradio", { name: "Documentation reviewer", exact: true }).click()
+  await expect(page.getByRole("switch", { name: "Herdr on" })).toHaveAttribute("aria-checked", "true")
   await editor(page).fill("Review these examples.")
 
   const created = page.waitForRequest(
@@ -226,6 +229,7 @@ test("Herdr keeps each team's instructions in the shared coordinator card", asyn
   const id = request.metadata.herdr.mode
 
   expect(id).toMatch(/^persona-/)
+  expect(request.agent).toBe("plan")
   expect(request.model).toMatchObject({ id: "shared", providerID: "opencode" })
   expect(request.metadata.herdr.settings).toEqual({
     coordinator: { id: "shared", providerID: "opencode" },
@@ -285,7 +289,8 @@ test("Herdr CLI catalog and worker edits persist and only the selected tool is s
   await expect(page.getByRole("button", { name: "Codex CLI", exact: true })).toHaveCount(0)
   await page.getByRole("link", { name: "Session", exact: true }).click()
   await expect(editor(page)).toBeEditable()
-  await page.getByRole("combobox", { name: "Enable Herdr for this session" }).selectOption("planning")
+  await page.getByRole("button", { name: "Choose agent", exact: true }).click()
+  await page.getByRole("menuitemradio", { name: "Planning", exact: true }).click()
   await editor(page).fill("Plan the change.")
 
   const created = page.waitForRequest(

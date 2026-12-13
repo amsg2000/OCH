@@ -46,7 +46,11 @@ else
   apps=$(mktemp -d)
 fi
 sign() {
-  codesign --force "$timestamp" --options runtime --entitlements "$2" --sign "$identity" "$1"
+  if [ "$identity" = - ]; then
+    codesign --force --entitlements "$2" --sign "$identity" "$1"
+  else
+    codesign --force "$timestamp" --options runtime --entitlements "$2" --sign "$identity" "$1"
+  fi
 }
 bundle() {
   find "$apps/$1" -mindepth 1 -maxdepth 1 -name '*.app' -type d

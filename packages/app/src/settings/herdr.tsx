@@ -20,8 +20,24 @@ import { defaultCliCatalog } from "./herdr-catalog-data"
 
 const key = (model: Model.Ref) => `${encodeURIComponent(model.providerID)}/${encodeURIComponent(model.id)}`
 
+function collectReferencedSkillIDs(settings: Herdr.Settings | undefined): ReadonlySet<string> {
+  if (!settings) return new Set()
+
+  const profiles = [settings.planning, settings.programming, ...(settings.personas ?? [])].filter(
+    (entry): entry is Herdr.Profile | Herdr.CustomPersona => entry !== undefined,
+  )
+
+  return new Set(
+    profiles.flatMap((entry) => [
+      ...(entry.importedSkills?.map((skill) => skill.id) ?? []),
+      ...entry.workers.flatMap((worker) => worker.importedSkills?.map((skill) => skill.id) ?? []),
+    ]),
+  )
+}
+
 export default function SettingsHerdr(props: { directory?: string }) {
   const language = useLanguage()
+  const platform = usePlatform()
   const settings = useSettings()
   const server = useServer()
   const data = useData()
@@ -94,10 +110,23 @@ export default function SettingsHerdr(props: { directory?: string }) {
       workers: current.workers.map((worker) => (worker.id === id ? { ...worker, ...fields } : worker)),
     }))
 
+  const pruneOrphanSkills = (candidateIDs: readonly string[]) => {
+    if (!server.isLocal || !platform.removeHerdrSkill || candidateIDs.length === 0) return
+
+    const referenced = collectReferencedSkillIDs(saved())
+    candidateIDs
+      .filter((skillID) => !referenced.has(skillID))
+      .forEach((skillID) => {
+        void platform.removeHerdrSkill?.(skillID).catch(() => undefined)
+      })
+  }
+
   const label = (worker: Herdr.Persona) => {
     if (worker.name?.trim()) return worker.name
 
     if (worker.id === "architect") return language.t("herdr.worker.architect")
+
+    if (worker.id === "analyst") return language.t("herdr.worker.analyst")
 
     if (worker.id === "critic") return language.t("herdr.worker.critic")
 
@@ -191,7 +220,14 @@ export default function SettingsHerdr(props: { directory?: string }) {
               <InstructionFields
                 owner={custom()?.id ?? mode()}
                 value={profile()}
-                change={(fields) => change((current) => ({ ...current, ...fields }))}
+                change={(fields) => {
+                  const removed = (profile().importedSkills ?? [])
+                    .map((item) => item.id)
+                    .filter((id) => fields.importedSkills && !fields.importedSkills.some((item) => item.id === id))
+
+                  change((current) => ({ ...current, ...fields }))
+                  pruneOrphanSkills(removed)
+                }}
               />
             </div>
           </SettingsList>
@@ -284,9 +320,15 @@ export default function SettingsHerdr(props: { directory?: string }) {
                       size="small"
                       variant="ghost-danger"
                       onClick={() => {
+                        const candidates = [
+                          ...(persona().importedSkills?.map((skill) => skill.id) ?? []),
+                          ...persona().workers.flatMap((worker) => worker.importedSkills?.map((skill) => skill.id) ?? []),
+                        ]
+
                         settings.herdr.setPersonas(server.key, (personas) =>
                           personas.filter((entry) => entry.id !== persona().id),
                         )
+                        pruneOrphanSkills(candidates)
                         openTeam("planning")
                       }}
                     >
@@ -352,12 +394,15 @@ export default function SettingsHerdr(props: { directory?: string }) {
                                 variant="ghost-danger"
                                 aria-label={language.t("herdr.worker.removeNamed", { name: label(persona()) })}
                                 onClick={() => {
+                                  const candidates = persona().importedSkills?.map((skill) => skill.id) ?? []
+
                                   if (selected() === id) setState("worker", undefined)
 
                                   change((current) => ({
                                     ...current,
                                     workers: current.workers.filter((item) => item.id !== id),
                                   }))
+                                  pruneOrphanSkills(candidates)
                                 }}
                               >
                                 {language.t("herdr.worker.remove")}
@@ -382,7 +427,18 @@ export default function SettingsHerdr(props: { directory?: string }) {
                                 <InstructionFields
                                   owner={`${custom()?.id ?? mode()}/${id}`}
                                   value={persona()}
-                                  change={(fields) => changeWorker(id, fields)}
+                                  change={(fields) => {
+                                    const removed = (persona().importedSkills ?? [])
+                                      .map((item) => item.id)
+                                      .filter(
+                                        (skillID) =>
+                                          fields.importedSkills &&
+                                          !fields.importedSkills.some((item) => item.id === skillID),
+                                      )
+
+                                    changeWorker(id, fields)
+                                    pruneOrphanSkills(removed)
+                                  }}
                                 />
                                 <label class="flex flex-col gap-1">
                                   <span>{language.t("herdr.engine")}</span>

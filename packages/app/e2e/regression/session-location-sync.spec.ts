@@ -25,20 +25,20 @@ test("changes the project folder, worktree, and Herdr team from the active compo
   })
 
   const dock = page.locator('[data-component="session-composer-dock"]')
-  const team = dock.getByRole("combobox", { name: "Change Herdr team" })
-  await expect(team).toHaveValue("")
+  const toggle = dock.getByRole("switch", { name: /Herdr (on|off)/ })
+  await expect(toggle).toHaveAttribute("aria-checked", "false")
 
   const saved = page.waitForRequest(
     (request) => request.method() === "PATCH" && new URL(request.url()).pathname === `/api/session/${view.session.id}`,
   )
 
-  await team.selectOption("planning")
+  await dock.getByRole("button", { name: "Choose agent", exact: true }).click()
+  await page.getByRole("menuitemradio", { name: "Planning", exact: true }).click()
   expect((await saved).postDataJSON().metadata.herdr).toMatchObject({
     mode: "planning",
     activation: expect.any(String),
   })
-  await expect(team).toHaveValue("planning")
-  await expect(dock.getByText("Free coordinator", { exact: true })).toBeVisible()
+  await expect(toggle).toHaveAttribute("aria-checked", "true")
 
   await dock.getByRole("button", { name: "Choose worktree", exact: true }).click()
   await page.getByRole("option", { name: /implementation/ }).click()
@@ -53,8 +53,8 @@ test("changes the project folder, worktree, and Herdr team from the active compo
     folder.replaceAll("/", "\\"),
   )
 
-  await team.selectOption("")
-  await expect(team).toHaveValue("")
+  await toggle.click()
+  await expect(toggle).toHaveAttribute("aria-checked", "false")
   await expect(page.getByText(text, { exact: true })).toBeVisible()
   expect(new URL(page.url()).pathname).toContain(`/session/${view.session.id}`)
 })

@@ -30,6 +30,7 @@ target
 
 # Local dev files
 opencode-dev
+*.dmg
 RELEASE_REVIEW.md
 logs/
 *.bun-build

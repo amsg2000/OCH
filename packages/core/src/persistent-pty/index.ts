@@ -21,6 +21,8 @@ import { Pty } from "@opencode/schema/pty"
 import { Global } from "@opencode/util/global"
 import { ShellSelect } from "../shell/select.js"
 import { HerdrDaemon } from "./herdr.js"
+import { HerdrCli } from "../tool/plugin/herdr-cli.js"
+import { HerdrTool } from "../tool/plugin/herdr.js"
 import {
   makeDaemonTransport,
   type DaemonAttachment,
@@ -413,7 +415,16 @@ const makeLayer = (options: Options = {}) =>
               ),
               Effect.ensuring(Effect.sync(() => current.delete(sessionID))),
             ),
-            herdr ? herdr.cleanupSession(sessionID) : Effect.void,
+            herdr
+              ? herdr.cleanupSession(sessionID).pipe(
+                  Effect.tap((names) =>
+                    Effect.sync(() => {
+                      HerdrCli.releaseTerminals(names)
+                      HerdrTool.releaseSessionState(sessionID)
+                    }),
+                  ),
+                )
+              : Effect.sync(() => HerdrTool.releaseSessionState(sessionID)),
           ],
           { concurrency: "unbounded", discard: true },
         )

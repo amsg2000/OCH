@@ -42,6 +42,11 @@ const FilesImportHerdrSkill = Rpc.make("FilesImportHerdrSkill", {
   success: Schema.NullOr(Herdr.SkillImport),
 })
 
+const FilesRemoveHerdrSkill = Rpc.make("FilesRemoveHerdrSkill", {
+  payload: { id: Schema.String },
+  success: Schema.Void,
+})
+
 export const FilesReadPickedFile = Rpc.make("FilesReadPickedFile", {
   payload: { token: Schema.String, path: Schema.String },
   success: Transferable.Uint8Array,
@@ -94,6 +99,7 @@ export const FileRpcs = RpcGroup.make(
   FilesOpenDirectoryPicker,
   FilesOpenFilePicker,
   FilesImportHerdrSkill,
+  FilesRemoveHerdrSkill,
   FilesReadPickedFile,
   FilesReleasePickedFiles,
   FilesSaveFile,

@@ -14,13 +14,13 @@ export type ComposerControls = {
     available: { name: string; hidden?: boolean; mode: string }[]
     options: string[]
     items?: ComposerOption[]
+    selectedItem?: string
     current: string
     visible: boolean
     select: (name: string | undefined) => void
   }
   model: {
     selection: ModelSelection
-    fixed?: boolean
     providerName?: string
     label?: ComposerModelLabel
     paid: boolean

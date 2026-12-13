@@ -1,5 +1,6 @@
 import type { SessionInfo } from "@opencode/client/promise"
 import { Herdr } from "@opencode/schema/herdr"
+import { uuid } from "@opencode/util/uuid"
 import { Option, Schema } from "effect"
 
 const decodeMembership = Schema.decodeUnknownOption(Herdr.Membership)
@@ -12,6 +13,35 @@ export function herdrMembershipJson(member: Herdr.Membership) {
 
 export function readHerdrMembership(metadata: SessionInfo["metadata"]) {
   if (metadata?.herdr !== undefined) return Option.getOrUndefined(decodeMembership(metadata.herdr))
+}
+
+export function activeHerdrPersonas(
+  saved: Herdr.Settings | undefined,
+  member: Herdr.Membership | undefined,
+  mode: Herdr.Selection | undefined,
+): readonly Herdr.CustomPersona[] {
+  const list = saved?.personas ?? []
+  const current = Herdr.customPersona(member?.settings, mode)
+
+  return current && !list.some((entry) => entry.id === current.id) ? [...list, current] : list
+}
+
+export function buildSessionHerdrMetadata(
+  info: SessionInfo,
+  saved: Herdr.Settings | undefined,
+  selected: Herdr.Selection | undefined,
+) {
+  const next = herdrMembership(saved, selected)
+
+  if (selected && !next) return
+
+  const current = info.metadata ?? {}
+
+  if (!next && current.herdr === undefined) return
+
+  const rest = Object.fromEntries(Object.entries(current).filter(([key]) => key !== "herdr"))
+
+  return next ? { ...rest, herdr: herdrMembershipJson({ ...next, activation: uuid() }) } : rest
 }
 
 function teamCatalog(catalog: Herdr.Settings["catalog"], profile: Herdr.Profile) {

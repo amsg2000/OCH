@@ -11,6 +11,7 @@ export type ID = typeof ID.Type
 export const Name = Agent.Name
 export type Name = Agent.Name
 export const defaultID = ID.make("build")
+export const conversationID = ID.make("conversation")
 
 export const Color = Agent.Color
 

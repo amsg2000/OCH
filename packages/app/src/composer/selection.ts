@@ -25,10 +25,19 @@ import { useConfiguredModel } from "@/providers/models/configured"
 import { useGlobal } from "@/runtime/server/runtime"
 import { composerModelLabelKey, composerModelLabels, composerProviderName } from "./model-label"
 
+const CONVERSATION_AGENT = "conversation"
+
+const HERDR_PLANNING = "herdr:planning"
+
+const HERDR_PROGRAMMING = "herdr:programming"
+
 export type ComposerHerdrAgents = {
+  available: () => boolean
   enabled: () => boolean
   mode: () => Herdr.Selection | undefined
   personas: () => readonly Herdr.CustomPersona[]
+  planningLabel: () => string
+  programmingLabel: () => string
   unnamedLabel: () => string
   onSelect: (mode?: Herdr.Selection) => void
 }
@@ -37,7 +46,6 @@ export function createComposerControls(
   input: {
     model?: ModelSelection
     sessionID?: () => string | undefined
-    fixed?: () => boolean
     herdr?: ComposerHerdrAgents
   } = {},
 ) {
@@ -129,25 +137,69 @@ export function createComposerControls(
 
     const baseOptions = local.agent.list().map((agent) => agent.name)
     const herdr = input.herdr
-    const herdrActive = herdr ? herdr.enabled() : false
+    const herdrAvailable = herdr ? herdr.available() : false
+    const herdrActive = herdrAvailable && herdr ? herdr.enabled() : false
     const herdrMode = herdr?.mode()
-    const personas = herdr ? herdr.personas() : []
+    const personas = herdrAvailable && herdr ? herdr.personas() : []
     const activePersona = herdrActive ? personas.find((item) => item.id === herdrMode) : undefined
+    const currentAgent = local.agent.current()?.name ?? ""
 
-    const items = herdr
-      ? [
-          ...baseOptions.map((name) => ({ id: name, label: name })),
-          ...personas.map((persona) => ({
-            id: persona.id,
-            label: persona.name?.trim() || herdr.unnamedLabel(),
-            disabled: !herdrActive,
-          })),
-        ]
-      : undefined
+    const items =
+      herdrAvailable && herdr
+        ? [
+            ...baseOptions.map((name) => ({ id: name, label: name })),
+            { id: HERDR_PLANNING, label: herdr.planningLabel() },
+            { id: HERDR_PROGRAMMING, label: herdr.programmingLabel() },
+            ...personas.map((persona) => ({
+              id: persona.id,
+              label: persona.name?.trim() || herdr.unnamedLabel(),
+            })),
+          ]
+        : undefined
+
+    const effectiveAgent =
+      currentAgent === CONVERSATION_AGENT
+        ? CONVERSATION_AGENT
+        : herdrActive
+          ? herdrMode === "planning"
+            ? "plan"
+            : herdrMode === "programming"
+              ? "build"
+              : activePersona?.behavior === "programming"
+                ? "build"
+                : activePersona
+                  ? "plan"
+                  : currentAgent
+          : currentAgent
+
+    const selectedAgentItem =
+      effectiveAgent === CONVERSATION_AGENT
+        ? CONVERSATION_AGENT
+        : herdrActive && herdrMode === "planning"
+          ? HERDR_PLANNING
+          : herdrActive && herdrMode === "programming"
+            ? HERDR_PROGRAMMING
+            : activePersona
+              ? activePersona.id
+              : effectiveAgent
 
     const selectAgent = (value: string | undefined) => {
-      if (!herdr) {
+      if (!herdr || !herdr.available()) {
         local.agent.set(value)
+
+        return
+      }
+
+      if (value === HERDR_PLANNING) {
+        local.agent.set("plan")
+        herdr.onSelect("planning")
+
+        return
+      }
+
+      if (value === HERDR_PROGRAMMING) {
+        local.agent.set("build")
+        herdr.onSelect("programming")
 
         return
       }
@@ -155,7 +207,6 @@ export function createComposerControls(
       const persona = personas.find((item) => item.id === value)
 
       if (persona) {
-        if (!herdr.enabled()) return
         local.agent.set(persona.behavior === "programming" ? "build" : "plan")
         herdr.onSelect(persona.id)
 
@@ -164,8 +215,10 @@ export function createComposerControls(
 
       local.agent.set(value)
 
+      if (value === CONVERSATION_AGENT) return
+
       if (herdr.enabled()) {
-        herdr.onSelect(value === "plan" ? "planning" : "programming")
+        herdr.onSelect(undefined)
       }
     }
 
@@ -174,13 +227,13 @@ export function createComposerControls(
         available: normalizeAgentList(data.location.agent.list({ directory: sdk().directory }) ?? []),
         options: baseOptions,
         items,
-        current: activePersona ? activePersona.id : (local.agent.current()?.name ?? ""),
+        selectedItem: selectedAgentItem,
+        current: effectiveAgent,
         visible: local.agent.visible(),
         select: selectAgent,
       },
       model: {
         selection,
-        fixed: input.fixed?.(),
         providerName:
           key &&
           composerProviderName(
@@ -201,7 +254,6 @@ export function createComposerControls(
 
 export function createComposerModelSelection(input: {
   agent: () => { name: string; model?: ModelKey; variant?: string } | undefined
-  fixed?: () => ModelKey | undefined
   defaultModel?: () => ModelKey | undefined
 }) {
   const sdk = useWorkspaceLocation()
@@ -242,10 +294,6 @@ export function createComposerModelSelection(input: {
     })[0]
 
   const key = () => {
-    const fixed = input.fixed?.()
-
-    if (fixed) return fixed
-
     if (!configuredModel.ready()) return
 
     return [prompt.model.current(), input.defaultModel?.(), input.agent()?.model, configuredModel(), recent(), fallback()].find(
@@ -310,7 +358,6 @@ export function createComposerModelSelection(input: {
         return item && models.speed.of(item)
       },
       set(value: string | undefined) {
-        if (input.fixed?.()) return
         batch(() => {
           const item = currentKey()
           const target = item && models.speed.model(item, value)
@@ -342,7 +389,6 @@ export function createComposerModelSelection(input: {
       if (next) selection.set({ providerID: next.provider.id, modelID: next.id })
     },
     set(picked: ModelKey | undefined, options?: { recent?: boolean }) {
-      if (input.fixed?.()) return
       batch(() => {
         if (picked && !valid(picked)) return
         // A model runs at the speed last used with it.
@@ -387,15 +433,10 @@ export function createComposerModelSelection(input: {
         const same = !item || (current()?.provider.id === item.providerID && current()?.id === item.modelID)
         const prompted = prompt.model.current()
         const configured = this.configured(model)
-        const fixed = input.fixed?.()
 
         return resolveModelVariant({
           variants: Object.keys(model?.variants ?? {}),
-          selected: fixed?.variant
-            ? variantSelectionFrom(fixed.variant)
-            : same && prompted && valid(prompted)
-              ? variantSelectionFrom(prompted.variant)
-              : INHERIT_VARIANT,
+          selected: same && prompted && valid(prompted) ? variantSelectionFrom(prompted.variant) : INHERIT_VARIANT,
           configured,
           preferred: model
             ? models.variant.get(
@@ -409,7 +450,6 @@ export function createComposerModelSelection(input: {
         return Object.keys(current()?.variants ?? {})
       },
       set(value: string | undefined) {
-        if (input.fixed?.()?.variant) return
         batch(() => {
           const model = current()
 

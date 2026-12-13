@@ -57,9 +57,10 @@ export function workerID(coordinator: Session.ID, worker: Herdr.Worker, activati
   return Session.ID.make(`ses_herdr_${createHash("sha256").update(key).digest("hex").slice(0, 24)}_${worker}`)
 }
 
-export function terminalName(coordinator: Session.ID, worker: Herdr.Worker, activation?: string) {
+export function terminalName(coordinator: Session.ID, worker: Herdr.Worker, activation?: string, epoch?: number) {
   // hc names allow 1-32 chars of [a-z0-9-_] and must be unique among live terminals.
-  const key = activation ? `${coordinator}\0${activation}` : coordinator
+  const base = activation ? `${coordinator}\0${activation}` : coordinator
+  const key = epoch && epoch > 0 ? `${base}\0${epoch}` : base
   const prefix = createHash("sha256").update(key).digest("hex").slice(0, 6)
   return `${prefix}-${worker}`.slice(0, 32)
 }

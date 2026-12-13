@@ -45,6 +45,7 @@ export type ElectronAPI = {
   onDeepLink(cb: () => void): () => void
   openDirectoryPicker(opts?: DirectoryPickerOptions): Promise<string | string[] | null>
   importHerdrSkill(title: string): Promise<Herdr.SkillImport | null>
+  removeHerdrSkill(id: string): Promise<void>
   openFilePicker(opts?: FilePickerOptions): Promise<PickedFiles | null>
   readPickedFile(token: string, path: string): Promise<ArrayBuffer>
   releasePickedFiles(token: string): Promise<void>

@@ -304,7 +304,6 @@ export function createNewSessionComposerAdapter(props: {
     adapter,
     project: createComposerProjectControls({ draftId: props.draftID, worktree: props.worktree }),
     model,
-    fixedModel: () => false,
     ready: prompt.ready,
   }
 }

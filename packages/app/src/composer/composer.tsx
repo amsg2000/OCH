@@ -78,11 +78,10 @@ export function Composer(props: {
         modelControl={
           <ComposerModelControl
             loading={props.model.model.loading}
-            fixed={props.model.model.fixed}
             preview={!!props.model.model.preview}
             paid={props.model.model.paid}
             badge={(props.model.model.preview ?? props.model.model).badge}
-            title={language.t(props.model.model.fixed ? "herdr.coordinator" : "command.model.choose")}
+            title={language.t("command.model.choose")}
             keybind={command.keybindParts("model.choose")}
             model={props.model.model.selection}
             label={modelLabel()}
@@ -97,7 +96,6 @@ export function Composer(props: {
 
 function ComposerModelControl(props: {
   loading: boolean
-  fixed?: boolean
   preview: boolean
   paid: boolean
   badge?: ModelBadge
@@ -201,11 +199,9 @@ function ComposerModelControl(props: {
           </Badge>
         )}
       </Show>
-      <Show when={!props.fixed}>
-        <span class="-ml-0.5 -mr-1 flex shrink-0">
-          <Icon name="chevron-down" />
-        </span>
-      </Show>
+      <span class="-ml-0.5 -mr-1 flex shrink-0">
+        <Icon name="chevron-down" />
+      </span>
     </>
   )
 
@@ -217,15 +213,13 @@ function ComposerModelControl(props: {
         value={
           <>
             {props.title}
-            <Show when={!props.fixed}>
-              <Keybind keys={props.keybind} variant="neutral" />
-            </Show>
+            <Keybind keys={props.keybind} variant="neutral" />
           </>
         }
       >
         {/* While loading, the drawer would open on a catalog that isn't there yet, so the inert chip stands in. */}
         <Show
-          when={mobile() && !props.loading && !props.fixed}
+          when={mobile() && !props.loading}
           fallback={
             <Button
               ref={trigger}
@@ -233,7 +227,6 @@ function ComposerModelControl(props: {
               data-control-type="dialog"
               variant="ghost-muted"
               size="normal"
-              disabled={props.fixed}
               class="min-w-0 max-w-[60cqw] justify-start ![font-weight:440]"
               classList={{ "animate-in fade-in": shouldAnimate() }}
               style={{ height: "28px" }}

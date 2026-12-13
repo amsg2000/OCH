@@ -1,11 +1,23 @@
 import { randomUUID } from "node:crypto"
 import { copyFile, lstat, mkdir, opendir, readFile, rm } from "node:fs/promises"
 import path from "node:path"
+import { Option, Schema } from "effect"
 import { Herdr } from "@opencode/schema/herdr"
 
 const maxEntries = 512
 
 const maxBytes = 16 * 1024 * 1024
+
+const decodeSkillID = Schema.decodeUnknownOption(Herdr.ImportedSkill.fields.id)
+
+export async function removeHerdrSkill(id: string, data: string): Promise<void> {
+  const valid = Option.getOrUndefined(decodeSkillID(id))
+
+  if (!valid) return
+
+  const target = path.join(data, Herdr.importedSkillsFolder, valid)
+  await rm(target, { recursive: true, force: true }).catch(() => undefined)
+}
 
 export async function importHerdrSkill(source: string, data: string): Promise<Herdr.SkillImport> {
   const manifest = path.join(source, "SKILL.md")

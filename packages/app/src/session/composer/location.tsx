@@ -9,9 +9,8 @@ import {
   ProjectAvatar,
 } from "@opencode/ui/project-avatar"
 import { sameDirectory } from "@opencode/util/path"
-import { uuid } from "@opencode/util/uuid"
 import { createMemo, Show } from "solid-js"
-import { herdrMembership, herdrMembershipJson, readHerdrMembership } from "@/herdr/session"
+import { buildSessionHerdrMetadata, readHerdrMembership } from "@/herdr/session"
 import { HerdrToggle } from "@/herdr/toggle"
 import { useWorktreeDialog } from "@/new-session/location/dialog"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -60,32 +59,22 @@ export function SessionComposerLocation(props: {
 
   const saved = () => settings.herdr.get(server.key)
 
-  const personas = createMemo(() => {
-    const list = saved()?.personas ?? []
-    const current = Herdr.customPersona(member()?.settings, mode())
-
-    return current && !list.some((entry) => entry.id === current.id) ? [...list, current] : list
-  })
-
-  const change = async (
-    failure: "session.location.moveFailed" | "herdr.changeTeamFailed",
-    action: () => Promise<void>,
-  ) => {
+  const change = (failure: "session.location.moveFailed" | "herdr.changeTeamFailed", action: () => Promise<void>) => {
     if (props.disabled) return
 
     props.setChanging(true)
 
-    try {
-      await action()
-    } catch (error) {
-      showToast({
-        variant: "error",
-        title: language.t(failure),
-        description: errorMessage(error, language.t("common.requestFailed")),
+    void action()
+      .catch((error) => {
+        showToast({
+          variant: "error",
+          title: language.t(failure),
+          description: errorMessage(error, language.t("common.requestFailed")),
+        })
       })
-    } finally {
-      props.setChanging(false)
-    }
+      .finally(() => {
+        props.setChanging(false)
+      })
   }
 
   const move = (destination?: string) =>
@@ -132,20 +121,13 @@ export function SessionComposerLocation(props: {
 
   const chooseTeam = (selected?: Herdr.Selection) => {
     if (selected === mode() || !herdrEnabled()) return
-    const next = herdrMembership(saved(), selected)
+    const metadata = buildSessionHerdrMetadata(props.session, saved(), selected)
 
-    if (selected && !next) return
+    if (!metadata) return
 
-    void change("herdr.changeTeamFailed", async () => {
+    change("herdr.changeTeamFailed", async () => {
       const sessionID = props.session.id
-      const { herdr: previous, ...metadata } = props.session.metadata ?? {}
-
-      if (!next && previous === undefined) return
-
-      await server.ctx.sdk.api.session.update({
-        sessionID,
-        metadata: next ? { ...metadata, herdr: herdrMembershipJson({ ...next, activation: uuid() }) } : metadata,
-      })
+      await server.ctx.sdk.api.session.update({ sessionID, metadata })
       server.ctx.data.session.invalidate(sessionID)
       await server.ctx.data.session.sync(sessionID)
     })
@@ -191,10 +173,8 @@ export function SessionComposerLocation(props: {
         </Show>
         <Show when={herdrEnabled() || member()}>
           <HerdrToggle
-            active
             mode={mode}
             defaultMode={() => (local.agent.current()?.name === "plan" ? "planning" : "programming")}
-            personas={personas()}
             set={chooseTeam}
             disabled={props.disabled || !herdrEnabled()}
           />

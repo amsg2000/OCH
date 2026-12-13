@@ -297,7 +297,12 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
             createNavigationSwitch(currentTab)
 
             const herdrAvailable = () => {
-              if (Herdr.isRelease(platform.version) || Herdr.isDevelopment(platform.version)) return true
+              if (
+                import.meta.env.OPENCODE_HERDR_RELEASE === "true" ||
+                Herdr.isRelease(platform.version) ||
+                Herdr.isDevelopment(platform.version)
+              )
+                return true
 
               const tab = currentTab()
               const server = tab?.server ?? layout.home.selection().server

@@ -19,7 +19,7 @@ const withCategory = (category: string) => {
   })
 }
 
-export const useComposerCommands = (input: { model?: ModelSelection; fixedModel?: () => boolean } = {}) => {
+export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
   const command = useCommand()
   const dialog = useDialog()
   const language = useLanguage()
@@ -84,7 +84,6 @@ export const useComposerCommands = (input: { model?: ModelSelection; fixedModel?
   }
 
   const chooseModel = () => {
-    if (input.fixedModel?.()) return
     void dialog.show(() => <DialogSelectModel model={model} />)
   }
 
@@ -114,7 +113,6 @@ export const useComposerCommands = (input: { model?: ModelSelection; fixedModel?
       description: language.t("command.model.choose.description"),
       keybind: "mod+'",
       slash: "model",
-      disabled: input.fixedModel?.(),
       onSelect: chooseModel,
     }),
     modelCommand({

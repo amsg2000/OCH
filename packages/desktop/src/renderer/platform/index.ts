@@ -28,6 +28,7 @@ export function createDesktopPlatform(api: ElectronAPI, windowState: DesktopWind
     openSettingsWindow: (url) => api.openSettingsWindow(url),
     ...createDesktopFiles(api, os),
     importHerdrSkill: (title) => api.importHerdrSkill(title),
+    removeHerdrSkill: (id) => api.removeHerdrSkill(id),
     ...createDesktopStorage(api),
     exportDebugLogs: () => api.exportDebugLogs(),
     setForceFocus: (enabled) => api.setForceFocus(enabled),

@@ -209,22 +209,35 @@ describe("HerdrWorkflowEngine deterministic gates", () => {
           yield* git(["add", "README.md"])
           yield* git(["commit", "-q", "-m", "init"])
 
-          // Write both a package file and an unrelated user file.
-          yield* Effect.promise(() => Bun.write(path.join(dir.path, "pkg.ts"), "export const x = 1\n"))
+          // Write a package file (including spaces in filename) and an unrelated user file.
+          yield* Effect.promise(() => Bun.write(path.join(dir.path, "my pkg.ts"), "export const x = 1\n"))
           yield* Effect.promise(() => Bun.write(path.join(dir.path, "user-wip.txt"), "keep untouched\n"))
 
           const res = yield* HerdrGit.commitPackage({
             directory: dir.path,
-            pkg: pkg("1.1.1.1", { files: ["pkg.ts"] }),
+            pkg: pkg("1.1.1.1", { files: ["my pkg.ts"] }),
             processes,
           })
           expect(res.committed).toBe(true)
           if (!res.committed) return
           expect(res.branch).toBe("herdr-work")
-          expect(res.files).toEqual(["pkg.ts"])
+          expect(res.files).toEqual(["my pkg.ts"])
 
           const log = (yield* git(["log", "-1", "--pretty=%s"])).stdout.toString("utf8").trim()
           expect(log).toBe("1.1.1.1: Package 1.1.1.1")
+
+          // Switching back to main and committing a second package reuses herdr-work without resetting its history.
+          const firstSha = res.sha
+          yield* git(["checkout", "main"])
+          yield* Effect.promise(() => Bun.write(path.join(dir.path, "second.ts"), "export const y = 2\n"))
+          const second = yield* HerdrGit.commitPackage({
+            directory: dir.path,
+            pkg: pkg("1.1.1.2", { files: ["second.ts"] }),
+            processes,
+          })
+          expect(second.committed).toBe(true)
+          const ancestors = (yield* git(["log", "--oneline"])).stdout.toString("utf8")
+          expect(ancestors).toContain(firstSha)
 
           // Unrelated user file remains untracked and untouched.
           const remaining = (yield* git(["status", "--porcelain=v1"])).stdout.toString("utf8").trim()
@@ -260,6 +273,18 @@ describe("HerdrWorkflowEngine deterministic gates", () => {
     if (!replan2.ok) return
     const replan3 = HerdrWorkflowEngine.recordAutoReplan(replan2.state, p1.id, "third rephrased failure")
     expect(replan3.ok).toBe(false)
+
+    // Submitting a revised plan during auto-replan preserves batch state and replanSignatures!
+    const replanned = HerdrWorkflowEngine.submitPlan(replan2.state, [
+      pkg("1.1.1.1", { objective: "Revised objective after replan" }),
+      p2,
+    ])
+    expect(replanned.ok).toBe(true)
+    if (!replanned.ok) return
+    expect(replanned.state.batch?.replanSignatures).toHaveLength(2)
+    expect(HerdrWorkflowEngine.recordAutoReplan(replanned.state, p1.id, "another failure after submitPlan").ok).toBe(
+      false,
+    )
 
     // Stage 1.1 is not complete until both p1 and p2 are done.
     const check = { command: "bun test", status: "passed" as const, exitCode: 0, output: "ok", sourceHash: "h", at: 1 }

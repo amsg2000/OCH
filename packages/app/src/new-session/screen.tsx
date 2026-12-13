@@ -86,22 +86,29 @@ export default function NewSessionPage(props: { draftId: string }) {
     submitted: workspace.selection.remember,
     mcp,
     start,
-    herdr: () => (herdrAvailable() ? herdrMembership(herdrSettings(), herdrMode()) : undefined),
-    herdrAgents: herdrAvailable()
-      ? {
-          enabled: () => Boolean(herdrAvailable() && herdrMode()),
-          mode: herdrMode,
-          personas: () => herdrSettings()?.personas ?? [],
-          unnamedLabel: () => language.t("herdr.team.unnamed"),
-          onSelect: setHerdr,
-        }
-      : undefined,
-    coordinator: () => (herdrAvailable() && herdrMode() ? Herdr.coordinator(herdrSettings()) : undefined),
+    herdr: () =>
+      herdrAvailable() && local.agent.current()?.name !== "conversation"
+        ? herdrMembership(herdrSettings(), herdrMode())
+        : undefined,
+    herdrAgents: {
+      available: () => Boolean(herdrAvailable()),
+      enabled: () => Boolean(herdrAvailable() && herdrMode()),
+      mode: herdrMode,
+      personas: () => herdrSettings()?.personas ?? [],
+      planningLabel: () => language.t("herdr.mode.planning"),
+      programmingLabel: () => language.t("herdr.mode.programming"),
+      unnamedLabel: () => language.t("herdr.team.unnamed"),
+      onSelect: setHerdr,
+    },
+    coordinator: () =>
+      herdrAvailable() && herdrMode() && local.agent.current()?.name !== "conversation"
+        ? Herdr.coordinator(herdrSettings())
+        : undefined,
   })
 
   const model = createComposerModel(composer.adapter)
 
-  useComposerCommands({ model: composer.model, fixedModel: composer.fixedModel })
+  useComposerCommands({ model: composer.model })
 
   const project = createPromptProjectController({ controls: composer.project })
 
@@ -173,7 +180,6 @@ export default function NewSessionPage(props: { draftId: string }) {
               ? {
                   mode: herdrMode,
                   defaultMode: defaultHerdrMode,
-                  personas: herdrSettings()?.personas,
                   set: setHerdr,
                 }
               : undefined

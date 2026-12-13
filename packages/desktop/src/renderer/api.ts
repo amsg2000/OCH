@@ -48,6 +48,7 @@ export const api: ElectronAPI = {
 
   openDirectoryPicker: (opts) => invoke("FilesOpenDirectoryPicker", { options: opts }).then(mutable),
   importHerdrSkill: (title) => invoke("FilesImportHerdrSkill", { title }),
+  removeHerdrSkill: (id) => invoke("FilesRemoveHerdrSkill", { id }),
   openFilePicker: (opts) => invoke("FilesOpenFilePicker", { options: opts }).then(mutable),
   readPickedFile: (token, path) => invoke("FilesReadPickedFile", { token, path }).then(toArrayBuffer),
   releasePickedFiles: (token) => invoke("FilesReleasePickedFiles", { token }),

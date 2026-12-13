@@ -12,7 +12,7 @@ import { VoiceComposer } from "@/voice/composer"
 import { useComposerState } from "@/composer/persistence"
 import { createComposerControls } from "@/composer/selection"
 import { Herdr } from "@opencode/schema/herdr"
-import { herdrMembership, herdrMembershipJson, readHerdrMembership } from "@/herdr/session"
+import { activeHerdrPersonas, buildSessionHerdrMetadata, readHerdrMembership } from "@/herdr/session"
 import { HerdrWorkflowPanel } from "@/herdr/workflow-panel"
 import { useSettings } from "@/settings/model"
 import { setCursorPosition } from "@/composer/editor/dom"
@@ -100,27 +100,21 @@ export function createActiveSessionRegion(input: {
 
   const herdrMode = () => herdrMember() && (herdrMember()?.mode ?? "programming")
 
-  const herdrPersonas = createMemo(() => {
-    const list = settings.herdr.get(currentServer.key)?.personas ?? []
-    const current = Herdr.customPersona(herdrMember()?.settings, herdrMode())
-
-    return current && !list.some((entry) => entry.id === current.id) ? [...list, current] : list
-  })
+  const herdrPersonas = createMemo(() =>
+    activeHerdrPersonas(settings.herdr.get(currentServer.key), herdrMember(), herdrMode()),
+  )
 
   const selectHerdrMode = (selected?: Herdr.Selection) => {
     const info = input.session.data.info()
 
     if (!info || info.parentID || !herdrAvailable() || selected === herdrMode()) return
-    const next = herdrMembership(settings.herdr.get(currentServer.key), selected)
+    const metadata = buildSessionHerdrMetadata(info, settings.herdr.get(currentServer.key), selected)
 
-    if (selected && !next) return
-    const { herdr: previous, ...metadata } = info.metadata ?? {}
-
-    if (!next && previous === undefined) return
+    if (!metadata) return
     void server.api.session
       .update({
         sessionID: info.id,
-        metadata: next ? { ...metadata, herdr: herdrMembershipJson({ ...next, activation: uuid() }) } : metadata,
+        metadata,
       })
       .then(async () => {
         data.session.invalidate(info.id)
@@ -138,9 +132,12 @@ export function createActiveSessionRegion(input: {
   const controls = createComposerControls({
     sessionID: () => input.session.identity.params.id,
     herdr: {
+      available: herdrAvailable,
       enabled: () => Boolean(herdrAvailable() && herdrMode()),
       mode: herdrMode,
       personas: herdrPersonas,
+      planningLabel: () => language.t("herdr.mode.planning"),
+      programmingLabel: () => language.t("herdr.mode.programming"),
       unnamedLabel: () => language.t("herdr.team.unnamed"),
       onSelect: selectHerdrMode,
     },
@@ -718,7 +715,7 @@ export function ActiveSessionComposerRegion(props: {
             </Show>
             <SessionPluginPills session={props.view()} screen={props.screen} alignment={alignment} />
           </SessionComposerLane>
-          <HerdrWorkflowPanel session={props.session.data.info()} />
+          <HerdrWorkflowPanel session={props.session.data.info()} working={props.session.data.working} />
           <SessionQueuePanel queue={props.model.queue} hidden={props.model.region.state.blocked()} />
           <SessionGoLimitTray
             sessionID={props.session.identity.params.id}

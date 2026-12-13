@@ -60,6 +60,14 @@ export const Plugin = define({
         item.permissions.push({ action: "question", resource: "*", effect: "allow" })
       })
 
+      editor.update(Agent.conversationID, (item) => {
+        item.name = Agent.Name.make("Conversation")
+        item.description =
+          "Direct OpenCode agent isolated from Herdr teams for general conversation, translation, and commands."
+        item.mode = "primary"
+        item.permissions.push({ action: "question", resource: "*", effect: "allow" })
+      })
+
       editor.update(Agent.ID.make("general"), (item) => {
         item.name = Agent.Name.make("General")
         item.description =

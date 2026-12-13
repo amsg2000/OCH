@@ -3,6 +3,7 @@ export * as SessionRunnerLLM from "./llm.js"
 import { Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
+import { Agent } from "../../agent.js"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -296,7 +297,8 @@ const layer = Layer.effect(
             })),
           )
         const activeCwd = yield* cwd.current(sessionID)
-        const herdr = HerdrSession.membership(loaded.session)
+        const herdr =
+          loaded.agent.id === Agent.conversationID ? undefined : HerdrSession.membership(loaded.session)
         const endsTurnTool =
           herdr && flags.current().herdr.enabled && HerdrSession.canRequestPlanning(herdr)
             ? HerdrSession.planTool

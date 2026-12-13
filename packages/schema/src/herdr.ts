@@ -145,6 +145,7 @@ export function profile(settings: Settings | undefined, mode: Mode): Profile {
     return {
       workers: [
         { id: "architect", engine: "opencode" },
+        { id: "analyst", engine: "opencode" },
         { id: "critic", engine: "opencode" },
       ],
     }

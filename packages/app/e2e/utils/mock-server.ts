@@ -981,6 +981,22 @@ function mockHandlers(
           })),
         // No scenario runs background jobs (Code Mode scripts or subagent work), so none is running.
         jobList: () => Effect.succeed({ data: [] }),
+        herdrWorkflow: () =>
+          Effect.succeed({
+            state: null,
+            requiredPeers: [],
+            missingAgreements: [],
+            objections: [],
+            terminals: [],
+          }),
+        herdrApprove: () =>
+          Effect.succeed({
+            state: null,
+            requiredPeers: [],
+            missingAgreements: [],
+            objections: [],
+            terminals: [],
+          }),
         automationList: (ctx) =>
           Effect.sync(() => {
             const list = config.automations ?? []

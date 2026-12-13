@@ -1,13 +1,15 @@
 import type { SessionInfo } from "@opencode/client/promise"
 import { Button } from "@opencode/ui/button"
-import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { readHerdrMembership } from "@/herdr/session"
+import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { errorMessage } from "@/shell/layout/helpers"
 import { showToast } from "@/shell/notifications/toast"
 
-export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined }) {
+export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined; working?: () => boolean }) {
   const server = useServerSDK()
+  const language = useLanguage()
 
   type WorkflowView = Awaited<ReturnType<typeof server.api.experimental.herdr.workflow>>
 
@@ -44,6 +46,21 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined }) 
     ),
   )
 
+  createEffect(
+    on(
+      () => [enabled(), props.session?.id, Boolean(props.working?.())] as const,
+      ([active, sessionID, working]) => {
+        if (!active || !sessionID || !working) return
+
+        const timer = setInterval(() => {
+          void refresh(sessionID)
+        }, 3000)
+
+        onCleanup(() => clearInterval(timer))
+      },
+    ),
+  )
+
   const approve = async () => {
     const sessionID = props.session?.id
 
@@ -54,10 +71,11 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined }) 
     const result = await server.api.experimental.herdr
       .approve({ sessionID })
       .catch((error: Error) => {
+        const title = language.t("herdr.workflow.approveFailedToast")
         showToast({
           variant: "error",
-          title: "Could not approve plan",
-          description: errorMessage(error, "Could not approve plan"),
+          title,
+          description: errorMessage(error, title),
         })
 
         return undefined
@@ -66,7 +84,7 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined }) 
 
     if (result) {
       setWorkflow(result)
-      showToast({ variant: "success", title: "Herdr plan approved and locked" })
+      showToast({ variant: "success", title: language.t("herdr.workflow.approvedToast") })
     }
   }
 
@@ -90,21 +108,21 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined }) 
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
-                  class="flex items-center gap-2 text-left font-medium text-v2-text-text-strong"
+                  class="flex items-center gap-2 text-start font-medium text-v2-text-text-strong"
                   onClick={() => setExpanded((value) => !value)}
                 >
                   <span>{expanded() ? "▾" : "▸"}</span>
-                  <span>Herdr Plan</span>
+                  <span>{language.t("herdr.workflow.title")}</span>
                   <span class="rounded bg-v2-surface-surface-base px-1.5 py-0.5 text-11-regular text-v2-text-text-weak">
-                    {plan().approved ? "Locked" : "Draft"}
+                    {language.t(plan().approved ? "herdr.workflow.locked" : "herdr.workflow.draft")}
                   </span>
                   <span class="text-11-regular text-v2-text-text-weak">
-                    {doneCount()}/{totalCount()} done
+                    {language.t("herdr.workflow.progress", { done: doneCount(), total: totalCount() })}
                   </span>
                   <Show when={plan().batch}>
                     {(batch) => (
                       <span class="rounded bg-v2-surface-surface-base px-1.5 py-0.5 text-11-regular text-v2-text-text-weak">
-                        Batch: {batch().status}
+                        {language.t("herdr.workflow.batch", { status: batch().status })}
                       </span>
                     )}
                   </Show>
@@ -112,12 +130,14 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined }) 
                 <div class="flex items-center gap-2">
                   <Show when={!plan().approved && (workflow()?.missingAgreements.length ?? 0) > 0}>
                     <span class="text-11-regular text-v2-text-text-weak">
-                      Waiting for: {workflow()?.missingAgreements.join(", ")}
+                      {language.t("herdr.workflow.waiting", {
+                        workers: workflow()?.missingAgreements.join(", ") ?? "",
+                      })}
                     </span>
                   </Show>
                   <Show when={canApprove()}>
                     <Button size="small" variant="contrast" disabled={approving()} onClick={() => void approve()}>
-                      {approving() ? "Approving..." : "Approve & lock plan"}
+                      {language.t(approving() ? "herdr.workflow.approving" : "herdr.workflow.approve")}
                     </Button>
                   </Show>
                 </div>
@@ -125,7 +145,7 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined }) 
 
               <Show when={(workflow()?.objections.length ?? 0) > 0}>
                 <div class="mt-2 rounded border border-v2-border-border-warning-base bg-v2-surface-surface-base px-2 py-1.5 text-11-regular">
-                  <div class="font-medium text-v2-text-text-strong">Peer objections</div>
+                  <div class="font-medium text-v2-text-text-strong">{language.t("herdr.workflow.objections")}</div>
                   <For each={workflow()?.objections ?? []}>
                     {(item) => (
                       <div class="mt-0.5 text-v2-text-text-base">
@@ -147,7 +167,9 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined }) 
                         </div>
                         <div class="flex shrink-0 items-center gap-1.5">
                           <Show when={pkg.retries > 0}>
-                            <span class="text-v2-text-text-weak">retries: {pkg.retries}</span>
+                            <span class="text-v2-text-text-weak">
+                              {language.t("herdr.workflow.retries", { count: pkg.retries })}
+                            </span>
                           </Show>
                           <span class="rounded bg-v2-surface-surface-base px-1.5 py-0.5 font-mono text-11-regular">
                             {pkg.status}
@@ -158,7 +180,7 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined }) 
                   </For>
                   <Show when={(plan().active?.findings.length ?? 0) > 0}>
                     <div class="mt-1 border-t border-v2-border-border-weak pt-1.5 text-11-regular">
-                      <div class="font-medium text-v2-text-text-strong">Active findings</div>
+                      <div class="font-medium text-v2-text-text-strong">{language.t("herdr.workflow.findings")}</div>
                       <For each={plan().active?.findings ?? []}>
                         {(finding) => (
                           <div class="mt-0.5 text-v2-text-text-weak">
@@ -176,7 +198,7 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined }) 
 
         <Show when={terminals().length > 0}>
           <div class="mt-1.5 flex flex-wrap items-center gap-1.5 text-11-regular text-v2-text-text-weak">
-            <span class="font-medium text-v2-text-text-base">hc workers:</span>
+            <span class="font-medium text-v2-text-text-base">{language.t("herdr.workflow.hcWorkers")}</span>
             <For each={terminals()}>
               {(term) => (
                 <span class="rounded bg-v2-surface-surface-base px-1.5 py-0.5 font-mono">

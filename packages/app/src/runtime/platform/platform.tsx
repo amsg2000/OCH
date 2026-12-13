@@ -84,6 +84,9 @@ type PlatformBase = {
   /** Copy a user-selected skill folder into the local OpenCode profile (desktop only). */
   importHerdrSkill?(title: string): Promise<Herdr.SkillImport | null>
 
+  /** Remove a previously imported skill folder from the local OpenCode profile (desktop only). */
+  removeHerdrSkill?(id: string): Promise<void>
+
   /** Resolve the native source path for a desktop File. */
   getPathForFile?(file: File): string
 

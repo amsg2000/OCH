@@ -14,16 +14,18 @@ export type CommitResult =
 
 function sanitizeRelativeFiles(directory: string, files: readonly string[]): string[] | { error: string } {
   const root = path.resolve(directory)
-  const clean: string[] = []
-  for (const raw of files) {
+  type Mapped = { readonly error: string } | { readonly clean: string }
+  const mapped: Mapped[] = files.map((raw) => {
     const trimmed = raw.trim()
     if (!trimmed || path.isAbsolute(trimmed)) return { error: `Package file must be a relative path: ${raw}` }
     const resolved = path.resolve(root, trimmed)
     if (resolved !== root && !resolved.startsWith(root + path.sep))
       return { error: `Package file escapes workspace: ${raw}` }
-    clean.push(path.relative(root, resolved))
-  }
-  return [...new Set(clean)]
+    return { clean: path.relative(root, resolved) }
+  })
+  const failure = mapped.find((entry): entry is { readonly error: string } => "error" in entry)
+  if (failure) return { error: failure.error }
+  return [...new Set(mapped.filter((entry): entry is { readonly clean: string } => "clean" in entry).map((entry) => entry.clean))]
 }
 
 export const commitPackage = Effect.fn("HerdrGit.commitPackage")(function* (input: {
@@ -47,42 +49,49 @@ export const commitPackage = Effect.fn("HerdrGit.commitPackage")(function* (inpu
   if (inside.exitCode !== 0 || inside.stdout.toString("utf8").trim() !== "true")
     return { committed: false, reason: "Workspace is not a git repository" }
 
-  const status = yield* git(["status", "--porcelain=v1", "--", ...files])
+  const status = yield* git(["status", "--porcelain=v1", "-z", "--", ...files])
   if (status.exitCode !== 0)
     return yield* Effect.fail(new Error(`git status failed: ${status.stderr.toString("utf8").trim()}`))
-  const changed = status.stdout
-    .toString("utf8")
-    .split("\n")
-    .map((line) => line.slice(3).trim())
-    .filter(Boolean)
-    .map((entry) => (entry.includes(" -> ") ? entry.split(" -> ").pop()!.trim() : entry))
-  if (changed.length === 0) return { committed: false, reason: "No changes in declared package files" }
+  if (status.stdout.length === 0) return { committed: false, reason: "No changes in declared package files" }
 
   const headRef = yield* git(["symbolic-ref", "--short", "HEAD"])
-  let branch = headRef.exitCode === 0 ? headRef.stdout.toString("utf8").trim() : "HEAD"
-  if (protectedBranches.has(branch)) {
-    const target = input.branchName?.trim() || "herdr-work"
-    const switched = yield* git(["checkout", "-B", target])
-    if (switched.exitCode !== 0)
-      return yield* Effect.fail(new Error(`Could not switch to task branch ${target}: ${switched.stderr.toString("utf8").trim()}`))
-    branch = target
-  }
+  const currentBranch = headRef.exitCode === 0 ? headRef.stdout.toString("utf8").trim() : "HEAD"
+  const branch = protectedBranches.has(currentBranch)
+    ? yield* switchToTaskBranch(git, input.branchName?.trim() || "herdr-work")
+    : currentBranch
 
-  // Stage and commit ONLY the package's declared changed files; never touch unrelated user files.
-  const added = yield* git(["add", "--", ...changed])
+  // Stage and commit ONLY the package's declared paths; never touch unrelated user files.
+  const added = yield* git(["add", "--", ...files])
   if (added.exitCode !== 0)
     return yield* Effect.fail(new Error(`git add failed: ${added.stderr.toString("utf8").trim()}`))
 
   const message = `${input.pkg.id}: ${input.pkg.title}`
-  const committed = yield* git(["commit", "--only", "-m", message, "--", ...changed])
+  const committed = yield* git(["commit", "--only", "-m", message, "--", ...files])
   if (committed.exitCode !== 0)
     return yield* Effect.fail(new Error(`git commit failed: ${committed.stderr.toString("utf8").trim()}`))
 
-  const sha = yield* git(["rev-parse", "--short", "HEAD"])
+  const [sha, diffTree] = yield* Effect.all([
+    git(["rev-parse", "--short", "HEAD"]),
+    git(["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "HEAD"]),
+  ])
+  const committedFiles = diffTree.stdout.toString("utf8").split("\0").filter(Boolean)
   return {
     committed: true,
     branch,
     sha: sha.stdout.toString("utf8").trim(),
-    files: changed,
+    files: committedFiles.length > 0 ? committedFiles : files,
   }
 })
+
+function switchToTaskBranch(git: (args: readonly string[]) => ReturnType<AppProcess.Interface["run"]>, target: string) {
+  return Effect.gen(function* () {
+    const exists = yield* git(["show-ref", "--verify", "--quiet", `refs/heads/${target}`])
+    const checkoutArgs = exists.exitCode === 0 ? ["checkout", target] : ["checkout", "-b", target]
+    const switched = yield* git(checkoutArgs)
+    if (switched.exitCode !== 0)
+      return yield* Effect.fail(
+        new Error(`Could not switch to task branch ${target}: ${switched.stderr.toString("utf8").trim()}`),
+      )
+    return target
+  })
+}

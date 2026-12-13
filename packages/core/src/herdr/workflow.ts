@@ -46,57 +46,57 @@ export function planFingerprint(packages: readonly HerdrWorkflow.WorkPackage[]):
 
 export function validatePlan(packages: readonly HerdrWorkflow.WorkPackage[]): string[] {
   if (packages.length === 0) return ["Plan must contain at least one level-4 work package"]
-  const errors: string[] = []
-  const byID = new Map<string, HerdrWorkflow.WorkPackage>()
-  for (const pkg of packages) {
-    if (byID.has(pkg.id)) errors.push(`${pkg.id}: duplicate work package ID`)
-    byID.set(pkg.id, pkg)
-    if (pkg.files.length === 0) errors.push(`${pkg.id}: files must list at least one path`)
-    if (!Number.isInteger(pkg.retries) || pkg.retries < 0) errors.push(`${pkg.id}: retries must be a non-negative integer`)
+  const seen = new Set<string>()
+  const duplicates = new Set<string>()
+  packages.forEach((pkg) => {
+    if (seen.has(pkg.id)) duplicates.add(pkg.id)
+    seen.add(pkg.id)
+  })
+  const byID = new Map(packages.map((pkg) => [pkg.id, pkg]))
+  const fieldErrors = packages.flatMap((pkg) => [
+    ...(duplicates.has(pkg.id) ? [`${pkg.id}: duplicate work package ID`] : []),
+    ...(pkg.files.length === 0 ? [`${pkg.id}: files must list at least one path`] : []),
+    ...(!Number.isInteger(pkg.retries) || pkg.retries < 0
+      ? [`${pkg.id}: retries must be a non-negative integer`]
+      : []),
+    ...pkg.dependsOn.flatMap((dep) =>
+      dep === pkg.id
+        ? [`${pkg.id}: depends on itself`]
+        : !byID.has(dep)
+          ? [`${pkg.id}: dependsOn ${dep} is not in this plan`]
+          : [],
+    ),
+  ])
+  const cycleErrors = [...byID.keys()].flatMap((start) => (hasCycle(byID, start) ? [`${start}: dependency cycle`] : []))
+  return [...new Set([...fieldErrors, ...cycleErrors])]
+}
+
+function hasCycle(byID: ReadonlyMap<string, HerdrWorkflow.WorkPackage>, start: string): boolean {
+  const visit = (current: string, visited: ReadonlySet<string>): boolean => {
+    const pkg = byID.get(current)
+    if (!pkg) return false
+    return pkg.dependsOn.some((dep) => {
+      if (dep === start) return true
+      if (visited.has(dep)) return false
+      return visit(dep, new Set([...visited, dep]))
+    })
   }
-  for (const pkg of packages) {
-    for (const dep of pkg.dependsOn) {
-      if (dep === pkg.id) errors.push(`${pkg.id}: depends on itself`)
-      if (dep !== pkg.id && !byID.has(dep)) errors.push(`${pkg.id}: dependsOn ${dep} is not in this plan`)
-    }
-  }
-  for (const start of byID.keys()) {
-    const stack = [start]
-    const visited = new Set<string>()
-    while (stack.length > 0) {
-      const current = stack.pop()!
-      const pkg = byID.get(current)
-      if (!pkg) continue
-      for (const dep of pkg.dependsOn) {
-        if (dep === start) {
-          errors.push(`${start}: dependency cycle`)
-          stack.length = 0
-          break
-        }
-        if (!visited.has(dep)) {
-          visited.add(dep)
-          stack.push(dep)
-        }
-      }
-    }
-  }
-  return errors
+  return visit(start, new Set())
 }
 
 export function verifyLock(state: HerdrWorkflow.State): string | undefined {
   if (!state.approved) return "The plan is not approved yet. Collect peer agreements and run approve_plan first."
+  const approved = state.approved
   const current = planFingerprint(state.packages)
-  if (state.approved.fingerprint !== current)
+  if (approved.fingerprint !== current)
     return "The plan content changed after approval. Obtain fresh peer agreements and user approval."
-  for (const pkg of state.packages) {
-    const expected = state.approved.locks[pkg.id]
-    if (!expected) return `Work package ${pkg.id} was added after approval.`
-    if (expected !== packageHash(pkg)) return `Work package ${pkg.id} changed after approval.`
-  }
+  const added = state.packages.find((pkg) => !approved.locks[pkg.id])
+  if (added) return `Work package ${added.id} was added after approval.`
+  const modified = state.packages.find((pkg) => approved.locks[pkg.id] !== packageHash(pkg))
+  if (modified) return `Work package ${modified.id} changed after approval.`
   const currentIDs = new Set(state.packages.map((pkg) => pkg.id))
-  for (const lockedID of Object.keys(state.approved.locks)) {
-    if (!currentIDs.has(lockedID)) return `Work package ${lockedID} was removed after approval.`
-  }
+  const removed = Object.keys(approved.locks).find((lockedID) => !currentIDs.has(lockedID))
+  if (removed) return `Work package ${removed} was removed after approval.`
 }
 
 export function missingAgreements(state: HerdrWorkflow.State, requiredPeers: readonly Herdr.Worker[]): Herdr.Worker[] {
@@ -123,6 +123,7 @@ export function submitPlan(
     : previous
       ? diffPackages(previous.packages, packages)
       : packages.map((pkg) => pkg.id)
+  const batch = previous?.batch ? reconcileBatch(previous.batch, previous.packages, packages, unchanged) : undefined
   return {
     ok: true,
     changedPackages,
@@ -134,9 +135,41 @@ export function submitPlan(
       agreements: unchanged ? previous.agreements : [],
       objections: unchanged ? previous.objections : [],
       active: unchanged ? previous.active : undefined,
+      batch,
+      stageChecks: unchanged ? previous?.stageChecks : filterValidStageChecks(previous?.stageChecks, packages),
       workerEpoch: previous?.workerEpoch,
     },
   }
+}
+
+function reconcileBatch(
+  batch: HerdrWorkflow.BatchState,
+  before: readonly HerdrWorkflow.WorkPackage[],
+  after: readonly HerdrWorkflow.WorkPackage[],
+  unchanged: boolean,
+): HerdrWorkflow.BatchState {
+  if (unchanged) return batch
+  const known = new Set(after.map((pkg) => pkg.id))
+  const beforeIDs = new Set(before.map((pkg) => pkg.id))
+  const kept = batch.queue.filter((id) => known.has(id))
+  const added = after.filter((pkg) => !beforeIDs.has(pkg.id) && pkg.status !== "done").map((pkg) => pkg.id)
+  const queue = [...kept, ...added]
+  return {
+    ...batch,
+    queue: queue.length > 0 ? queue : after.filter((pkg) => pkg.status !== "done").map((pkg) => pkg.id),
+  }
+}
+
+function filterValidStageChecks(
+  checks: readonly HerdrWorkflow.StageCheck[] | undefined,
+  packages: readonly HerdrWorkflow.WorkPackage[],
+): HerdrWorkflow.StageCheck[] | undefined {
+  if (!checks) return undefined
+  const kept = checks.filter((entry) => {
+    const inStage = packages.filter((pkg) => stagePrefix(pkg.id) === entry.stage)
+    return inStage.length > 0 && inStage.every((pkg) => pkg.status === "done")
+  })
+  return kept.length > 0 ? kept : undefined
 }
 
 function diffPackages(
@@ -145,14 +178,11 @@ function diffPackages(
 ): string[] {
   const prev = new Map(before.map((pkg) => [pkg.id, packageHash(pkg)]))
   const next = new Map(after.map((pkg) => [pkg.id, packageHash(pkg)]))
-  const changed = new Set<string>()
-  for (const [id, hash] of next) {
-    if (prev.get(id) !== hash) changed.add(id)
-  }
-  for (const id of prev.keys()) {
-    if (!next.has(id)) changed.add(id)
-  }
-  return [...changed].sort()
+  const changed = [
+    ...[...next.entries()].filter(([id, hash]) => prev.get(id) !== hash).map(([id]) => id),
+    ...[...prev.keys()].filter((id) => !next.has(id)),
+  ]
+  return [...new Set(changed)].sort()
 }
 
 export function recordAgreement(state: HerdrWorkflow.State, worker: Herdr.Worker, now = Date.now()): HerdrWorkflow.State {
@@ -485,11 +515,11 @@ export function nextBatchPackage(
   const done = new Set(state.packages.filter((pkg) => pkg.status === "done").map((pkg) => pkg.id))
   const remaining = state.batch.queue.filter((id) => !done.has(id))
   if (remaining.length === 0) return { kind: "completed" }
-  for (const id of remaining) {
+  const ready = remaining.find((id) => {
     const pkg = state.packages.find((item) => item.id === id)
-    if (!pkg || pkg.status === "blocked") continue
-    if (pkg.dependsOn.every((dep) => done.has(dep))) return { kind: "ready", packageID: id }
-  }
+    return pkg !== undefined && pkg.status !== "blocked" && pkg.dependsOn.every((dep) => done.has(dep))
+  })
+  if (ready) return { kind: "ready", packageID: ready }
   return { kind: "blocked", reason: `No dependency-ready package remaining in batch (${remaining.join(", ")}).` }
 }
 
@@ -553,29 +583,29 @@ export function recordStageCheck(
 }
 
 export function renderPlanMarkdown(state: HerdrWorkflow.State): string {
-  const lines = [
+  const header = [
     "# Herdr Plan",
     "",
     `- Fingerprint: \`${state.fingerprint.slice(0, 12)}\``,
     `- Status: ${state.approved ? "Approved & Locked" : "Draft"}`,
     "",
   ]
-  for (const pkg of state.packages) {
-    lines.push(`##### ${pkg.id} ${pkg.title}`)
-    lines.push(`- Status: ${pkg.status}`)
-    lines.push(`- Retries: ${pkg.retries}`)
-    lines.push(`- Depends on: ${pkg.dependsOn.length > 0 ? pkg.dependsOn.join(", ") : "-"}`)
-    lines.push(`- Objective: ${pkg.objective}`)
-    lines.push(`- Steps: ${pkg.steps}`)
-    lines.push(`- Tools: ${pkg.tools}`)
-    lines.push(`- Files: ${pkg.files.join(", ")}`)
-    lines.push(`- Acceptance: ${pkg.acceptance}`)
-    if (pkg.acceptanceCommand) lines.push(`- Acceptance command: \`${pkg.acceptanceCommand}\``)
-    lines.push(`- Constraints: ${pkg.constraints}`)
-    if (pkg.notes) lines.push(`- Notes: ${pkg.notes}`)
-    lines.push("")
-  }
-  return lines.join("\n")
+  const body = state.packages.flatMap((pkg) => [
+    `##### ${pkg.id} ${pkg.title}`,
+    `- Status: ${pkg.status}`,
+    `- Retries: ${pkg.retries}`,
+    `- Depends on: ${pkg.dependsOn.length > 0 ? pkg.dependsOn.join(", ") : "-"}`,
+    `- Objective: ${pkg.objective}`,
+    `- Steps: ${pkg.steps}`,
+    `- Tools: ${pkg.tools}`,
+    `- Files: ${pkg.files.join(", ")}`,
+    `- Acceptance: ${pkg.acceptance}`,
+    ...(pkg.acceptanceCommand ? [`- Acceptance command: \`${pkg.acceptanceCommand}\``] : []),
+    `- Constraints: ${pkg.constraints}`,
+    ...(pkg.notes ? [`- Notes: ${pkg.notes}`] : []),
+    "",
+  ])
+  return [...header, ...body].join("\n")
 }
 
 export const sourceSnapshot = Effect.fn("HerdrWorkflowEngine.sourceSnapshot")(function* (
@@ -622,11 +652,12 @@ export const runAcceptance = Effect.fn("HerdrWorkflowEngine.runAcceptance")(func
   directory: string,
   processes: AppProcess.Interface,
 ) {
-  let command = (rawCommand ?? "").trim()
+  const trimmed = (rawCommand ?? "").trim()
   // Strip single Markdown code-span backticks so the shell runs the command itself.
-  if (command.length > 1 && command.startsWith("`") && command.endsWith("`") && command.split("`").length === 3) {
-    command = command.slice(1, -1).trim()
-  }
+  const command =
+    trimmed.length > 1 && trimmed.startsWith("`") && trimmed.endsWith("`") && trimmed.split("`").length === 3
+      ? trimmed.slice(1, -1).trim()
+      : trimmed
   const before = yield* sourceSnapshot(directory, processes)
   if (!command || command === "-") {
     return {

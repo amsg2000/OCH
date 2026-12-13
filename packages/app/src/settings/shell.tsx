@@ -211,7 +211,12 @@ function RootSettings() {
   const serverCtx = useServerCtx(reachable)
 
   const showHerdr = () => {
-    if (Herdr.isRelease(platform.version) || Herdr.isDevelopment(platform.version) || surface.view().tab === "herdr")
+    if (
+      import.meta.env.OPENCODE_HERDR_RELEASE === "true" ||
+      Herdr.isRelease(platform.version) ||
+      Herdr.isDevelopment(platform.version) ||
+      surface.view().tab === "herdr"
+    )
       return true
     const server = reachable()
 

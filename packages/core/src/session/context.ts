@@ -174,7 +174,7 @@ const layer = Layer.effect(
       yield* mcpTools.flush
       const agent = yield* agents.select(session.agent)
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
-      const herdr = HerdrSession.membership(session)
+      const herdr = agent.id === Agent.conversationID ? undefined : HerdrSession.membership(session)
       const consultation = herdr?.consultation !== undefined
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(
@@ -245,7 +245,7 @@ const layer = Layer.effect(
           CodeModeInstructions.make(tools.codeModeCatalog),
           CodeModeAgents.instructions(
             codeModeAgents && tools.codeModeCatalog !== undefined,
-            !Permission.Policy.isActionDenied(policy, "subagent"),
+            !herdrEnabled && !Permission.Policy.isActionDenied(policy, "subagent"),
           ),
           loaded.mcp,
           loaded.references,
