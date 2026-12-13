@@ -12,6 +12,7 @@ import { ModelResolver } from "../../model-resolver.js"
 import { PluginHooks } from "../../plugin/hooks.js"
 import { HerdrSession } from "../herdr.js"
 import { SessionSchema } from "../schema.js"
+import { SessionStore } from "../store.js"
 
 export class ModelNotSelectedError extends Schema.TaggedError<ModelNotSelectedError>()(
   "SessionRunnerModel.ModelNotSelectedError",
@@ -50,7 +51,8 @@ export type Error = ModelNotSelectedError | ModelUnavailableError | CoordinatorM
 
 /**
  * `free-opencode` requires a free OpenCode model for this request whatever the session is. Without it, Herdr
- * coordinators (not workers) are held to OpenCode models that are free or exactly their explicit coordinator model.
+ * coordinators (not workers) are held to OpenCode models that are free or exactly their explicit coordinator model. A
+ * planning consultation's paid exception comes from its parent coordinator's explicit choice.
  */
 export type Policy = "free-opencode"
 export type Resolved = ModelResolver.Resolved
@@ -105,6 +107,7 @@ const layer = Layer.effect(
     const agents = yield* Agent.Service
     const hooks = yield* PluginHooks.Service
     const flags = yield* Flag.Service
+    const store = yield* SessionStore.Service
     // Location plugins populate and filter the catalog asynchronously during layer startup.
     const select = Effect.fn("SessionRunnerModel.select")(function* (
       session: SessionSchema.Info,
@@ -142,7 +145,7 @@ const layer = Layer.effect(
           model: ref,
         })).model
         // Checked after the hook, which may replace the model, and before anything is sent.
-        const rule = coordinatorRule(session, request.policy, flags.current().herdr.enabled)
+        const rule = yield* coordinatorRule(store, session, request.policy, flags.current().herdr.enabled)
         if (rule && !Model.isOpenCodeProvider(model.providerID))
           return yield* new CoordinatorModelError({
             providerID: model.providerID,
@@ -171,14 +174,27 @@ const layer = Layer.effect(
 
 /**
  * The rule for this request, or undefined when none applies. A rule's `exact` is the only paid model it allows. Worker
- * and non-Herdr sessions get a rule only from an explicit policy.
+ * and non-Herdr sessions get a rule only from an explicit policy. A planning consultation's `exact` is its stored parent
+ * coordinator's explicit choice, never the copy in its own settings, which may be stale.
  */
-function coordinatorRule(session: SessionSchema.Info, policy: Policy | undefined, herdr: boolean) {
-  if (policy === "free-opencode") return { exact: undefined }
-  if (!herdr) return
-  const member = HerdrSession.membership(session)
-  if (!member || member.worker) return
-  return { exact: member.settings.coordinator }
+function coordinatorRule(
+  store: SessionStore.Interface,
+  session: SessionSchema.Info,
+  policy: Policy | undefined,
+  herdr: boolean,
+) {
+  return Effect.gen(function* () {
+    if (policy === "free-opencode") return { exact: undefined }
+    if (!herdr) return
+    const member = HerdrSession.membership(session)
+    if (!member || member.worker) return
+    if (!member.consultation) return { exact: member.settings.coordinator }
+    if (!session.parentID) return { exact: undefined }
+    const parent = yield* store.get(session.parentID)
+    const parentMember = parent && HerdrSession.membership(parent)
+    if (!parentMember || parentMember.worker || parentMember.consultation) return { exact: undefined }
+    return { exact: parentMember.settings.coordinator }
+  })
 }
 
 function allowed(rule: { readonly exact: Model.Ref | undefined }, resolved: Resolved) {
@@ -195,5 +211,5 @@ function allowed(rule: { readonly exact: Model.Ref | undefined }, resolved: Reso
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Agent.node, PluginHooks.node, Flag.node],
+  deps: [ModelResolver.node, Agent.node, PluginHooks.node, Flag.node, SessionStore.node],
 })

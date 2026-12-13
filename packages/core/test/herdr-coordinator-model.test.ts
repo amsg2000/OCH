@@ -24,6 +24,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Project } from "@opencode/core/project"
+import { ProjectTable } from "@opencode/core/project/sql"
 import { Provider } from "@opencode/core/provider"
 import { ReferenceInstructions } from "@opencode/core/reference/instructions"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -93,7 +94,15 @@ const flags = Layer.sync(Flag.Service, () => {
   })
 })
 const layer = AppNodeBuilder.build(
-  LayerNode.group([Provider.node, Model.node, ModelResolver.node, PluginHooks.node, SessionRunnerModel.node]),
+  LayerNode.group([
+    Database.node,
+    SessionStore.node,
+    Provider.node,
+    Model.node,
+    ModelResolver.node,
+    PluginHooks.node,
+    SessionRunnerModel.node,
+  ]),
   [Location.node.replace(Layer.succeed(Location.Service, Location.Service.of(here))), Flag.node.replace(flags)],
 )
 
@@ -164,13 +173,19 @@ const coordinator = (model: Model.Ref, explicit?: Model.Ref) =>
       },
     },
   })
-const consultation = (model: Model.Ref) =>
+// `copied` is the coordinator a consultation carries in its own settings; herdr_plan omits it for an inherited model.
+const consultation = (model: Model.Ref, copied?: Model.Ref, parentID: Session.ID = coordinatorID) =>
   info({
-    id: HerdrSession.planningID(coordinatorID),
-    parentID: coordinatorID,
+    id: HerdrSession.planningID(parentID),
+    parentID,
     model,
-    // As herdr_plan creates it from an inherited coordinator: no coordinator in its settings.
-    metadata: { herdr: { mode: "planning", consultation: "msg_consult", settings: { planning: { workers: [] } } } },
+    metadata: {
+      herdr: {
+        mode: "planning",
+        consultation: "msg_consult",
+        settings: { ...(copied && { coordinator: copied }), planning: { workers: [] } },
+      },
+    },
   })
 const worker = (model: Model.Ref) =>
   info({
@@ -184,6 +199,40 @@ const worker = (model: Model.Ref) =>
         settings: { programming: { workers: [{ id: "implementer", engine: "opencode" }] } },
       },
     },
+  })
+
+// Writes the session's row, replacing an earlier one with its ID, and returns it as SessionStore reads it back.
+const save = (session: Session.Info) =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const directory = AbsolutePath.make("/project")
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: directory, sandboxes: [] })
+      .onConflictDoNothing()
+      .run()
+      .pipe(Effect.orDie)
+    const row = {
+      id: session.id,
+      project_id: Project.ID.global,
+      parent_id: session.parentID ?? null,
+      slug: session.id,
+      directory,
+      title: "test",
+      version: "test",
+      model: session.model ?? null,
+      metadata: session.metadata ?? null,
+    }
+    yield* db
+      .insert(SessionTable)
+      .values(row)
+      .onConflictDoUpdate({ target: SessionTable.id, set: row })
+      .run()
+      .pipe(Effect.orDie)
+    const store = yield* SessionStore.Service
+    const saved = yield* store.get(session.id)
+    if (!saved) return yield* Effect.die(new Error("Session fixture missing"))
+    return saved
   })
 
 // Counts what would be sent: a request is dispatched only after its model resolves.
@@ -321,6 +370,84 @@ describe("Herdr coordinator model policy", () => {
     }).pipe(Effect.provide(layer)),
   )
 
+  for (const kind of KINDS)
+    it.effect(`${kind}: a consultation's paid model comes only from its parent coordinator's explicit choice`, () =>
+      Effect.gen(function* () {
+        yield* start()
+        const paid = ref(opencode, ids.paid, high)
+        const other = ref(opencode, ids.pricey, high)
+        const free = ref(opencode, ids.free)
+        // A legacy consultation: its parent only inherited the paid model, but the child carries it as explicit.
+        yield* save(coordinator(paid))
+        const legacy = yield* save(consultation(paid, paid))
+        expect((yield* rejected(legacy, kind)).reason).toBe("paid")
+        expect(yield* resolve(yield* save(consultation(free, paid)), kind)).toMatchObject(free)
+
+        // The parent's explicit choice applies whether the child's copy is absent or differs.
+        yield* save(coordinator(paid, paid))
+        expect(yield* resolve(yield* save(consultation(paid)), kind)).toEqual(paid)
+        expect(yield* resolve(yield* save(consultation(paid, other)), kind)).toEqual(paid)
+        expect((yield* rejected(yield* save(consultation(other, other)), kind)).reason).toBe("paid")
+
+        // Once the parent chooses another model or variant, the unchanged consultation is refused.
+        const stale = yield* save(consultation(paid, paid))
+        yield* save(coordinator(paid, other))
+        expect((yield* rejected(stale, kind)).reason).toBe("paid")
+        yield* save(coordinator(paid, ref(opencode, ids.paid)))
+        expect((yield* rejected(stale, kind)).reason).toBe("paid")
+
+        // A hook cannot swap the parent's choice for another paid model, even the one the child carries.
+        yield* save(coordinator(paid, paid))
+        const substituted = yield* save(consultation(paid, other))
+        yield* route(ids.paid, other)
+        expect((yield* rejected(substituted, kind)).reason).toBe("paid")
+        expect(dispatched.count).toBe(3)
+      }).pipe(Effect.provide(layer)),
+    )
+
+  for (const kind of KINDS)
+    it.effect(`${kind}: a consultation without a valid root coordinator parent keeps to free OpenCode models`, () =>
+      Effect.gen(function* () {
+        yield* start()
+        const paid = ref(opencode, ids.paid, high)
+        const free = ref(opencode, ids.free)
+        const check = (parentID: Session.ID) =>
+          Effect.gen(function* () {
+            expect((yield* rejected(yield* save(consultation(paid, paid, parentID)), kind)).reason).toBe("paid")
+            expect(yield* resolve(yield* save(consultation(free, paid, parentID)), kind)).toMatchObject(free)
+          })
+
+        // No parent row at all.
+        yield* check(coordinatorID)
+        // A parent that is not a Herdr member, or whose membership is not valid.
+        yield* save(info({ id: coordinatorID, model: paid }))
+        yield* check(coordinatorID)
+        yield* save(info({ id: coordinatorID, model: paid, metadata: { herdr: { mode: "programming" } } }))
+        yield* check(coordinatorID)
+        // A worker or consultation parent, each carrying the paid model as an explicit coordinator.
+        const workerParent = yield* save(
+          info({
+            id: HerdrSession.workerID(coordinatorID, "implementer"),
+            parentID: coordinatorID,
+            model: paid,
+            metadata: {
+              herdr: {
+                mode: "programming",
+                worker: "implementer",
+                settings: { coordinator: paid, programming: { workers: [{ id: "implementer", engine: "opencode" }] } },
+              },
+            },
+          }),
+        )
+        expect(HerdrSession.membership(workerParent)?.worker).toBe("implementer")
+        yield* check(workerParent.id)
+        const consultationParent = yield* save(consultation(paid, paid))
+        expect(HerdrSession.membership(consultationParent)?.consultation).toBeDefined()
+        yield* check(consultationParent.id)
+        expect(dispatched.count).toBe(5)
+      }).pipe(Effect.provide(layer)),
+    )
+
   it.effect("free-opencode policy applies to any session, without the herdr flag", () =>
     Effect.gen(function* () {
       yield* start(false)
@@ -385,27 +512,47 @@ const teamIt = testEffect(
   ]),
 )
 
+// A Location with the herdr flag on, and `plan` to call the real herdr_plan tool from a session in it.
+const team = (directory: string) =>
+  Effect.gen(function* () {
+    yield* Effect.promise(() =>
+      Bun.write(path.join(directory, "opencode.json"), JSON.stringify({ experimental: { herdr: true } })),
+    )
+    const where = Location.Ref.make({ directory: AbsolutePath.make(directory) })
+    const sessions = yield* Session.Service
+    const locations = yield* LocationServiceMap.Service
+    yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(locations.get(where)))
+    yield* Agent.Service.use((agents) =>
+      agents.transform((editor) =>
+        editor.update(toolIdentity.agent, (agent) => {
+          agent.mode = "primary"
+          agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
+        }),
+      ),
+    ).pipe(Effect.provide(locations.get(where)))
+    const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(where)))
+    const plan = (sessionID: Session.ID) =>
+      executeTool(registry, {
+        ...toolIdentity,
+        // herdr_plan derives its inbox item ID from the message, so each parent needs its own.
+        messageID: SessionMessage.ID.create(),
+        sessionID,
+        call: {
+          type: "tool-call",
+          id: `call-plan-${sessionID}`,
+          name: HerdrSession.planTool,
+          input: { blocker: "Which API should this use?" },
+        },
+      })
+    return { where, sessions, locations, plan }
+  })
+
 describe("Herdr planning consultation", () => {
   teamIt.live("copies only an explicit coordinator into the consultation", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
-          yield* Effect.promise(() =>
-            Bun.write(path.join(dir.path, "opencode.json"), JSON.stringify({ experimental: { herdr: true } })),
-          )
-          const where = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
-          const sessions = yield* Session.Service
-          const locations = yield* LocationServiceMap.Service
-          yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(locations.get(where)))
-          yield* Agent.Service.use((agents) =>
-            agents.transform((editor) =>
-              editor.update(toolIdentity.agent, (agent) => {
-                agent.mode = "primary"
-                agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
-              }),
-            ),
-          ).pipe(Effect.provide(locations.get(where)))
-          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(where)))
+          const { where, sessions, plan } = yield* team(dir.path)
           const inherited = ref(opencode, ids.paid)
           const explicit = ref(opencode, ids.pricey, high)
           const consult = (metadata: Session.Info["metadata"]) =>
@@ -417,18 +564,7 @@ describe("Herdr planning consultation", () => {
                 permissions: [{ action: "*", resource: "*", effect: "allow" }],
                 metadata,
               })
-              const result = yield* executeTool(registry, {
-                ...toolIdentity,
-                // herdr_plan derives its inbox item ID from the message, so each parent needs its own.
-                messageID: SessionMessage.ID.create(),
-                sessionID: parent.id,
-                call: {
-                  type: "tool-call",
-                  id: `call-plan-${parent.id}`,
-                  name: HerdrSession.planTool,
-                  input: { blocker: "Which API should this use?" },
-                },
-              })
+              const result = yield* plan(parent.id)
               expect(result.status).toBe("completed")
               return yield* sessions.get(HerdrSession.planningID(parent.id))
             })
@@ -445,6 +581,61 @@ describe("Herdr planning consultation", () => {
           })
           expect(fromExplicit.model).toMatchObject(explicit)
           expect(HerdrSession.membership(fromExplicit)?.settings.coordinator).toEqual(explicit)
+        }),
+      ),
+    ),
+  )
+
+  teamIt.live("refuses a reused legacy consultation that carries an inherited paid coordinator", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const { where, sessions, locations, plan } = yield* team(dir.path)
+          const paid = ref(opencode, ids.paid, high)
+          const permissions: Session.Info["permissions"] = [{ action: "*", resource: "*", effect: "allow" }]
+          const parent = yield* sessions.create({
+            location: where,
+            agent: toolIdentity.agent,
+            model: paid,
+            permissions,
+            metadata: { herdr: { mode: "programming", settings: { programming: { workers: [] } } } },
+          })
+          const childID = HerdrSession.planningID(parent.id)
+          yield* sessions.create({
+            id: childID,
+            parentID: parent.id,
+            agent: toolIdentity.agent,
+            model: paid,
+            permissions,
+            metadata: {
+              herdr: {
+                mode: "planning",
+                consultation: "msg_legacy",
+                settings: { coordinator: paid, planning: { workers: [] } },
+              },
+            },
+          })
+
+          expect((yield* plan(parent.id)).status).toBe("completed")
+          const child = yield* sessions.get(childID)
+          expect(child.id).toBe(childID)
+          expect(child.model).toMatchObject(paid)
+          expect(HerdrSession.membership(child)?.consultation).toBe(SessionMessage.ID.make("msg_legacy"))
+          expect(HerdrSession.membership(child)?.settings.coordinator).toEqual(paid)
+
+          yield* catalog.pipe(Effect.provide(locations.get(where)))
+          // Signed out, the OpenCode plugin disables paid models. A placeholder key keeps them selectable here, so the
+          // refusal comes from the coordinator rule. Only resolution runs, so nothing is sent.
+          yield* Provider.Service.use((providers) =>
+            providers.transform((editor) =>
+              editor.update(opencode, (provider) => {
+                provider.activation = "enabled"
+                provider.settings = { ...provider.settings, apiKey: "test" }
+              }),
+            ),
+          ).pipe(Effect.provide(locations.get(where)))
+          for (const kind of KINDS)
+            expect((yield* rejected(child, kind).pipe(Effect.provide(locations.get(where)))).reason).toBe("paid")
         }),
       ),
     ),
@@ -670,6 +861,32 @@ describe("SessionGenerate free-opencode policy", () => {
       expect((yield* generate({ ...input, awaitPlugins: false, policy: "free-opencode" })).model).toEqual(
         ref(opencode, ids.free),
       )
+      expect(requests).toHaveLength(1)
+    }),
+  )
+})
+
+describe("SessionGenerate consultation coordinator", () => {
+  generateIt.effect("dispatches a paid consultation only on its parent's explicit choice", () =>
+    Effect.gen(function* () {
+      yield* start()
+      requests.length = 0
+      const paid = ref(opencode, ids.paid, high)
+      const free = ref(opencode, ids.free)
+      const input = (session: Session.Info) => ({ session, prompt: "Summarize", history: false, awaitPlugins: false })
+
+      yield* save(coordinator(paid))
+      const legacy = yield* save(consultation(paid, paid))
+      expect((yield* refused(input(legacy))).reason).toBe("paid")
+      expect(requests).toHaveLength(0)
+
+      yield* save(coordinator(paid, paid))
+      expect((yield* generate(input(legacy))).model).toEqual(paid)
+      expect(requests).toHaveLength(1)
+
+      requests.length = 0
+      yield* save(coordinator(paid))
+      expect((yield* generate(input(yield* save(consultation(free, paid))))).model).toMatchObject(free)
       expect(requests).toHaveLength(1)
     }),
   )
