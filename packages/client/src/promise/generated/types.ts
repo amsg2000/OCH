@@ -1243,6 +1243,7 @@ export type HerdrWorkflowResponse = {
           revisionHash?: string | undefined
         }>
       | undefined
+    notes?: Array<{ id: string; title: string; content: string; updatedAt: number }> | undefined
   } | null
   requiredPeers: Array<string>
   missingAgreements: Array<string>

@@ -712,3 +712,203 @@ describe("HerdrWorkflowEngine deterministic gates", () => {
     expect(stages.blocks).toEqual([command, "line one\n```", "```\nactual output line", "check passed"])
   })
 })
+
+describe("HerdrWorkflowEngine workflow notes", () => {
+  function noted(
+    state: HerdrWorkflow.State | undefined,
+    input: { id?: string; title: string; content: string; now?: number },
+  ) {
+    const result = HerdrWorkflowEngine.saveNote(state, input)
+    if (!result.ok) throw new Error(result.error)
+    return result
+  }
+
+  test("saves notes before any plan without creating a plan, and submitPlan preserves them", () => {
+    const first = noted(undefined, { title: "  Context ", content: " Use the shared lock. ", now: 5 })
+    expect(first.note).toEqual({ id: "N-1", title: "Context", content: "Use the shared lock.", updatedAt: 5 })
+    expect(first.state).toEqual({
+      version: 1,
+      packages: [],
+      fingerprint: "",
+      agreements: [],
+      objections: [],
+      notes: [first.note],
+    })
+    expect(HerdrWorkflowEngine.hasPlan(undefined)).toBe(false)
+    expect(HerdrWorkflowEngine.hasPlan(first.state)).toBe(false)
+    expect(first.state.approved).toBeUndefined()
+    expect(HerdrWorkflowEngine.approvePlan(first.state, []).ok).toBe(false)
+    expect(HerdrWorkflowEngine.renderPlanMarkdown(first.state)).toBe("")
+
+    const second = noted(first.state, { title: "Risks", content: "Generated SDK drift", now: 6 })
+    expect(second.note.id).toBe("N-2")
+    expect(HerdrWorkflowEngine.hasPlan(second.state)).toBe(false)
+
+    const submitted = HerdrWorkflowEngine.submitPlan(second.state, [pkg("1.1.1.1")])
+    expect(submitted.ok).toBe(true)
+    if (!submitted.ok) return
+    expect(HerdrWorkflowEngine.hasPlan(submitted.state)).toBe(true)
+    expect(submitted.changedPackages).toEqual(["1.1.1.1"])
+    expect(submitted.state.fingerprint).toBe(HerdrWorkflowEngine.planFingerprint([pkg("1.1.1.1")]))
+    expect(submitted.state.notes).toEqual([first.note, second.note])
+
+    const unchanged = HerdrWorkflowEngine.submitPlan(submitted.state, [pkg("1.1.1.1")])
+    expect(unchanged.ok && unchanged.state.notes).toEqual([first.note, second.note])
+    const edited = HerdrWorkflowEngine.submitPlan(submitted.state, [pkg("1.1.1.1", { objective: "Changed objective" })])
+    expect(edited.ok && edited.changedPackages).toEqual(["1.1.1.1"])
+    expect(edited.ok && edited.state.notes).toEqual([first.note, second.note])
+    const replanned = HerdrWorkflowEngine.submitPlan(submitted.state, [pkg("1.1.2.1")])
+    expect(replanned.ok && replanned.state.notes).toEqual([first.note, second.note])
+  })
+
+  test("updates notes in place and deletes them", () => {
+    const created = noted(undefined, { id: "design", title: "Design", content: "v1", now: 1 })
+    const updated = noted(created.state, { id: " design ", title: "Design v2", content: "v2", now: 2 })
+    expect(updated.state.notes).toEqual([{ id: "design", title: "Design v2", content: "v2", updatedAt: 2 }])
+
+    const added = noted(updated.state, { title: "Second", content: "Another note", now: 3 })
+    expect(added.note.id).toBe("N-1")
+    expect(added.state.notes?.map((note) => note.id)).toEqual(["design", "N-1"])
+
+    const removed = HerdrWorkflowEngine.deleteNote(added.state, "design")
+    expect(removed.ok).toBe(true)
+    if (!removed.ok) return
+    expect(removed.state.notes?.map((note) => note.id)).toEqual(["N-1"])
+
+    const missing = HerdrWorkflowEngine.deleteNote(removed.state, "design")
+    expect(missing.ok).toBe(false)
+    if (missing.ok) return
+    expect(missing.error).toContain("does not exist")
+    expect(HerdrWorkflowEngine.deleteNote(undefined, "N-1").ok).toBe(false)
+
+    const last = HerdrWorkflowEngine.deleteNote(removed.state, "N-1")
+    expect(last.ok && last.state.notes).toBeUndefined()
+  })
+
+  test("generates an unused note ID whatever the explicit IDs are", () => {
+    const huge = noted(undefined, { id: "N-9007199254740992", title: "Huge", content: "Explicit ID", now: 1 })
+    const auto = noted(huge.state, { title: "Auto", content: "Generated ID", now: 2 })
+    expect(auto.note.id).toBe("N-1")
+    expect(auto.state.notes?.map((note) => note.id)).toEqual(["N-9007199254740992", "N-1"])
+    expect(auto.state.notes?.[0]).toEqual(huge.note)
+
+    const taken = noted(noted(undefined, { id: "N-1", title: "One", content: "1" }).state, {
+      id: "N-2",
+      title: "Two",
+      content: "2",
+    })
+    expect(noted(taken.state, { title: "Three", content: "3" }).note.id).toBe("N-3")
+  })
+
+  test("leaves the plan fingerprint and approval locks untouched", () => {
+    const submitted = HerdrWorkflowEngine.submitPlan(undefined, [pkg("1.1.1.1")])
+    if (!submitted.ok) throw new Error(submitted.error)
+    const approved = HerdrWorkflowEngine.approvePlan(submitted.state, [])
+    if (!approved.ok) throw new Error(approved.error)
+
+    const withNote = noted(approved.state, { title: "Decision", content: "Keep version 1", now: 7 })
+    expect(withNote.state.packages).toBe(approved.state.packages)
+    expect(withNote.state.fingerprint).toBe(approved.state.fingerprint)
+    expect(withNote.state.approved).toEqual(approved.state.approved)
+    expect(HerdrWorkflowEngine.verifyLock(withNote.state)).toBeUndefined()
+    const lock = approved.state.approved
+    if (!lock) throw new Error("approvePlan must set the approval lock")
+    expect(HerdrWorkflowEngine.planFingerprint(withNote.state.packages)).toBe(lock.fingerprint)
+    expect(HerdrWorkflowEngine.startPackage(withNote.state, HerdrWorkflow.PackageID.make("1.1.1.1")).ok).toBe(true)
+
+    const withoutNote = HerdrWorkflowEngine.deleteNote(withNote.state, withNote.note.id)
+    expect(withoutNote.ok).toBe(true)
+    if (!withoutNote.ok) return
+    expect(withoutNote.state.fingerprint).toBe(approved.state.fingerprint)
+    expect(withoutNote.state.approved).toEqual(approved.state.approved)
+    expect(HerdrWorkflowEngine.verifyLock(withoutNote.state)).toBeUndefined()
+
+    const started = noted(startedState([pkg("1.1.1.1")]), { title: "Mid-package", content: "Still locked", now: 8 })
+    expect(HerdrWorkflowEngine.submitExecutorReport(started.state, "Built it", {}, "hash").ok).toBe(true)
+  })
+
+  test("rejects empty or oversized titles, contents and IDs", () => {
+    const blankTitle = HerdrWorkflowEngine.saveNote(undefined, { title: "   ", content: "Body" })
+    expect(blankTitle.ok).toBe(false)
+    if (blankTitle.ok) return
+    expect(blankTitle.error).toContain("title")
+
+    const blankContent = HerdrWorkflowEngine.saveNote(undefined, { title: "Title", content: "\n\t " })
+    expect(blankContent.ok).toBe(false)
+    if (blankContent.ok) return
+    expect(blankContent.error).toContain("content")
+
+    expect(HerdrWorkflowEngine.saveNote(undefined, { title: "t".repeat(201), content: "Body" }).ok).toBe(false)
+    expect(HerdrWorkflowEngine.saveNote(undefined, { title: "Title", content: "c".repeat(16_001) }).ok).toBe(false)
+    expect(HerdrWorkflowEngine.saveNote(undefined, { id: "i".repeat(65), title: "Title", content: "Body" }).ok).toBe(
+      false,
+    )
+    expect(HerdrWorkflowEngine.saveNote(undefined, { title: "t".repeat(200), content: "c".repeat(16_000) }).ok).toBe(
+      true,
+    )
+  })
+
+  test("rejects timestamps outside the date range and renders any stored number", () => {
+    const invalid = [Number.NaN, Infinity, -Infinity, 8_640_000_000_000_001, -8_640_000_000_000_001]
+    invalid.forEach((now) => {
+      const result = HerdrWorkflowEngine.saveNote(undefined, { title: "Title", content: "Body", now })
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.error).toContain("timestamp")
+    })
+    expect(noted(undefined, { title: "Edge", content: "Body", now: 8.64e15 }).note.updatedAt).toBe(8.64e15)
+
+    const note = { id: "N-1", title: "Stored", content: "Body", updatedAt: 8_640_000_000_000_001 }
+    expect(HerdrWorkflowEngine.renderNoteMarkdown(note)).toContain("- Updated: 8640000000000001\n")
+    expect(HerdrWorkflowEngine.renderNoteMarkdown({ ...note, updatedAt: Number.NaN })).toContain("- Updated: NaN\n")
+    expect(HerdrWorkflowEngine.renderNoteMarkdown({ ...note, updatedAt: 8.64e15 })).toContain(
+      "- Updated: +275760-09-13T00:00:00.000Z\n",
+    )
+  })
+
+  test("renders notes markdown", () => {
+    const saved = noted(undefined, { title: "Design\n  choice", content: "Body line", now: 5 })
+    const section = "## Design choice\n\n- ID: N-1\n- Updated: 1970-01-01T00:00:00.005Z\n\nBody line\n"
+    expect(HerdrWorkflowEngine.renderNoteMarkdown(saved.note)).toBe(section)
+    expect(HerdrWorkflowEngine.renderNotesMarkdown(saved.state)).toBe(`# Herdr Notes\n\n${section}`)
+    expect(HerdrWorkflowEngine.renderNotesMarkdown(undefined)).toBe("")
+    expect(
+      HerdrWorkflowEngine.renderNotesMarkdown({
+        version: 1,
+        packages: [],
+        fingerprint: "",
+        agreements: [],
+        objections: [],
+      }),
+    ).toBe("")
+  })
+
+  it.live("decodes legacy v1 state without notes and reloads saved notes", () =>
+    Effect.gen(function* () {
+      const kv = yield* KV.Service
+      const legacy: HerdrWorkflow.State = {
+        version: 1,
+        packages: [pkg("1.1.1.1")],
+        fingerprint: HerdrWorkflowEngine.planFingerprint([pkg("1.1.1.1")]),
+        agreements: [],
+        objections: [],
+      }
+      yield* HerdrWorkflowEngine.save(kv, "legacy-notes", legacy)
+      const loaded = yield* HerdrWorkflowEngine.load(kv, "legacy-notes")
+      expect(loaded).toEqual(legacy)
+      expect(loaded?.notes).toBeUndefined()
+
+      const saved = noted(loaded, { title: "Context", content: "Notes survive a reload", now: 9 })
+      yield* HerdrWorkflowEngine.save(kv, "legacy-notes", saved.state)
+      const reloaded = yield* HerdrWorkflowEngine.load(kv, "legacy-notes")
+      expect(reloaded?.notes).toEqual([saved.note])
+      expect(reloaded?.fingerprint).toBe(legacy.fingerprint)
+
+      const notesOnly = noted(undefined, { title: "Before plan", content: "No plan yet", now: 10 })
+      yield* HerdrWorkflowEngine.save(kv, "notes-only", notesOnly.state)
+      const reloadedNotesOnly = yield* HerdrWorkflowEngine.load(kv, "notes-only")
+      expect(reloadedNotesOnly).toEqual(notesOnly.state)
+      expect(HerdrWorkflowEngine.hasPlan(reloadedNotesOnly)).toBe(false)
+    }),
+  )
+})

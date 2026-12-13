@@ -108,6 +108,14 @@ export const StageCheck = Schema.Struct({
 })
 export type StageCheck = typeof StageCheck.Type
 
+export const WorkflowNote = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  content: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_000)),
+  updatedAt: Schema.Number,
+})
+export type WorkflowNote = typeof WorkflowNote.Type
+
 export const State = Schema.Struct({
   version: Schema.Literal(1),
   packages: Schema.Array(WorkPackage),
@@ -120,5 +128,6 @@ export const State = Schema.Struct({
   stageChecks: Schema.optional(Schema.Array(StageCheck)),
   workerEpoch: Schema.optional(Schema.Number),
   history: Schema.optional(Schema.Array(PackageRun)),
+  notes: Schema.optional(Schema.Array(WorkflowNote)),
 })
 export type State = typeof State.Type

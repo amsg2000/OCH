@@ -41,6 +41,7 @@ export const workflowInput = Schema.Struct({
     "auto_replan",
     "stage_check",
     "export_plan",
+    "save_note",
   ]),
   packages: Schema.optional(Schema.Array(HerdrWorkflow.WorkPackage)),
   packageIDs: Schema.optional(Schema.Array(HerdrWorkflow.PackageID)),
@@ -65,6 +66,10 @@ export const workflowInput = Schema.Struct({
   findings: Schema.optional(Schema.Array(Schema.String)),
   commit: Schema.optional(Schema.Boolean),
   startNext: Schema.optional(Schema.Boolean),
+  noteID: Schema.optional(Schema.String),
+  title: Schema.optional(Schema.String),
+  content: Schema.optional(Schema.String),
+  deleteNote: Schema.optional(Schema.Boolean),
 })
 
 export type WorkflowDeps = {
@@ -144,9 +149,17 @@ export const makeExecute = (deps: WorkflowDeps) => (input: typeof workflowInput.
         const current = yield* HerdrWorkflowEngine.load(deps.kv, coordinator.id)
 
         if (input.action === "status") {
-          if (!current) return { output: JSON.stringify({ status: "no_plan", requiredPeers }) }
+          const notes = (current?.notes ?? []).map((note) => ({
+            id: note.id,
+            title: note.title,
+            updatedAt: note.updatedAt,
+          }))
+          if (!current || !HerdrWorkflowEngine.hasPlan(current))
+            return { output: JSON.stringify({ status: "no_plan", hasPlan: false, requiredPeers, notes }) }
           return {
             output: JSON.stringify({
+              hasPlan: HerdrWorkflowEngine.hasPlan(current),
+              notes,
               fingerprint: current.fingerprint,
               approved: Boolean(current.approved),
               lockError: HerdrWorkflowEngine.verifyLock(current),
@@ -166,12 +179,14 @@ export const makeExecute = (deps: WorkflowDeps) => (input: typeof workflowInput.
         }
 
         if (input.action === "export_plan") {
-          if (!current) return yield* new ToolFailure({ message: "No plan has been submitted yet." })
+          if (!current || !HerdrWorkflowEngine.hasPlan(current))
+            return yield* new ToolFailure({ message: "No plan has been submitted yet." })
           return { output: HerdrWorkflowEngine.renderPlanMarkdown(current) }
         }
 
         if (input.action === "agree") {
-          if (!current) return yield* new ToolFailure({ message: "No plan has been submitted yet." })
+          if (!current || !HerdrWorkflowEngine.hasPlan(current))
+            return yield* new ToolFailure({ message: "No plan has been submitted yet." })
           const voter = resolveVoter(member, profile, input.worker)
           if (!voter.ok) return yield* new ToolFailure({ message: voter.message })
           const next = HerdrWorkflowEngine.recordAgreement(current, voter.worker)
@@ -187,7 +202,8 @@ export const makeExecute = (deps: WorkflowDeps) => (input: typeof workflowInput.
         }
 
         if (input.action === "object") {
-          if (!current) return yield* new ToolFailure({ message: "No plan has been submitted yet." })
+          if (!current || !HerdrWorkflowEngine.hasPlan(current))
+            return yield* new ToolFailure({ message: "No plan has been submitted yet." })
           if (!input.reason?.trim()) return yield* new ToolFailure({ message: "reason is required for object" })
           const voter = resolveVoter(member, profile, input.worker)
           if (!voter.ok) return yield* new ToolFailure({ message: voter.message })
@@ -221,7 +237,33 @@ export const makeExecute = (deps: WorkflowDeps) => (input: typeof workflowInput.
           }
         }
 
-        if (!current) return yield* new ToolFailure({ message: "No plan has been submitted yet." })
+        if (input.action === "save_note") {
+          if (input.deleteNote) {
+            if (!input.noteID?.trim()) return yield* new ToolFailure({ message: "noteID is required to delete a note" })
+            const res = HerdrWorkflowEngine.deleteNote(current, input.noteID)
+            if (!res.ok) return yield* new ToolFailure({ message: res.error })
+            yield* HerdrWorkflowEngine.save(deps.kv, coordinator.id, res.state)
+            return { output: JSON.stringify({ status: "note_deleted", noteID: input.noteID.trim() }) }
+          }
+          const res = HerdrWorkflowEngine.saveNote(current, {
+            id: input.noteID,
+            title: input.title ?? "",
+            content: input.content ?? "",
+          })
+          if (!res.ok) return yield* new ToolFailure({ message: res.error })
+          yield* HerdrWorkflowEngine.save(deps.kv, coordinator.id, res.state)
+          return {
+            output: JSON.stringify({
+              status: "note_saved",
+              note: { id: res.note.id, title: res.note.title, updatedAt: res.note.updatedAt },
+              hasPlan: HerdrWorkflowEngine.hasPlan(res.state),
+            }),
+          }
+        }
+
+        // A notes-only state is not a plan: every remaining action needs submitted packages.
+        if (!current || !HerdrWorkflowEngine.hasPlan(current))
+          return yield* new ToolFailure({ message: "No plan has been submitted yet." })
 
         if (input.action === "approve_plan") {
           const res = HerdrWorkflowEngine.approvePlan(current, requiredPeers)

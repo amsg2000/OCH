@@ -134,6 +134,11 @@ export function currentObjections(state: HerdrWorkflow.State): HerdrWorkflow.Obj
   return state.objections.filter((item) => item.fingerprint === state.fingerprint)
 }
 
+// A notes-only state (notes saved before any plan) has no packages; it is not a plan.
+export function hasPlan(state: HerdrWorkflow.State | undefined): boolean {
+  return Boolean(state && state.packages.length > 0)
+}
+
 export function submitPlan(
   previous: HerdrWorkflow.State | undefined,
   packages: readonly HerdrWorkflow.WorkPackage[],
@@ -163,6 +168,7 @@ export function submitPlan(
       stageChecks: unchanged ? previous?.stageChecks : filterValidStageChecks(previous?.stageChecks, packages),
       workerEpoch: previous?.workerEpoch,
       history: previous?.history,
+      notes: previous?.notes,
     },
   }
 }
@@ -648,6 +654,83 @@ export function recordStageCheck(
       stageChecks: [...others, { stage, check }],
     },
   }
+}
+
+// Mirror the HerdrWorkflow.WorkflowNote limits, so saved notes always reload.
+const maxNoteIDLength = 64
+const maxNoteTitleLength = 200
+const maxNoteContentLength = 16_000
+// The JavaScript Date range: a timestamp outside it cannot be rendered as an ISO date.
+const maxDateMs = 8.64e15
+
+export function saveNote(
+  state: HerdrWorkflow.State | undefined,
+  input: { id?: string; title: string; content: string; now?: number },
+): { ok: true; state: HerdrWorkflow.State; note: HerdrWorkflow.WorkflowNote } | { ok: false; error: string } {
+  const title = input.title.trim()
+  const content = input.content.trim()
+  if (!title) return { ok: false, error: "Note title must not be empty." }
+  if (!content) return { ok: false, error: "Note content must not be empty." }
+  if (title.length > maxNoteTitleLength)
+    return { ok: false, error: `Note title is ${title.length} characters; the limit is ${maxNoteTitleLength}.` }
+  if (content.length > maxNoteContentLength)
+    return { ok: false, error: `Note content is ${content.length} characters; the limit is ${maxNoteContentLength}.` }
+  const notes = state?.notes ?? []
+  const id = input.id?.trim() || nextNoteID(notes)
+  if (id.length > maxNoteIDLength)
+    return { ok: false, error: `Note ID is ${id.length} characters; the limit is ${maxNoteIDLength}.` }
+  const updatedAt = input.now ?? Date.now()
+  if (!Number.isFinite(updatedAt) || Math.abs(updatedAt) > maxDateMs)
+    return { ok: false, error: `Note timestamp ${updatedAt} is not a valid date.` }
+  const note = { id, title, content, updatedAt }
+  const exists = notes.some((item) => item.id === id)
+  const nextNotes = exists ? notes.map((item) => (item.id === id ? note : item)) : [...notes, note]
+  // Without a plan, start a notes-only state: no packages and an empty fingerprint, so no plan is implied.
+  const base = state ?? { version: 1 as const, packages: [], fingerprint: "", agreements: [], objections: [] }
+  return { ok: true, note, state: { ...base, notes: nextNotes } }
+}
+
+// The smallest unused N-<k>: among n notes one of N-1..N-(n+1) is always free, so the ID stays short
+// and exact however large the numeric suffixes of explicit IDs are.
+function nextNoteID(notes: readonly HerdrWorkflow.WorkflowNote[]) {
+  const taken = new Set(notes.map((note) => note.id))
+  const free = Array.from({ length: notes.length + 1 }, (_, index) => `N-${index + 1}`).find((id) => !taken.has(id))
+  return free ?? `N-${notes.length + 1}`
+}
+
+export function deleteNote(
+  state: HerdrWorkflow.State | undefined,
+  noteID: string,
+): { ok: true; state: HerdrWorkflow.State } | { ok: false; error: string } {
+  const id = noteID.trim()
+  const notes = state?.notes ?? []
+  if (!state || !notes.some((note) => note.id === id)) return { ok: false, error: `Note ${id} does not exist.` }
+  const remaining = notes.filter((note) => note.id !== id)
+  return { ok: true, state: { ...state, notes: remaining.length > 0 ? remaining : undefined } }
+}
+
+export function renderNoteMarkdown(note: HerdrWorkflow.WorkflowNote): string {
+  return [
+    `## ${normalize(note.title)}`,
+    "",
+    `- ID: ${note.id}`,
+    `- Updated: ${renderTimestamp(note.updatedAt)}`,
+    "",
+    note.content,
+    "",
+  ].join("\n")
+}
+
+// Stored notes may hold any schema-valid number; only render an ISO date when one exists.
+function renderTimestamp(value: number) {
+  if (!Number.isFinite(value) || Math.abs(value) > maxDateMs) return String(value)
+  return new Date(value).toISOString()
+}
+
+export function renderNotesMarkdown(state: HerdrWorkflow.State | undefined): string {
+  const notes = state?.notes ?? []
+  if (notes.length === 0) return ""
+  return ["# Herdr Notes", "", ...notes.map(renderNoteMarkdown)].join("\n")
 }
 
 export function renderPlanMarkdown(state: HerdrWorkflow.State): string {

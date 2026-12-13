@@ -2757,6 +2757,14 @@ export type ExperimentalHerdrWorkflowOutput = {
           readonly revisionHash?: string | undefined
         }>
       | undefined
+    readonly notes?:
+      | ReadonlyArray<{
+          readonly id: string
+          readonly title: string
+          readonly content: string
+          readonly updatedAt: number
+        }>
+      | undefined
   } | null
   readonly requiredPeers: ReadonlyArray<string>
   readonly missingAgreements: ReadonlyArray<string>
@@ -2904,6 +2912,14 @@ export type ExperimentalHerdrApproveOutput = {
             | undefined
           readonly closedAt?: number | undefined
           readonly revisionHash?: string | undefined
+        }>
+      | undefined
+    readonly notes?:
+      | ReadonlyArray<{
+          readonly id: string
+          readonly title: string
+          readonly content: string
+          readonly updatedAt: number
         }>
       | undefined
   } | null
