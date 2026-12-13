@@ -2692,6 +2692,8 @@ export type ExperimentalHerdrWorkflowOutput = {
                 readonly at: number
               }
             | undefined
+          readonly closedAt?: number | undefined
+          readonly revisionHash?: string | undefined
         }
       | undefined
     readonly batch?:
@@ -2718,6 +2720,43 @@ export type ExperimentalHerdrWorkflowOutput = {
         }>
       | undefined
     readonly workerEpoch?: number | undefined
+    readonly history?:
+      | ReadonlyArray<{
+          readonly packageID: string
+          readonly executorReport?: string | undefined
+          readonly reviewerReport?: string | undefined
+          readonly verdict?: "PASS" | "FAIL" | undefined
+          readonly findings: ReadonlyArray<{
+            readonly id: string
+            readonly message: string
+            readonly resolution?: string | undefined
+          }>
+          readonly preReviewSourceHash?: string | undefined
+          readonly check?:
+            | {
+                readonly command: string
+                readonly status: "passed" | "failed" | "manual"
+                readonly exitCode?: number | undefined
+                readonly output: string
+                readonly sourceHash: string
+                readonly error?: string | undefined
+                readonly at: number
+              }
+            | undefined
+          readonly seal?:
+            | {
+                readonly packageID: string
+                readonly packageHash: string
+                readonly sourceHash: string
+                readonly reportHash: string
+                readonly checkHash: string
+                readonly at: number
+              }
+            | undefined
+          readonly closedAt?: number | undefined
+          readonly revisionHash?: string | undefined
+        }>
+      | undefined
   } | null
   readonly requiredPeers: ReadonlyArray<string>
   readonly missingAgreements: ReadonlyArray<string>
@@ -2802,6 +2841,8 @@ export type ExperimentalHerdrApproveOutput = {
                 readonly at: number
               }
             | undefined
+          readonly closedAt?: number | undefined
+          readonly revisionHash?: string | undefined
         }
       | undefined
     readonly batch?:
@@ -2828,6 +2869,43 @@ export type ExperimentalHerdrApproveOutput = {
         }>
       | undefined
     readonly workerEpoch?: number | undefined
+    readonly history?:
+      | ReadonlyArray<{
+          readonly packageID: string
+          readonly executorReport?: string | undefined
+          readonly reviewerReport?: string | undefined
+          readonly verdict?: "PASS" | "FAIL" | undefined
+          readonly findings: ReadonlyArray<{
+            readonly id: string
+            readonly message: string
+            readonly resolution?: string | undefined
+          }>
+          readonly preReviewSourceHash?: string | undefined
+          readonly check?:
+            | {
+                readonly command: string
+                readonly status: "passed" | "failed" | "manual"
+                readonly exitCode?: number | undefined
+                readonly output: string
+                readonly sourceHash: string
+                readonly error?: string | undefined
+                readonly at: number
+              }
+            | undefined
+          readonly seal?:
+            | {
+                readonly packageID: string
+                readonly packageHash: string
+                readonly sourceHash: string
+                readonly reportHash: string
+                readonly checkHash: string
+                readonly at: number
+              }
+            | undefined
+          readonly closedAt?: number | undefined
+          readonly revisionHash?: string | undefined
+        }>
+      | undefined
   } | null
   readonly requiredPeers: ReadonlyArray<string>
   readonly missingAgreements: ReadonlyArray<string>

@@ -11,6 +11,8 @@ import { KV } from "../kv.js"
 export const maxRetries = 3
 export const maxAutoReplansPerPackage = 2
 export const maxReportLength = 32_000
+// Mirrors the HerdrWorkflow.Finding message and resolution limits, so admitted findings always reload.
+const maxFindingLength = 2000
 const kvPrefix = "herdr:workflow:"
 const passOutputLimit = 500
 const failOutputLimit = 4000
@@ -312,6 +314,14 @@ export function submitExecutorReport(
   const missing = active.findings.filter((finding) => !resolutions[finding.id]?.trim()).map((finding) => finding.id)
   if (missing.length > 0)
     return { ok: false, error: `Executor report skipped required findings: ${missing.join(", ")}` }
+  const oversized = active.findings
+    .filter((finding) => (resolutions[finding.id]?.trim().length ?? 0) > maxFindingLength)
+    .map((finding) => finding.id)
+  if (oversized.length > 0)
+    return {
+      ok: false,
+      error: `Resolutions for ${oversized.join(", ")} exceed ${maxFindingLength} characters. Shorten them and resubmit.`,
+    }
   const resolvedFindings = active.findings.map((finding) => ({
     ...finding,
     resolution: resolutions[finding.id]?.trim() || finding.resolution,
@@ -387,18 +397,27 @@ export function submitReview(
   const effectiveVerdict: HerdrWorkflow.Verdict = overridden ? "FAIL" : input.verdict
 
   if (effectiveVerdict === "FAIL") {
-    const rawFindings = [...(input.findings ?? [])]
-    if (overridden) {
-      rawFindings.push(
-        `Acceptance command failed (${input.check.error ?? `exit ${input.check.exitCode ?? "unknown"}`}): ${input.check.command}`,
-      )
-    }
-    if (rawFindings.length === 0)
+    const submitted = (input.findings ?? []).map((message) => message.trim())
+    const invalid = submitted.findIndex((message) => message.length === 0 || message.length > maxFindingLength)
+    if (invalid !== -1)
+      return {
+        ok: false,
+        error: `Finding ${invalid + 1} is ${submitted[invalid].length} characters after trimming; it must be 1 to ${maxFindingLength}.`,
+      }
+    // The full command stays in `check`; the synthesized finding is cut to fit the Finding schema.
+    const failure = input.check.error ?? `exit ${input.check.exitCode ?? "unknown"}`
+    const acceptanceFinding = `Acceptance command failed (${failure}): ${input.check.command}`.trim()
+    const messages = overridden
+      ? [
+          ...submitted,
+          acceptanceFinding.length > maxFindingLength
+            ? `${acceptanceFinding.slice(0, maxFindingLength - 1)}…`
+            : acceptanceFinding,
+        ]
+      : submitted
+    if (messages.length === 0)
       return { ok: false, error: "A FAIL verdict must include at least one numbered finding." }
-    const numbered = rawFindings.map((message, index) => ({
-      id: `F-${index + 1}`,
-      message: message.trim(),
-    }))
+    const numbered = messages.map((message, index) => ({ id: `F-${index + 1}`, message }))
     const retries = pkg.retries + 1
     const nextStatus = retries >= maxRetries ? "blocked" : "rework"
     return {
@@ -647,18 +666,18 @@ export function renderReportMarkdown(run: HerdrWorkflow.PackageRun): string {
     "",
     "### Executor report",
     "",
-    run.executorReport ?? "-",
+    ...(run.executorReport ? fence(run.executorReport, "markdown") : ["-"]),
     "",
     "### Reviewer report",
     "",
-    run.reviewerReport ?? "-",
+    ...(run.reviewerReport ? fence(run.reviewerReport, "markdown") : ["-"]),
     "",
     "### Findings",
     "",
     ...(run.findings.length > 0
       ? run.findings.flatMap((finding) => [
-          `- ${finding.id}: ${finding.message}`,
-          ...(finding.resolution ? [`  - Resolution: ${finding.resolution}`] : []),
+          ...renderText(finding.id, finding.message),
+          ...(finding.resolution ? renderText(`${finding.id} resolution`, finding.resolution) : []),
         ])
       : ["-"]),
     "",
@@ -702,14 +721,33 @@ export function renderReportsMarkdown(state: HerdrWorkflow.State): string {
 
 function renderCheck(check: HerdrWorkflow.CheckRecord) {
   return [
-    `- Command: \`${check.command}\``,
+    ...(unsafeInline(check.command)
+      ? ["- Command:", "", ...fence(check.command, "sh")]
+      : [`- Command: \`${check.command}\``]),
     `- Status: ${check.status}`,
     ...(check.exitCode === undefined ? [] : [`- Exit code: ${check.exitCode}`]),
-    ...(check.error ? [`- Error: ${check.error}`] : []),
+    ...(check.error ? renderText("Error", check.error) : []),
     `- Source hash: \`${check.sourceHash}\``,
     `- Run at: ${new Date(check.at).toISOString()}`,
-    ...(check.output ? ["", "```text", check.output, "```"] : []),
+    ...(check.output ? ["", ...fence(check.output, "text")] : []),
   ]
+}
+
+// Free text that spans lines or holds backticks could open a fence that swallows the headings after it.
+function renderText(label: string, value: string) {
+  if (unsafeInline(value)) return [`- ${label}:`, "", ...fence(value, "text")]
+  return [`- ${label}: ${value}`]
+}
+
+function unsafeInline(value: string) {
+  return /[\r\n`]/.test(value)
+}
+
+// The fence must be longer than any backtick run in the value, or the value could close it early.
+function fence(value: string, info: string) {
+  const longest = (value.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0)
+  const marker = "`".repeat(Math.max(3, longest + 1))
+  return [`${marker}${info}`, value, marker]
 }
 
 export const sourceSnapshot = Effect.fn("HerdrWorkflowEngine.sourceSnapshot")(function* (

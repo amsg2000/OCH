@@ -80,6 +80,25 @@ function close(state: HerdrWorkflow.State, now?: number) {
   return result.state
 }
 
+// A minimal CommonMark backtick-fence reader: headings outside fences, and the body of each fenced block.
+function parseFences(markdown: string) {
+  return markdown.split(/\r\n|\r|\n/).reduce(
+    (acc, line) => {
+      if (acc.open) {
+        const closing = /^ {0,3}(`+)\s*$/.exec(line)
+        if (closing && closing[1].length >= acc.open.length)
+          return { ...acc, open: undefined, blocks: [...acc.blocks, acc.body.join("\n")], body: [] }
+        return { ...acc, body: [...acc.body, line] }
+      }
+      const opening = /^ {0,3}(`{3,})[^`]*$/.exec(line)
+      if (opening) return { ...acc, open: opening[1] }
+      if (line.startsWith("#")) return { ...acc, headings: [...acc.headings, line] }
+      return acc
+    },
+    { headings: [] as string[], blocks: [] as string[], body: [] as string[], open: undefined as string | undefined },
+  )
+}
+
 describe("HerdrWorkflowEngine deterministic gates", () => {
   test("rejects duplicate IDs, missing dependencies, self-dependencies, and cycles", () => {
     expect(HerdrWorkflowEngine.validatePlan([]).length).toBeGreaterThan(0)
@@ -494,5 +513,158 @@ describe("HerdrWorkflowEngine deterministic gates", () => {
     const empty: HerdrWorkflow.State = { version: 1, packages: [], fingerprint: "", agreements: [], objections: [] }
     expect(HerdrWorkflowEngine.renderPlanMarkdown(empty)).toBe("")
     expect(HerdrWorkflowEngine.renderReportsMarkdown(empty)).toBe("")
+  })
+
+  test.each([
+    { name: "3-backtick", output: "before\n```js\nconst a = 1\n   ```\nafter", fence: "````" },
+    { name: "7-backtick", output: "start\n```````\nmiddle `inline` ``pair``\n  ```````\ntail", fence: "````````" },
+  ])("fences $name report check output beyond its longest backtick run", (fixture) => {
+    const markdown = HerdrWorkflowEngine.renderReportMarkdown({
+      packageID: "1.1.1.1",
+      verdict: "PASS",
+      findings: [],
+      check: { ...check("passed", "hash"), output: fixture.output },
+      seal: {
+        packageID: "1.1.1.1",
+        packageHash: "package-hash",
+        sourceHash: "hash",
+        reportHash: "report-hash",
+        checkHash: "check-hash",
+        at: 1,
+      },
+    })
+    expect(markdown).toContain(
+      `- Run at: 1970-01-01T00:00:00.001Z\n\n${fixture.fence}text\n${fixture.output}\n${fixture.fence}\n\n### Seal\n`,
+    )
+  })
+
+  test.each([
+    { name: "3-backtick", output: "before\n```js\nconst a = 1\n   ```\nafter", fence: "````" },
+    { name: "7-backtick", output: "start\n```````\nmiddle\n  ```````\ntail", fence: "````````" },
+  ])("fences $name stage check output and leaves empty output unfenced", (fixture) => {
+    const markdown = HerdrWorkflowEngine.renderReportsMarkdown({
+      version: 1,
+      packages: [],
+      fingerprint: "",
+      agreements: [],
+      objections: [],
+      stageChecks: [
+        { stage: "1.1", check: { ...check("failed", "stage-hash"), output: fixture.output } },
+        { stage: "1.2", check: { ...check("passed", "empty-hash"), output: "" } },
+      ],
+    })
+    expect(markdown).toContain(
+      `### Stage 1.1\n\n- Command: \`bun test\`\n- Status: failed\n- Exit code: 1\n- Source hash: \`stage-hash\`\n- Run at: 1970-01-01T00:00:00.001Z\n\n${fixture.fence}text\n${fixture.output}\n${fixture.fence}\n\n### Stage 1.2\n`,
+    )
+    const emptySection = markdown.slice(markdown.indexOf("### Stage 1.2"))
+    expect(emptySection).toBe(
+      "### Stage 1.2\n\n- Command: `bun test`\n- Status: passed\n- Exit code: 0\n- Source hash: `empty-hash`\n- Run at: 1970-01-01T00:00:00.001Z\n",
+    )
+    expect(emptySection).not.toContain("```")
+  })
+
+  it.live("bounds the acceptance finding of an overridden PASS so the FAIL run reloads from KV", () =>
+    Effect.gen(function* () {
+      const kv = yield* KV.Service
+      const command = `false # ${"x".repeat(1992)}`
+      const result = HerdrWorkflowEngine.submitReview(report(startedState([pkg("1.1.1.1")]), "Built it"), {
+        verdict: "PASS",
+        report: "Looks fine",
+        postReviewSourceHash: "hash",
+        check: { ...check("failed", "hash"), command },
+        now: 10,
+      })
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.effectiveVerdict).toBe("FAIL")
+      const finding = result.state.history?.[0]?.findings[0]
+      expect(finding?.message.length).toBe(2000)
+      expect(finding?.message.startsWith("Acceptance command failed (exit 1): false # x")).toBe(true)
+      expect(result.state.history?.[0]?.check?.command).toBe(command)
+
+      yield* HerdrWorkflowEngine.save(kv, "history-long-command", result.state)
+      const loaded = yield* HerdrWorkflowEngine.load(kv, "history-long-command")
+      expect(loaded?.history).toEqual(result.state.history)
+      expect(loaded?.active?.findings).toEqual(result.state.active?.findings)
+    }),
+  )
+
+  test("rejects findings and resolutions that would not reload", () => {
+    const reviewed = report(startedState([pkg("1.1.1.1")]), "Built it")
+    const submit = (findings: string[]) =>
+      HerdrWorkflowEngine.submitReview(reviewed, {
+        verdict: "FAIL",
+        report: "Rejected",
+        findings,
+        postReviewSourceHash: "hash",
+        check: check("passed", "hash"),
+      })
+    const blank = submit(["Real finding", "   "])
+    expect(blank.ok).toBe(false)
+    if (blank.ok) return
+    expect(blank.error).toContain("Finding 2")
+    const long = submit([` ${"y".repeat(2001)} `])
+    expect(long.ok).toBe(false)
+    expect(submit([` ${"y".repeat(2000)} `]).ok).toBe(true)
+
+    const failed = review(reviewed, "FAIL", "Rejected", { findings: ["Missing export"] })
+    const resolution = HerdrWorkflowEngine.submitExecutorReport(failed, "Fixed", { "F-1": "z".repeat(2001) }, "hash")
+    expect(resolution.ok).toBe(false)
+    if (resolution.ok) return
+    expect(resolution.error).toContain("F-1")
+  })
+
+  test("keeps multiline and backtick commands, errors, findings and reports inside their fences", () => {
+    const command = "cat <<'EOF'\n```\nactual output line\nEOF"
+    const unsafeCheck = {
+      ...check("failed", "hash"),
+      command,
+      error: "line one\n```",
+      output: "```\nactual output line",
+    }
+    const run: HerdrWorkflow.PackageRun = {
+      packageID: "1.1.1.1",
+      executorReport: "## Executor\n```ts\nunclosed",
+      reviewerReport: "# Review\n````",
+      verdict: "FAIL",
+      findings: [{ id: "F-1", message: "Broken\n```", resolution: "Uses `code`" }],
+      check: unsafeCheck,
+    }
+    const single = parseFences(HerdrWorkflowEngine.renderReportMarkdown(run))
+    expect(single.open).toBeUndefined()
+    expect(single.headings).toEqual([
+      "## Package 1.1.1.1",
+      "### Executor report",
+      "### Reviewer report",
+      "### Findings",
+      "### Check",
+      "### Seal",
+    ])
+    expect(single.blocks).toEqual([
+      "## Executor\n```ts\nunclosed",
+      "# Review\n````",
+      "Broken\n```",
+      "Uses `code`",
+      command,
+      "line one\n```",
+      "```\nactual output line",
+    ])
+
+    const stages = parseFences(
+      HerdrWorkflowEngine.renderReportsMarkdown({
+        version: 1,
+        packages: [],
+        fingerprint: "",
+        agreements: [],
+        objections: [],
+        stageChecks: [
+          { stage: "1.1", check: unsafeCheck },
+          { stage: "1.2", check: check("passed", "hash") },
+        ],
+      }),
+    )
+    expect(stages.open).toBeUndefined()
+    expect(stages.headings).toEqual(["# Herdr Reports", "## Stage checks", "### Stage 1.1", "### Stage 1.2"])
+    expect(stages.blocks).toEqual([command, "line one\n```", "```\nactual output line", "check passed"])
   })
 })

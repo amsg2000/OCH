@@ -1182,6 +1182,8 @@ export type HerdrWorkflowResponse = {
                 at: number
               }
             | undefined
+          closedAt?: number | undefined
+          revisionHash?: string | undefined
         }
       | undefined
     batch?:
@@ -1208,6 +1210,39 @@ export type HerdrWorkflowResponse = {
         }>
       | undefined
     workerEpoch?: number | undefined
+    history?:
+      | Array<{
+          packageID: string
+          executorReport?: string | undefined
+          reviewerReport?: string | undefined
+          verdict?: "PASS" | "FAIL" | undefined
+          findings: Array<{ id: string; message: string; resolution?: string | undefined }>
+          preReviewSourceHash?: string | undefined
+          check?:
+            | {
+                command: string
+                status: "passed" | "failed" | "manual"
+                exitCode?: number | undefined
+                output: string
+                sourceHash: string
+                error?: string | undefined
+                at: number
+              }
+            | undefined
+          seal?:
+            | {
+                packageID: string
+                packageHash: string
+                sourceHash: string
+                reportHash: string
+                checkHash: string
+                at: number
+              }
+            | undefined
+          closedAt?: number | undefined
+          revisionHash?: string | undefined
+        }>
+      | undefined
   } | null
   requiredPeers: Array<string>
   missingAgreements: Array<string>
