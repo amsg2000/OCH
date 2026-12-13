@@ -58,13 +58,20 @@ export const makeHerdr = Effect.gen(function* () {
     }),
     approve: Effect.fn("HerdrHandler.approve")(function* (sessionID: Session.ID) {
       const resolved = yield* resolve(sessionID)
-      const current = yield* HerdrWorkflowEngine.load(kv, resolved.coordinator.id)
-      if (!current) return yield* new InvalidRequestError({ message: "No Herdr plan has been submitted yet." })
-      const result = HerdrWorkflowEngine.approvePlan(current, resolved.requiredPeers)
-      if (!result.ok) return yield* new InvalidRequestError({ message: result.error })
-      yield* HerdrWorkflowEngine.save(kv, resolved.coordinator.id, result.state)
+      // Shares the herdr_workflow tool's per-coordinator lock so approval cannot overwrite a concurrent mutation.
+      const state = yield* HerdrWorkflowEngine.withCoordinatorLock(
+        resolved.coordinator.id,
+        Effect.gen(function* () {
+          const current = yield* HerdrWorkflowEngine.load(kv, resolved.coordinator.id)
+          if (!current) return yield* new InvalidRequestError({ message: "No Herdr plan has been submitted yet." })
+          const result = HerdrWorkflowEngine.approvePlan(current, resolved.requiredPeers)
+          if (!result.ok) return yield* new InvalidRequestError({ message: result.error })
+          yield* HerdrWorkflowEngine.save(kv, resolved.coordinator.id, result.state)
+          return result.state
+        }),
+      )
       const terminals = daemon ? yield* daemon.listSession(resolved.coordinator.id) : []
-      return view(result.state, resolved.requiredPeers, terminals)
+      return view(state, resolved.requiredPeers, terminals)
     }),
   }
 })
