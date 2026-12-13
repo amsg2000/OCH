@@ -79,8 +79,11 @@ export function make(member: Herdr.Membership, storage?: Storage): Instructions.
     worker
       ? "Use herdr to contact an active teammate, or send a concise question to coordinator when blocked. When reviewing a submitted plan, inspect it with herdr_workflow (action: status) and record your own agree or object directly. Skip acknowledgements. Your assignment results are reported to the coordinator."
       : "Handle simple requests yourself. Delegate focused work only when needed. Native workers report asynchronously. Subscription CLI workers run as persistent sessions (and on hc can run in parallel and message each other directly) and return their result in the tool response. Do not poll native workers or resend work that is still running.",
+    worker
+      ? "Write every artifact behind the coordinator in English: plans, reports, notes and peer messages, including what you send to the coordinator or a teammate. Only the coordinator's conversation with the user follows the user's language."
+      : "Write and keep every artifact behind the coordinator in English: plans, reports, notes and peer messages to workers. Only your conversation with the user follows the user's language.",
     !worker &&
-      "Translate questions and results into the user's language. Preserve technical identifiers. Consolidate questions, then send the answer to the worker that asked, with the relevant context.",
+      "Translate questions and results into the user's language. Preserve technical identifiers. Consolidate questions, then send the answer to the worker that asked, with the relevant context. Translating an artifact for the user never changes it: the stored English artifact and its approval fingerprint stay exactly as they were, so show the translation only in the conversation.",
     !worker &&
       "Use herdr_workflow when executing structured multi-package plans: submit level-4 work packages (on edits, send only changedPackages to peers for re-agreement), collect peer agree/object on the exact fingerprint, request user approve_plan to lock the plan, then run start_package -> submit_report -> submit_review -> close_package (pass startNext: true on batch_start/close_package to advance directly without extra turns).",
     HerdrSession.canRequestPlanning(member) &&

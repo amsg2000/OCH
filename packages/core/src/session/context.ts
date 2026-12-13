@@ -76,7 +76,11 @@ export interface Interface {
   readonly load: (selection: Selection) => Effect.Effect<Loaded, SessionRunnerModel.Error>
   readonly resolveModel: (
     session: SessionSchema.Info,
-    request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
+    request: {
+      readonly kind: SessionRequestKind
+      readonly agent: Agent.ID
+      readonly policy?: SessionRunnerModel.Policy
+    },
   ) => Effect.Effect<SessionRunnerModel.Resolved, SessionRunnerModel.Error>
   /** Selects auxiliary title capabilities without instruction or tool preflight. */
   readonly selectTitle: (session: SessionSchema.Info) => Effect.Effect<
@@ -125,7 +129,11 @@ const layer = Layer.effect(
 
     const resolveModel = (
       session: SessionSchema.Info,
-      request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
+      request: {
+        readonly kind: SessionRequestKind
+        readonly agent: Agent.ID
+        readonly policy?: SessionRunnerModel.Policy
+      },
     ) => models.resolve(session, model.available, request)
 
     const selectTitle = Effect.fn("SessionContext.selectTitle")(function* (session: SessionSchema.Info) {

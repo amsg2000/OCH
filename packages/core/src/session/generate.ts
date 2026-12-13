@@ -31,6 +31,8 @@ export type Error =
 
 export type Result = SessionUsage.Recorded & {
   readonly text: string
+  /** The model the request was dispatched to, after `experimental.model.resolve` hooks. */
+  readonly model: Model.Ref
   /** With `output`, the arguments the model passed to the forced output tool, not yet checked against the schema. */
   readonly output?: unknown
 }
@@ -48,6 +50,13 @@ export interface Input {
   readonly model?: Model.Ref
   /** A JSON Schema with an object root. The model must answer by calling {@link OUTPUT_TOOL} with matching arguments. */
   readonly output?: JsonSchema.JsonSchema
+  /** `free-opencode` holds this request to a free OpenCode model, checked after hooks and before dispatch. */
+  readonly policy?: SessionRunnerModel.Policy
+  /**
+   * Wait for Location plugins to activate first (default true). Server handlers pass false and run with the plugins
+   * already loaded, so a slow plugin never blocks them.
+   */
+  readonly awaitPlugins?: boolean
 }
 
 /**
@@ -61,7 +70,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
   const bus = yield* Bus.Service
 
   return yield* Effect.gen(function* () {
-    yield* Plugin.awaitActivation
+    if (input.awaitPlugins !== false) yield* Plugin.awaitActivation
     const context = yield* SessionContext.Service
     // Without history, skip context.select() (MCP flush, tool snapshot, and instruction loading) so parallel llm() calls
     // don't pay full session-preflight overhead only to discard the result.
@@ -70,7 +79,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
           const agent = input.session.agent ?? Agent.defaultID
           const model = yield* context.resolveModel(
             input.model === undefined ? input.session : { ...input.session, model: input.model },
-            { kind: "generate", agent },
+            { kind: "generate", agent, policy: input.policy },
           )
           const req = yield* context.request.generate({
             session: input.session,
@@ -87,7 +96,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
           const selection = yield* context.select(input.session.id)
           const model = yield* context.resolveModel(
             input.model === undefined ? selection.session : { ...selection.session, model: input.model },
-            { kind: "generate", agent: selection.agent.id },
+            { kind: "generate", agent: selection.agent.id, policy: input.policy },
           )
           const history = yield* SessionHistory.preview(
             database.db,
@@ -150,7 +159,12 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
       input.output === undefined
         ? undefined
         : Message.toolCalls(response.message).find((item) => item.name === OUTPUT_TOOL)
-    return { text: Message.text(response.message), ...(call === undefined ? {} : { output: call.input }), ...usage }
+    return {
+      text: Message.text(response.message),
+      model: prepared.model.ref,
+      ...(call === undefined ? {} : { output: call.input }),
+      ...usage,
+    }
   }).pipe(instances.provide(input.session))
 })
 

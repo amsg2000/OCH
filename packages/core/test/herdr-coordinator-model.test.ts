@@ -1,26 +1,42 @@
 import { describe, expect } from "bun:test"
 import path from "path"
-import { DateTime, Effect, Layer, Stream } from "effect"
+import { AssistantMessage, Usage, type LLMRequest } from "@opencode/ai/effect"
+import { TestAI } from "@opencode/ai/testing"
+import { DateTime, Deferred, Effect, Fiber, Layer, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { Flag } from "@opencode/core/flag"
+import { Instance } from "@opencode/core/instance/service"
+import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
+import { Instructions } from "@opencode/core/instructions/index"
+import { InstructionBuiltIns } from "@opencode/core/instructions/builtins"
+import { HerdrInstructions } from "@opencode/core/instructions/herdr"
 import { Job } from "@opencode/core/job"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { McpInstructions } from "@opencode/core/mcp/instructions"
 import { Model } from "@opencode/core/model"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
+import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
+import { ReferenceInstructions } from "@opencode/core/reference/instructions"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionContext } from "@opencode/core/session/context"
 import { SessionExecution } from "@opencode/core/session/execution"
+import { SessionGenerate } from "@opencode/core/session/generate"
 import { HerdrSession } from "@opencode/core/session/herdr"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
+import { SessionTable } from "@opencode/core/session/sql"
+import { SessionStore } from "@opencode/core/session/store"
+import { SkillInstructions } from "@opencode/core/skill/instructions"
 import { Tool } from "@opencode/core/tool"
 import { Money } from "@opencode/schema/money"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
@@ -48,6 +64,7 @@ const foreign = Provider.ID.make("foreign")
 const high = Model.VariantID.make("high")
 const ids = {
   free: Model.ID.make("zen-free"),
+  freeAlt: Model.ID.make("zen-free-alt"),
   paid: Model.ID.make("zen-paid"),
   pricey: Model.ID.make("zen-pricey"),
   unpriced: Model.ID.make("zen-unpriced"),
@@ -93,6 +110,7 @@ const catalog = Effect.gen(function* () {
         model.variants = [{ id: high }]
       })
     add(opencode, ids.free, [tier(0, 0)])
+    add(opencode, ids.freeAlt, [tier(0, 0)])
     add(opencode, ids.paid, [tier(3, 15)])
     add(opencode, ids.pricey, [tier(5, 25)])
     add(opencode, ids.unpriced, [])
@@ -430,5 +448,253 @@ describe("Herdr planning consultation", () => {
         }),
       ),
     ),
+  )
+})
+
+// What generation sends: TestAI answers every request and records it.
+const requests: LLMRequest[] = []
+const client = TestAI.layer({
+  stream: () => Stream.die(new Error("unused")),
+  generate: (request) =>
+    Effect.sync(() => {
+      requests.push(request)
+      return {
+        message: new AssistantMessage({ role: "assistant", content: [{ type: "text", text: "Free answer" }] }),
+        usage: new Usage({
+          inputTokens: 10,
+          outputTokens: 2,
+          nonCachedInputTokens: 10,
+          cacheReadInputTokens: 0,
+          cacheWriteInputTokens: 0,
+        }),
+        finish: { reason: "stop" as const },
+      }
+    }),
+})
+const generateIt = testEffect(
+  AppNodeBuilder.build(
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      Project.node,
+      SessionStore.node,
+      Agent.node,
+      Provider.node,
+      Model.node,
+      ModelResolver.node,
+      PluginHooks.node,
+      SessionRunnerModel.node,
+      InstructionBuiltIns.node,
+      SessionContext.node,
+      aiClient,
+    ]),
+    [
+      aiClient.replace(client),
+      Flag.node.replace(flags),
+      InstructionBuiltIns.node.replace(
+        Layer.mock(InstructionBuiltIns.Service, { load: () => Effect.succeed(Instructions.empty) }),
+      ),
+      InstructionDiscovery.node.replace(
+        Layer.mock(InstructionDiscovery.Service, {
+          project: true,
+          global: true,
+          claude: true,
+          load: () => Effect.succeed(Instructions.empty),
+        }),
+      ),
+      SkillInstructions.node.replace(
+        Layer.mock(SkillInstructions.Service, { load: () => Effect.succeed(Instructions.empty) }),
+      ),
+      ReferenceInstructions.node.replace(
+        Layer.mock(ReferenceInstructions.Service, { load: () => Effect.succeed(Instructions.empty) }),
+      ),
+      McpInstructions.node.replace(
+        Layer.mock(McpInstructions.Service, { load: () => Effect.succeed(Instructions.empty) }),
+      ),
+      PluginSupervisor.node.replace(Layer.empty),
+      Tool.node.replace(
+        Layer.mock(Tool.Service, {
+          snapshot: () => Effect.succeed({ definitions: [], execute: () => Effect.die(new Error("unused")) }),
+          transform: () => Effect.die(new Error("unused")),
+        }),
+      ),
+      Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
+    ],
+  ),
+)
+
+// The Location generation runs in: this test's SessionContext and a Plugin service whose activation is `activation`.
+const instances = (context: SessionContext.Interface, activation: Effect.Effect<void>) =>
+  Instance.Service.of({
+    provide: () =>
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.succeed(SessionContext.Service, context),
+          Layer.mock(Plugin.Service, { awaitActivation: activation }),
+        ) as Layer.Layer<Instance.Services>,
+      ),
+  })
+// A server handler must never reach plugin activation.
+const unawaited = Effect.die(new Error("generation awaited plugin activation"))
+const generate = (input: SessionGenerate.Input, activation: Effect.Effect<void> = unawaited) =>
+  Effect.gen(function* () {
+    const context = yield* SessionContext.Service
+    return yield* SessionGenerate.generate(input).pipe(
+      Effect.provideService(Instance.Service, instances(context, activation)),
+    )
+  })
+const refused = (input: SessionGenerate.Input) =>
+  generate(input).pipe(
+    Effect.flip,
+    Effect.flatMap((error) =>
+      error instanceof SessionRunnerModel.CoordinatorModelError ? Effect.succeed(error) : Effect.die(error),
+    ),
+  )
+const startGenerate = Effect.gen(function* () {
+  // With the herdr flag off, a plain session gets a model rule only from the policy generate forwards.
+  yield* start(false)
+  requests.length = 0
+})
+const plainSession = (model: Model.Ref) => info({ id: "ses_plain", model })
+
+describe("SessionGenerate free-opencode policy", () => {
+  generateIt.effect("history: false forwards the policy and returns the dispatched post-hook free model", () =>
+    Effect.gen(function* () {
+      yield* startGenerate
+      yield* route(ids.free, ref(opencode, ids.freeAlt))
+      const result = yield* generate({
+        session: plainSession(ref(opencode, ids.free)),
+        prompt: "Summarize",
+        history: false,
+        awaitPlugins: false,
+        policy: "free-opencode",
+      })
+      expect(result.text).toBe("Free answer")
+      // The hook's replacement, not the session's model, is what was dispatched and reported.
+      expect(result.model).toEqual(ref(opencode, ids.freeAlt))
+      expect(requests).toHaveLength(1)
+
+      // The same paid request passes without the policy and is refused with it, so the policy reached the resolver.
+      const paid = plainSession(ref(opencode, ids.paid))
+      const base = { session: paid, prompt: "Summarize", history: false, awaitPlugins: false }
+      expect((yield* generate(base)).model).toEqual(ref(opencode, ids.paid))
+      expect(requests).toHaveLength(2)
+      expect((yield* refused({ ...base, policy: "free-opencode" })).reason).toBe("paid")
+      // A request model override is held to the policy too.
+      expect(
+        (yield* refused({
+          session: plainSession(ref(opencode, ids.free)),
+          model: ref(foreign, ids.foreignFree),
+          prompt: "Summarize",
+          history: false,
+          awaitPlugins: false,
+          policy: "free-opencode",
+        })).reason,
+      ).toBe("provider")
+      expect(requests).toHaveLength(2)
+    }),
+  )
+
+  generateIt.effect("rejects a hook-replaced paid model before dispatch", () =>
+    Effect.gen(function* () {
+      yield* startGenerate
+      yield* route(ids.free, ref(opencode, ids.pricey))
+      yield* route(ids.goFree, ref(go, ids.goPaid))
+      for (const model of [ref(opencode, ids.free), ref(go, ids.goFree)]) {
+        const error = yield* refused({
+          session: plainSession(model),
+          prompt: "Summarize",
+          history: false,
+          awaitPlugins: false,
+          policy: "free-opencode",
+        })
+        expect(error.reason).toBe("paid")
+      }
+      expect(requests).toHaveLength(0)
+    }),
+  )
+
+  generateIt.effect("history: true forwards the policy", () =>
+    Effect.gen(function* () {
+      yield* startGenerate
+      const db = (yield* Database.Service).db
+      const projects = yield* Project.Service
+      const store = yield* SessionStore.Service
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) =>
+        editor.update(Agent.ID.make("build"), (agent) => {
+          agent.mode = "primary"
+        }),
+      )
+      const id = Session.ID.make("ses_generate_history")
+      yield* db
+        .insert(SessionTable)
+        .values({
+          id,
+          project_id: (yield* projects.resolve(AbsolutePath.make("/project"))).id,
+          slug: "generate-history",
+          directory: "/project",
+          title: "Generate history",
+          version: "test",
+          agent: Agent.ID.make("build"),
+        })
+        .run()
+        .pipe(Effect.orDie)
+      const session = yield* store.get(id)
+      if (!session) return yield* Effect.die(new Error("Session fixture missing"))
+      const error = yield* refused({
+        session,
+        model: ref(opencode, ids.paid),
+        prompt: "Summarize",
+        awaitPlugins: false,
+        policy: "free-opencode",
+      })
+      expect(error.reason).toBe("paid")
+      expect(requests).toHaveLength(0)
+    }),
+  )
+
+  generateIt.effect("awaits plugin activation by default and skips it only when awaitPlugins is false", () =>
+    Effect.gen(function* () {
+      yield* startGenerate
+      const input = { session: plainSession(ref(opencode, ids.free)), prompt: "Summarize", history: false }
+      const reached = yield* Deferred.make<void>()
+      const blocked = yield* generate(
+        input,
+        Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never)),
+      ).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(reached)
+      expect(requests).toHaveLength(0)
+      yield* Fiber.interrupt(blocked)
+      // The same request with awaitPlugins: false never reaches activation (it would die) and is sent.
+      expect((yield* generate({ ...input, awaitPlugins: false, policy: "free-opencode" })).model).toEqual(
+        ref(opencode, ids.free),
+      )
+      expect(requests).toHaveLength(1)
+    }),
+  )
+})
+
+describe("Herdr instructions language", () => {
+  const guidance = (session: Session.Info) => {
+    const member = HerdrSession.membership(session)
+    if (!member) return Effect.die(new Error("not a Herdr member"))
+    return Instructions.read(HerdrInstructions.make(member)).pipe(Effect.map((entries) => String(entries[0]?.value)))
+  }
+
+  it.effect("keeps artifacts behind the coordinator in English and translations out of them", () =>
+    Effect.gen(function* () {
+      const lead = yield* guidance(coordinator(ref(opencode, ids.free)))
+      expect(lead).toContain("Write and keep every artifact behind the coordinator in English")
+      expect(lead).toContain("plans, reports, notes and peer messages")
+      expect(lead).toContain("Only your conversation with the user follows the user's language.")
+      expect(lead).toContain("Translating an artifact for the user never changes it")
+      expect(lead).toContain("the stored English artifact and its approval fingerprint stay exactly as they were")
+
+      const member = yield* guidance(worker(ref(opencode, ids.free)))
+      expect(member).toContain("Write every artifact behind the coordinator in English")
+      expect(member).toContain("plans, reports, notes and peer messages")
+      expect(member).toContain("Only the coordinator's conversation with the user follows the user's language.")
+    }),
   )
 })
