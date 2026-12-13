@@ -10,6 +10,7 @@ import { KV } from "../kv.js"
 
 export const maxRetries = 3
 export const maxAutoReplansPerPackage = 2
+export const maxReportLength = 32_000
 const kvPrefix = "herdr:workflow:"
 const passOutputLimit = 500
 const failOutputLimit = 4000
@@ -138,6 +139,7 @@ export function submitPlan(
       batch,
       stageChecks: unchanged ? previous?.stageChecks : filterValidStageChecks(previous?.stageChecks, packages),
       workerEpoch: previous?.workerEpoch,
+      history: previous?.history,
     },
   }
 }
@@ -302,6 +304,8 @@ export function submitExecutorReport(
   if (lockError) return { ok: false, error: lockError }
   const active = state.active
   if (!active) return { ok: false, error: "No active work package. Call start_package first." }
+  const lengthError = reportLengthError("Executor", report)
+  if (lengthError) return { ok: false, error: lengthError }
   const pkg = state.packages.find((item) => item.id === active.packageID)
   if (!pkg || (pkg.status !== "doing" && pkg.status !== "rework"))
     return { ok: false, error: `Work package ${active.packageID} is in status "${pkg?.status ?? "missing"}", not doing/rework.` }
@@ -326,6 +330,12 @@ export function submitExecutorReport(
       },
     },
   }
+}
+
+// Enforced on new submissions only: schema decoding stays unbounded so stored oversized reports still load.
+function reportLengthError(role: string, report: string) {
+  if (report.length <= maxReportLength) return
+  return `${role} report is ${report.length} characters; the limit is ${maxReportLength}. Shorten it and resubmit.`
 }
 
 export function computeSeal(
@@ -361,6 +371,8 @@ export function submitReview(
   if (lockError) return { ok: false, error: lockError }
   const active = state.active
   if (!active) return { ok: false, error: "No active work package." }
+  const lengthError = reportLengthError("Reviewer", input.report)
+  if (lengthError) return { ok: false, error: lengthError }
   const pkg = state.packages.find((item) => item.id === active.packageID)
   if (!pkg || pkg.status !== "review")
     return { ok: false, error: `Work package ${active.packageID} is not in review (status: ${pkg?.status ?? "missing"}).` }
@@ -406,6 +418,20 @@ export function submitReview(
           check: input.check,
           seal: undefined,
         },
+        history: [
+          ...(state.history ?? []),
+          {
+            packageID: active.packageID,
+            executorReport: active.executorReport,
+            reviewerReport: input.report,
+            verdict: "FAIL",
+            findings: numbered,
+            preReviewSourceHash: active.preReviewSourceHash,
+            check: input.check,
+            revisionHash: packageHash(pkg),
+            closedAt: now,
+          },
+        ],
       },
     }
   }
@@ -431,6 +457,7 @@ export function submitReview(
 export function closePackage(
   state: HerdrWorkflow.State,
   currentSourceHash: string,
+  now = Date.now(),
 ): { ok: true; state: HerdrWorkflow.State } | { ok: false; error: string } {
   const lockError = verifyLock(state)
   if (lockError) return { ok: false, error: lockError }
@@ -465,6 +492,7 @@ export function closePackage(
       packages: state.packages.map((item) => (item.id === pkg.id ? { ...item, status: "done" } : item)),
       active: undefined,
       workerEpoch: (state.workerEpoch ?? 0) + 1,
+      history: [...(state.history ?? []), { ...active, revisionHash: active.seal.packageHash, closedAt: now }],
     },
   }
 }
@@ -583,6 +611,7 @@ export function recordStageCheck(
 }
 
 export function renderPlanMarkdown(state: HerdrWorkflow.State): string {
+  if (state.packages.length === 0) return ""
   const header = [
     "# Herdr Plan",
     "",
@@ -606,6 +635,81 @@ export function renderPlanMarkdown(state: HerdrWorkflow.State): string {
     "",
   ])
   return [...header, ...body].join("\n")
+}
+
+export function renderReportMarkdown(run: HerdrWorkflow.PackageRun): string {
+  return [
+    `## Package ${run.packageID}`,
+    "",
+    `- Revision: ${run.revisionHash ? `\`${run.revisionHash}\`` : "-"}`,
+    `- Verdict: ${run.verdict ?? "pending"}`,
+    `- Timestamp: ${run.closedAt === undefined ? "-" : new Date(run.closedAt).toISOString()}`,
+    "",
+    "### Executor report",
+    "",
+    run.executorReport ?? "-",
+    "",
+    "### Reviewer report",
+    "",
+    run.reviewerReport ?? "-",
+    "",
+    "### Findings",
+    "",
+    ...(run.findings.length > 0
+      ? run.findings.flatMap((finding) => [
+          `- ${finding.id}: ${finding.message}`,
+          ...(finding.resolution ? [`  - Resolution: ${finding.resolution}`] : []),
+        ])
+      : ["-"]),
+    "",
+    "### Check",
+    "",
+    ...(run.check ? renderCheck(run.check) : ["-"]),
+    "",
+    "### Seal",
+    "",
+    ...(run.seal
+      ? [
+          `- Package: ${run.seal.packageID}`,
+          `- Package hash: \`${run.seal.packageHash}\``,
+          `- Source hash: \`${run.seal.sourceHash}\``,
+          `- Report hash: \`${run.seal.reportHash}\``,
+          `- Check hash: \`${run.seal.checkHash}\``,
+          `- Sealed at: ${new Date(run.seal.at).toISOString()}`,
+        ]
+      : ["-"]),
+    "",
+  ].join("\n")
+}
+
+export function renderReportsMarkdown(state: HerdrWorkflow.State): string {
+  const runs = state.history ?? []
+  const stageChecks = state.stageChecks ?? []
+  if (runs.length === 0 && stageChecks.length === 0) return ""
+  return [
+    "# Herdr Reports",
+    "",
+    ...runs.map(renderReportMarkdown),
+    ...(stageChecks.length > 0
+      ? [
+          "## Stage checks",
+          "",
+          ...stageChecks.flatMap((entry) => [`### Stage ${entry.stage}`, "", ...renderCheck(entry.check), ""]),
+        ]
+      : []),
+  ].join("\n")
+}
+
+function renderCheck(check: HerdrWorkflow.CheckRecord) {
+  return [
+    `- Command: \`${check.command}\``,
+    `- Status: ${check.status}`,
+    ...(check.exitCode === undefined ? [] : [`- Exit code: ${check.exitCode}`]),
+    ...(check.error ? [`- Error: ${check.error}`] : []),
+    `- Source hash: \`${check.sourceHash}\``,
+    `- Run at: ${new Date(check.at).toISOString()}`,
+    ...(check.output ? ["", "```text", check.output, "```"] : []),
+  ]
 }
 
 export const sourceSnapshot = Effect.fn("HerdrWorkflowEngine.sourceSnapshot")(function* (

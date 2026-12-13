@@ -5,6 +5,7 @@ import path from "node:path"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { HerdrGit } from "@opencode/core/herdr/git"
 import { HerdrWorkflowEngine } from "@opencode/core/herdr/workflow"
+import { KV } from "@opencode/core/kv"
 import { HerdrWorkflow } from "@opencode/schema/herdr-workflow"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppProcess } from "@opencode/util/process"
@@ -27,7 +28,57 @@ const pkg = (id: string, overrides: Partial<HerdrWorkflow.WorkPackage> = {}): He
   ...overrides,
 })
 
-const it = testEffect(AppNodeBuilder.build(LayerNode.group([AppProcess.node]), []))
+const it = testEffect(AppNodeBuilder.build(LayerNode.group([AppProcess.node, KV.node]), []))
+
+const check = (status: "passed" | "failed", sourceHash: string): HerdrWorkflow.CheckRecord => ({
+  command: "bun test",
+  status,
+  exitCode: status === "passed" ? 0 : 1,
+  output: `check ${status}`,
+  sourceHash,
+  at: 1,
+})
+
+// An approved plan whose first package is started and waiting for the executor report.
+function startedState(packages: HerdrWorkflow.WorkPackage[]) {
+  const submitted = HerdrWorkflowEngine.submitPlan(undefined, packages)
+  if (!submitted.ok) throw new Error(submitted.error)
+  const approved = HerdrWorkflowEngine.approvePlan(submitted.state, [])
+  if (!approved.ok) throw new Error(approved.error)
+  const started = HerdrWorkflowEngine.startPackage(approved.state, packages[0].id)
+  if (!started.ok) throw new Error(started.error)
+  return started.state
+}
+
+function report(state: HerdrWorkflow.State, text: string, resolutions: Record<string, string> = {}) {
+  const result = HerdrWorkflowEngine.submitExecutorReport(state, text, resolutions, "hash")
+  if (!result.ok) throw new Error(result.error)
+  return result.state
+}
+
+function review(
+  state: HerdrWorkflow.State,
+  verdict: HerdrWorkflow.Verdict,
+  text: string,
+  options: { findings?: string[]; status?: "passed" | "failed"; now?: number } = {},
+) {
+  const result = HerdrWorkflowEngine.submitReview(state, {
+    verdict,
+    report: text,
+    findings: options.findings,
+    postReviewSourceHash: "hash",
+    check: check(options.status ?? "passed", "hash"),
+    now: options.now,
+  })
+  if (!result.ok) throw new Error(result.error)
+  return result.state
+}
+
+function close(state: HerdrWorkflow.State, now?: number) {
+  const result = HerdrWorkflowEngine.closePackage(state, "hash", now)
+  if (!result.ok) throw new Error(result.error)
+  return result.state
+}
 
 describe("HerdrWorkflowEngine deterministic gates", () => {
   test("rejects duplicate IDs, missing dependencies, self-dependencies, and cycles", () => {
@@ -300,5 +351,148 @@ describe("HerdrWorkflowEngine deterministic gates", () => {
     const md = HerdrWorkflowEngine.renderPlanMarkdown(allDone)
     expect(md).toContain("##### 1.1.1.1 Package 1.1.1.1")
     expect(md).toContain("Approved & Locked")
+  })
+
+  it.live("appends the sealed PASS run to history on close and round-trips it through the KV store", () =>
+    Effect.gen(function* () {
+      const kv = yield* KV.Service
+      const p1 = pkg("1.1.1.1")
+      const passed = review(report(startedState([p1]), "Built it"), "PASS", "Verified", { now: 10 })
+      expect(passed.history).toBeUndefined()
+
+      const closed = close(passed, 20)
+      expect(closed.active).toBeUndefined()
+      expect(closed.history).toEqual([
+        {
+          ...passed.active!,
+          revisionHash: HerdrWorkflowEngine.packageHash(p1),
+          closedAt: 20,
+        },
+      ])
+
+      yield* HerdrWorkflowEngine.save(kv, "history-pass", closed)
+      expect((yield* HerdrWorkflowEngine.load(kv, "history-pass"))?.history).toEqual(closed.history)
+
+      const markdown = HerdrWorkflowEngine.renderReportsMarkdown(closed)
+      expect(markdown).toContain("## Package 1.1.1.1")
+      expect(markdown).toContain(HerdrWorkflowEngine.packageHash(p1))
+      expect(markdown).toContain("- Verdict: PASS")
+      expect(markdown).toContain("- Timestamp: 1970-01-01T00:00:00.020Z")
+      expect(markdown).toContain("Built it")
+      expect(markdown).toContain("Verified")
+      expect(markdown).toContain("check passed")
+      expect(markdown).toContain(passed.active!.seal!.reportHash)
+
+      const staged = HerdrWorkflowEngine.recordStageCheck(closed, "1.1", check("passed", "stage-hash"))
+      expect(staged.ok).toBe(true)
+      if (!staged.ok) return
+      expect(HerdrWorkflowEngine.renderReportsMarkdown(staged.state)).toContain("### Stage 1.1")
+    }),
+  )
+
+  test("keeps every FAIL round in history, including a PASS overridden by the acceptance check", () => {
+    const failed = review(report(startedState([pkg("1.1.1.1")]), "Round one"), "FAIL", "Rejected", {
+      findings: ["Missing export"],
+      now: 10,
+    })
+    expect(failed.history).toHaveLength(1)
+    expect(failed.history?.[0]).toMatchObject({
+      verdict: "FAIL",
+      executorReport: "Round one",
+      reviewerReport: "Rejected",
+      findings: [{ id: "F-1", message: "Missing export" }],
+      check: { status: "passed" },
+      preReviewSourceHash: "hash",
+      closedAt: 10,
+    })
+
+    const overridden = review(report(failed, "Round two", { "F-1": "Added export" }), "PASS", "Looks fine", {
+      status: "failed",
+      now: 20,
+    })
+    expect(overridden.history?.map((run) => run.executorReport)).toEqual(["Round one", "Round two"])
+    expect(overridden.history?.[1]?.verdict).toBe("FAIL")
+    expect(overridden.history?.[1]?.check?.status).toBe("failed")
+    expect(overridden.history?.[1]?.findings[0]?.message).toContain("Acceptance command failed")
+    expect(HerdrWorkflowEngine.renderReportsMarkdown(overridden)).toContain("- F-1: Missing export")
+  })
+
+  test("preserves history and the old revision hash when a later plan reuses a package ID", () => {
+    const original = pkg("1.1.1.1")
+    const closed = close(review(report(startedState([original]), "First revision"), "PASS", "Verified"))
+
+    const unchanged = HerdrWorkflowEngine.submitPlan(closed, closed.packages)
+    expect(unchanged.ok).toBe(true)
+    if (!unchanged.ok) return
+    expect(unchanged.state.history).toEqual(closed.history)
+
+    const revised = pkg("1.1.1.1", { objective: "A different objective" })
+    const edited = HerdrWorkflowEngine.submitPlan(closed, [revised])
+    expect(edited.ok).toBe(true)
+    if (!edited.ok) return
+    expect(edited.state.history).toEqual(closed.history)
+    expect(edited.state.history?.[0]?.revisionHash).toBe(HerdrWorkflowEngine.packageHash(original))
+    expect(edited.state.history?.[0]?.seal?.packageHash).toBe(HerdrWorkflowEngine.packageHash(original))
+    expect(edited.state.history?.[0]?.revisionHash).not.toBe(HerdrWorkflowEngine.packageHash(revised))
+
+    const second = pkg("1.1.1.2")
+    const batched = HerdrWorkflowEngine.startBatch(
+      close(review(report(startedState([original, second]), "First revision"), "PASS", "Verified")),
+      undefined,
+    )
+    expect(batched.ok).toBe(true)
+    if (!batched.ok) return
+    const replanned = HerdrWorkflowEngine.submitPlan(batched.state, [revised, second])
+    expect(replanned.ok).toBe(true)
+    if (!replanned.ok) return
+    expect(replanned.state.history).toEqual(batched.state.history)
+  })
+
+  it.live("decodes and closes a legacy v1 state with an oversized active report and no history", () =>
+    Effect.gen(function* () {
+      const kv = yield* KV.Service
+      const p1 = pkg("1.1.1.1")
+      const oversized = "x".repeat(HerdrWorkflowEngine.maxReportLength + 1)
+      const passed = review(report(startedState([p1]), "Short"), "PASS", "Verified", { now: 10 })
+      // Seals written before the length limit cover reports the engine would now reject on submission.
+      yield* HerdrWorkflowEngine.save(kv, "history-legacy", {
+        ...passed,
+        active: {
+          ...passed.active!,
+          executorReport: oversized,
+          seal: HerdrWorkflowEngine.computeSeal(p1, "hash", oversized, "Verified", passed.active!.check!, 10),
+        },
+      })
+
+      const loaded = yield* HerdrWorkflowEngine.load(kv, "history-legacy")
+      expect(loaded?.history).toBeUndefined()
+      expect(loaded?.active?.executorReport).toBe(oversized)
+      expect(close(loaded!).history?.[0]?.executorReport).toBe(oversized)
+    }),
+  )
+
+  test("rejects newly submitted reports over the length limit", () => {
+    const limit = "x".repeat(HerdrWorkflowEngine.maxReportLength)
+    const started = startedState([pkg("1.1.1.1")])
+    const executor = HerdrWorkflowEngine.submitExecutorReport(started, `${limit}x`, {}, "hash")
+    expect(executor.ok).toBe(false)
+    if (executor.ok) return
+    expect(executor.error).toContain("Executor report")
+
+    const reviewer = HerdrWorkflowEngine.submitReview(report(started, limit), {
+      verdict: "PASS",
+      report: `${limit}x`,
+      postReviewSourceHash: "hash",
+      check: check("passed", "hash"),
+    })
+    expect(reviewer.ok).toBe(false)
+    if (reviewer.ok) return
+    expect(reviewer.error).toContain("Reviewer report")
+  })
+
+  test("renders empty markdown for an empty state", () => {
+    const empty: HerdrWorkflow.State = { version: 1, packages: [], fingerprint: "", agreements: [], objections: [] }
+    expect(HerdrWorkflowEngine.renderPlanMarkdown(empty)).toBe("")
+    expect(HerdrWorkflowEngine.renderReportsMarkdown(empty)).toBe("")
   })
 })

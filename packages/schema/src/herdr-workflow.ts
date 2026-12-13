@@ -81,6 +81,8 @@ export const PackageRun = Schema.Struct({
   preReviewSourceHash: Schema.optional(Schema.String),
   check: Schema.optional(CheckRecord),
   seal: Schema.optional(ReviewSeal),
+  closedAt: Schema.optional(Schema.Number),
+  revisionHash: Schema.optional(Schema.String),
 })
 export type PackageRun = typeof PackageRun.Type
 
@@ -117,5 +119,6 @@ export const State = Schema.Struct({
   batch: Schema.optional(BatchState),
   stageChecks: Schema.optional(Schema.Array(StageCheck)),
   workerEpoch: Schema.optional(Schema.Number),
+  history: Schema.optional(Schema.Array(PackageRun)),
 })
 export type State = typeof State.Type
