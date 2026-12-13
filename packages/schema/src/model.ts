@@ -109,6 +109,14 @@ export const Cost = Schema.Struct({
   }),
 }).annotate({ identifier: "Model.Cost" })
 
+/** Free only when it has a price and every tier costs nothing: an empty or partly paid price list is not free. */
+export const isFree = (model: Pick<Info, "cost">) =>
+  model.cost.length > 0 &&
+  model.cost.every((tier) => tier.input === 0 && tier.output === 0 && tier.cache.read === 0 && tier.cache.write === 0)
+
+/** OpenCode's own providers, Zen and Go. */
+export const isOpenCodeProvider = (providerID: string) => providerID === "opencode" || providerID === "opencode-go"
+
 export interface Variant extends Schema.Schema.Type<typeof Variant> {}
 export const Variant = Schema.Struct({
   id: VariantID,

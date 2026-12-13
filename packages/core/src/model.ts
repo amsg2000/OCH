@@ -51,6 +51,9 @@ export type Ref = typeof Ref.Type
 export const Info = Model.Info
 export type Info = Model.Info
 
+export const isFree = Model.isFree
+export const isOpenCodeProvider = Model.isOpenCodeProvider
+
 /** Effective provider and model settings used only while constructing a runtime model. */
 export type RuntimeInfo = Omit<Info, "settings"> & { readonly settings?: Provider.Settings }
 
@@ -231,7 +234,7 @@ const layer = Layer.effect(
         if (disableFree)
           for (const providerID of [Provider.ID.opencode, Provider.ID.make("opencode-go")])
             byProvider.get(providerID)?.forEach((model, id, models) => {
-              if (!model.cost.some((cost) => cost.input > 0)) models.delete(id)
+              if (Model.isFree(model)) models.delete(id)
             })
         // A model's speeds ("gpt-5.5-fast") are offered only while the model is: whatever disabled or removed the
         // model, such as a workspace's settings, did not name its speeds.

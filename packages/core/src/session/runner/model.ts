@@ -7,8 +7,10 @@ import { Provider } from "@opencode/schema/provider"
 import { Context, Effect, Layer, Schema } from "effect"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { Agent } from "../../agent.js"
+import { Flag } from "../../flag.js"
 import { ModelResolver } from "../../model-resolver.js"
 import { PluginHooks } from "../../plugin/hooks.js"
+import { HerdrSession } from "../herdr.js"
 import { SessionSchema } from "../schema.js"
 
 export class ModelNotSelectedError extends Schema.TaggedError<ModelNotSelectedError>()(
@@ -32,7 +34,25 @@ export class ModelUnavailableError extends Schema.TaggedError<ModelUnavailableEr
     return `Model unavailable: ${this.providerID}/${this.modelID}`
   }
 }
-export type Error = ModelNotSelectedError | ModelUnavailableError | ModelResolver.Error
+export class CoordinatorModelError extends Schema.TaggedError<CoordinatorModelError>()(
+  "SessionRunnerModel.CoordinatorModelError",
+  { providerID: Provider.ID, modelID: Model.ID, reason: Schema.Literals(["provider", "paid"]) },
+) {
+  override get message() {
+    const model = `${this.providerID}/${this.modelID}`
+    if (this.reason === "provider")
+      return `Herdr coordinators use OpenCode models only; ${model} is not one. Choose an OpenCode model in Herdr Settings -> Coordinator.`
+    return `Herdr coordinators use a free OpenCode model unless one is chosen explicitly; ${model} is not free. Choose the model in Herdr Settings -> Coordinator.`
+  }
+}
+
+export type Error = ModelNotSelectedError | ModelUnavailableError | CoordinatorModelError | ModelResolver.Error
+
+/**
+ * `free-opencode` requires a free OpenCode model for this request whatever the session is. Without it, Herdr
+ * coordinators (not workers) are held to OpenCode models that are free or exactly their explicit coordinator model.
+ */
+export type Policy = "free-opencode"
 export type Resolved = ModelResolver.Resolved
 
 export interface Interface {
@@ -47,7 +67,7 @@ export interface Interface {
   readonly resolve: (
     session: SessionSchema.Info,
     available: () => Effect.Effect<ReadonlyArray<Model.Info>>,
-    request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
+    request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID; readonly policy?: Policy },
   ) => Effect.Effect<Resolved, Error>
 }
 
@@ -84,6 +104,7 @@ const layer = Layer.effect(
     const resolver = yield* ModelResolver.Service
     const agents = yield* Agent.Service
     const hooks = yield* PluginHooks.Service
+    const flags = yield* Flag.Service
     // Location plugins populate and filter the catalog asynchronously during layer startup.
     const select = Effect.fn("SessionRunnerModel.select")(function* (
       session: SessionSchema.Info,
@@ -120,19 +141,59 @@ const layer = Layer.effect(
           kind: request.kind,
           model: ref,
         })).model
-        if (model.providerID === ref.providerID && model.id === ref.id && model.variant === ref.variant)
-          return yield* resolver.resolveModel(selected.info, selected.variant)
+        // Checked after the hook, which may replace the model, and before anything is sent.
+        const rule = coordinatorRule(session, request.policy, flags.current().herdr.enabled)
+        if (rule && !Model.isOpenCodeProvider(model.providerID))
+          return yield* new CoordinatorModelError({
+            providerID: model.providerID,
+            modelID: model.id,
+            reason: "provider",
+          })
+        const kept = model.providerID === ref.providerID && model.id === ref.id && model.variant === ref.variant
         // Same provider only: the model may be hidden from the picker, and its credentials and hooks stay the selection's.
-        const resolved = model.providerID === ref.providerID ? yield* resolver.resolve(model) : undefined
-        if (resolved) return resolved
-        return yield* new ModelUnavailableError({ providerID: model.providerID, modelID: model.id })
+        const resolved = kept
+          ? yield* resolver.resolveModel(selected.info, selected.variant)
+          : model.providerID === ref.providerID
+            ? yield* resolver.resolve(model)
+            : undefined
+        if (!resolved) return yield* new ModelUnavailableError({ providerID: model.providerID, modelID: model.id })
+        if (rule && !allowed(rule, resolved))
+          return yield* new CoordinatorModelError({
+            providerID: resolved.ref.providerID,
+            modelID: resolved.ref.id,
+            reason: Model.isOpenCodeProvider(resolved.ref.providerID) ? "paid" : "provider",
+          })
+        return resolved
       }),
     })
   }),
 )
 
+/**
+ * The rule for this request, or undefined when none applies. A rule's `exact` is the only paid model it allows. Worker
+ * and non-Herdr sessions get a rule only from an explicit policy.
+ */
+function coordinatorRule(session: SessionSchema.Info, policy: Policy | undefined, herdr: boolean) {
+  if (policy === "free-opencode") return { exact: undefined }
+  if (!herdr) return
+  const member = HerdrSession.membership(session)
+  if (!member || member.worker) return
+  return { exact: member.settings.coordinator }
+}
+
+function allowed(rule: { readonly exact: Model.Ref | undefined }, resolved: Resolved) {
+  if (!Model.isOpenCodeProvider(resolved.ref.providerID)) return false
+  if (Model.isFree(resolved)) return true
+  return (
+    rule.exact !== undefined &&
+    rule.exact.providerID === resolved.ref.providerID &&
+    rule.exact.id === resolved.ref.id &&
+    rule.exact.variant === resolved.ref.variant
+  )
+}
+
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Agent.node, PluginHooks.node],
+  deps: [ModelResolver.node, Agent.node, PluginHooks.node, Flag.node],
 })

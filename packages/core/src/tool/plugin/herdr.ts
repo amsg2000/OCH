@@ -396,7 +396,12 @@ export const Plugin = {
                       herdr: {
                         mode: "planning",
                         consultation: context.messageID,
-                        settings: { coordinator: model, planning: planningProfile, ...(catalog && { catalog }) },
+                        // Only an explicit coordinator is copied: an inherited model must stay subject to the free policy.
+                        settings: {
+                          ...(member.settings.coordinator && { coordinator: member.settings.coordinator }),
+                          planning: planningProfile,
+                          ...(catalog && { catalog }),
+                        },
                       },
                     },
                   })
