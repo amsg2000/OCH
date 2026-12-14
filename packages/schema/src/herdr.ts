@@ -45,6 +45,8 @@ export const importedSkillsFolder = "herdr-skills"
 export const ImportedSkill = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)),
   name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+  // Only the manifest's UTF-8 size is stored; its text stays in the imported copy, out of Session.metadata.
+  bytes: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 })
 export type ImportedSkill = typeof ImportedSkill.Type
 
@@ -60,6 +62,22 @@ export const Instructions = Schema.Struct({
   importedSkills: Schema.optional(Schema.Array(ImportedSkill).check(Schema.isMaxLength(maxImportedSkills))),
 })
 export type Instructions = typeof Instructions.Type
+
+// The persona travels as one positional `hc send` argument, so it stays well under argv limits plus engine overhead.
+export const maxPersonaBytes = 64 * 1024
+
+export function personaBytes(text: string) {
+  return new TextEncoder().encode(text).byteLength
+}
+
+/** Imported skills recorded before `bytes` existed count as 0, so this is a lower bound. */
+export function estimatedPersonaBytes(instructions: Instructions) {
+  return (
+    personaBytes(instructions.rules ?? "") +
+    personaBytes(instructions.skills ?? "") +
+    (instructions.importedSkills ?? []).reduce((total, skill) => total + (skill.bytes ?? 0), 0)
+  )
+}
 
 export const Persona = Schema.Struct({
   ...Instructions.fields,

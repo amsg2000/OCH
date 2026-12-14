@@ -1,63 +1,112 @@
 export * as HerdrInstructions from "./herdr.js"
 
+import { createHash } from "node:crypto"
 import { Herdr } from "@opencode/schema/herdr"
-import { Effect, FileSystem, Schema } from "effect"
+import { Deferred, Effect, Exit, FileSystem, PlatformError, Schema } from "effect"
 import path from "node:path"
 import { HerdrSession } from "../session/herdr.js"
 import { Instructions } from "./index.js"
 
 const key = Instructions.Key.make("core/herdr/team")
-const maxInlineSkillBytes = 4 * 1024
-const maxTotalInlineSkillBytes = 16 * 1024
 
 type Storage = { fs: FileSystem.FileSystem; data: string }
 
-export const persona = Effect.fn("HerdrInstructions.persona")(function* (input: Herdr.Instructions, storage?: Storage) {
-  let remaining = maxTotalInlineSkillBytes
-  const imported = storage
-    ? yield* Effect.forEach(input.importedSkills ?? [], (skill) =>
-        Effect.gen(function* () {
-          const directory = path.join(storage.data, Herdr.importedSkillsFolder, skill.id)
-          const manifest = path.join(directory, "SKILL.md")
-          const info = yield* storage.fs.stat(manifest)
+export class PersonaBudgetError extends Schema.TaggedError<PersonaBudgetError>()("HerdrInstructions.PersonaBudgetError", {
+  agent: Schema.String,
+  bytes: Schema.Int,
+  limit: Schema.Int,
+}) {
+  override get message() {
+    return `Herdr Settings: the persona of agent "${this.agent}" is ${this.bytes} bytes of UTF-8 text, over the ${this.limit}-byte limit. Shorten its rules, skills or imported skills in Herdr Settings.`
+  }
+}
 
-          if (info.type !== "File" || info.size > Herdr.maxSkillManifestBytes) return
+class ManifestRejected extends Schema.TaggedError<ManifestRejected>()("HerdrInstructions.ManifestRejected", {}) {}
 
-          const size = Number(info.size)
-          if (size > maxInlineSkillBytes || size > remaining) {
-            return [
-              `Imported skill ${JSON.stringify(skill.name)} (${Math.ceil(size / 1024)} KB, loaded on demand)`,
-              `Manifest: ${manifest}`,
-              `Base directory for this skill: ${directory}`,
-              "Read the manifest only when this skill is relevant to the current task.",
-            ].join("\n")
-          }
+// Imported copies under <data>/herdr-skills/<uuid>/ are immutable, so one read serves the whole process.
+// Concurrent callers share the in-flight read; a failed read is forgotten so a later step may retry it.
+const manifests = new Map<string, Deferred.Deferred<string, PlatformError.PlatformError | ManifestRejected>>()
 
-          const content = (yield* storage.fs.readFileString(manifest)).trim()
-          if (!content) return
-          remaining -= size
+export function clearSkillCacheForTest() {
+  manifests.clear()
+}
 
-          return [
-            `Imported skill ${JSON.stringify(skill.name)}`,
-            `Base directory for this skill: ${directory}`,
-            "Resolve the skill's relative paths from this directory.",
-            content,
-          ].join("\n")
-        }).pipe(
-          Effect.orElseSucceed(() => undefined),
-          Effect.map((result) => result ?? `Imported skill ${JSON.stringify(skill.name)} is unavailable.`),
+// Waiters share the first caller's read, so registering it and completing it cannot be interrupted
+// in between; otherwise an interrupted caller would leave the waiters hanging. The file is at most 64 KiB.
+const manifest = (storage: Storage, skill: Herdr.ImportedSkill, file: string) =>
+  Effect.uninterruptibleMask((restore) =>
+    Effect.suspend(() => {
+      const id = `${storage.data}\0${skill.id}`
+      const existing = manifests.get(id)
+      if (existing) return restore(Deferred.await(existing))
+      const pending = Deferred.makeUnsafe<string, PlatformError.PlatformError | ManifestRejected>()
+      manifests.set(id, pending)
+      return Effect.gen(function* () {
+        const info = yield* storage.fs.stat(file)
+        if (info.type !== "File" || info.size > Herdr.maxSkillManifestBytes) return yield* new ManifestRejected()
+        // Kept verbatim: leading indentation and the final newline are significant in Markdown.
+        return yield* storage.fs.readFileString(file)
+      }).pipe(
+        Effect.onExit((exit) =>
+          Effect.sync(() => {
+            if (Exit.isFailure(exit)) manifests.delete(id)
+            Deferred.doneUnsafe(pending, exit)
+          }),
         ),
       )
+    }),
+  )
+
+export const persona = Effect.fn("HerdrInstructions.persona")(function* (
+  input: Herdr.Instructions & { readonly id?: string },
+  storage?: Storage,
+) {
+  const imported = storage
+    ? yield* Effect.forEach(input.importedSkills ?? [], (skill) => {
+        const directory = path.join(storage.data, Herdr.importedSkillsFolder, skill.id)
+        return manifest(storage, skill, path.join(directory, "SKILL.md")).pipe(
+          Effect.map((content) =>
+            content.trim()
+              ? [
+                  `Imported skill ${JSON.stringify(skill.name)}`,
+                  `Base directory for this skill: ${directory}`,
+                  "Resolve the skill's relative paths from this directory.",
+                  content,
+                ].join("\n")
+              : undefined,
+          ),
+          Effect.orElseSucceed(() => undefined),
+          Effect.map((result) => result ?? `Imported skill ${JSON.stringify(skill.name)} is unavailable.`),
+        )
+      })
     : []
 
-  return [
+  const text = [
     input.rules?.trim() && `Rules:\n${input.rules.trim()}`,
     input.skills?.trim() && `Skills:\n${input.skills.trim()}`,
     ...imported,
   ]
     .filter(Boolean)
     .join("\n\n")
+  const bytes = Herdr.personaBytes(text)
+  // Never truncate or drop a manifest to fit: an over-budget persona is refused as a whole.
+  if (bytes > Herdr.maxPersonaBytes)
+    return yield* new PersonaBudgetError({ agent: input.id ?? "coordinator", bytes, limit: Herdr.maxPersonaBytes })
+  return text
 })
+
+/**
+ * Identifies the frozen persona inputs without reading files or task text, so a caller can tell
+ * whether a primed CLI session still matches before it builds the prompt.
+ */
+export function personaRevision(input: Herdr.Instructions) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([input.rules ?? "", input.skills ?? "", input.importedSkills?.map((skill) => skill.id) ?? []]),
+    )
+    .digest("hex")
+    .slice(0, 16)
+}
 
 export function make(member: Herdr.Membership, storage?: Storage): Instructions.List {
   const profile = HerdrSession.profile(member)
@@ -97,8 +146,14 @@ export function make(member: Herdr.Membership, storage?: Storage): Instructions.
   return Instructions.make({
     key,
     codec: Schema.String,
-    read: persona(worker ?? profile, storage).pipe(
+    read: persona(worker ?? { ...profile, id: "coordinator" }, storage).pipe(
       Effect.map((personal) => [guidance, personal].filter(Boolean).join("\n\n")),
+      // Unavailable blocks the first observation with Instructions.InitializationBlocked before any model call.
+      Effect.catchTag("HerdrInstructions.PersonaBudgetError", (error) =>
+        Effect.logError(error.message, { agent: error.agent, bytes: error.bytes, limit: error.limit }).pipe(
+          Effect.as(Instructions.unavailable),
+        ),
+      ),
     ),
     render: {
       initial: (current) => current,

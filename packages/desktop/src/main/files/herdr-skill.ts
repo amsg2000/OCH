@@ -45,7 +45,10 @@ export async function importHerdrSkill(source: string, data: string): Promise<He
 
       if (!text.trim() || text.includes("\0")) return { status: "invalid" } as const
 
-      return { status: "imported", skill: { id, name: path.basename(source).slice(0, 120) } } as const
+      return {
+        status: "imported",
+        skill: { id, name: path.basename(source).slice(0, 120), bytes: content.byteLength },
+      } as const
     })
     .catch(() => ({ status: "failed" }) as const)
 

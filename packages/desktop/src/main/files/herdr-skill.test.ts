@@ -9,7 +9,8 @@ test("copies a skill and its relative references independently of the download",
   const root = await mkdtemp(path.join(tmpdir(), "opencode-import-skill-"))
   const source = path.join(root, "review-docs")
   const data = path.join(root, "profile")
-  const manifest = "---\nname: review-docs\n---\nRead references/checklist.md."
+  // Multi-byte characters make the UTF-8 length differ from the string length.
+  const manifest = "---\nname: review-docs\n---\nRead references/checklist.md — vérifier les exemples ✓."
 
   try {
     await mkdir(path.join(source, "references"), { recursive: true })
@@ -24,6 +25,9 @@ test("copies a skill and its relative references independently of the download",
     const copy = path.join(data, Herdr.importedSkillsFolder, result.skill.id)
 
     expect(result.skill.name).toBe("review-docs")
+    expect(result.skill.bytes).toBe(Buffer.byteLength(manifest, "utf8"))
+    expect(result.skill.bytes).toBe((await readFile(path.join(copy, "SKILL.md"))).byteLength)
+    expect(result.skill.bytes).toBeGreaterThan(manifest.length)
     expect(await readFile(path.join(copy, "SKILL.md"), "utf8")).toBe(manifest)
     expect(await readFile(path.join(copy, "references", "checklist.md"), "utf8")).toBe("Verify the examples.")
 
