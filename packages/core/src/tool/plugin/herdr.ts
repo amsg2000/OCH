@@ -185,6 +185,26 @@ export const Plugin = {
                       team.activation,
                       workflowEpoch,
                     )
+                    // The revision is computed without disk reads; the persona is read only to prime the terminal.
+                    const personaRevision = HerdrInstructions.personaRevision(persona)
+                    // Only the coordinator starts, retires, primes and labels a terminal. A teammate's message (a
+                    // one-shot HERDR_PEER reply or a native worker's call) reaches only a confirmed live incarnation.
+                    if (from !== "coordinator") {
+                      const answer = yield* HerdrCli.sendPeer({
+                        worker: builtin,
+                        terminalName,
+                        sessionID: coordinator.id,
+                        activation: team.activation,
+                        epoch: workflowEpoch,
+                        directory: coordinator.location.directory,
+                        personaRevision,
+                        message: message.text,
+                        global,
+                        processes,
+                        cancel: context.cancel,
+                      })
+                      return `Herdr ${persona.id} (${persona.engine} via hc:${terminalName}):\n${answer}`
+                    }
                     const cliTeammates = profile.workers.flatMap((worker) =>
                       worker.id !== persona.id && worker.engine !== "opencode" && worker.engine !== "custom"
                         ? [
@@ -204,7 +224,7 @@ export const Plugin = {
                     )
                     const peerLine = (peerSender: string | undefined) =>
                       peerSender && cliTeammates.length > 0
-                        ? `Your hc terminal is ${JSON.stringify(terminalName)}. CLI teammates on hc: ${cliTeammates.map((peer) => `${peer.worker.id} (${JSON.stringify(peer.terminalName)})`).join(", ")}. To message a teammate directly, run \`${HerdrCli.shellQuote(peerSender)} <worker-id> "<message>"\`; read a teammate's screen with \`hc read <terminal-name>\` (never sleep or poll). A teammate becomes reachable only once the coordinator has started it and it has confirmed its Herdr instructions; when the helper refuses, report to the coordinator instead of retrying in a loop. Limit peer messages to at most 2 concise exchanges; do not loop back and forth.`
+                        ? `Your hc terminal is ${JSON.stringify(terminalName)}. CLI teammates on hc: ${cliTeammates.map((peer) => `${peer.worker.id} (${JSON.stringify(peer.terminalName)})`).join(", ")}. To message a teammate directly, run \`${HerdrCli.shellQuote(peerSender)} <worker-id> "<message>"\`; read a teammate's screen with \`${HerdrCli.shellQuote(peerSender)} --read <worker-id>\` (never sleep or poll). A teammate becomes reachable only once the coordinator has started it and it has confirmed its Herdr instructions; when the helper refuses, report to the coordinator instead of retrying in a loop. Limit peer messages to at most 2 concise exchanges; do not loop back and forth.`
                         : `Your hc terminal is ${JSON.stringify(terminalName)}.`
                     const answer = yield* HerdrCli.runHc({
                       worker: builtin,
@@ -214,8 +234,7 @@ export const Plugin = {
                       epoch: workflowEpoch,
                       mode,
                       directory: coordinator.location.directory,
-                      // The revision is computed without disk reads; the persona is read only to prime the terminal.
-                      personaRevision: HerdrInstructions.personaRevision(persona),
+                      personaRevision,
                       resolveInitialPrompt: (primeContext) =>
                         HerdrCli.persona(persona, storage).pipe(
                           Effect.map((personal) =>

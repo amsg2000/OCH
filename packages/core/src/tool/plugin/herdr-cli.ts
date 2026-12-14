@@ -108,6 +108,47 @@ const ownedBy = (labels: Readonly<Record<string, string>> | undefined, owner: Ow
     ? labels?.["opencode.epoch"] === String(owner.epoch)
     : labels?.["opencode.epoch"] === undefined)
 
+/**
+ * The one peer-readiness predicate: `sendPeer` applies it in-process and the peer-send helper embeds its source
+ * verbatim, so it must stay self-contained apart from `ownedBy`. A teammate is ready only when its live incarnation
+ * is owned by the team and carries the `v2:` priming and peer-readiness tokens bound to its address, pid and persona.
+ */
+const verifyPeerTerminal = (
+  info: unknown,
+  target: Owner & { readonly personaRevision: string },
+):
+  | { ok: true; address: string }
+  | { ok: false; reason: "its terminal is not live" | "this incarnation has not confirmed its Herdr instructions" } => {
+  const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+    value !== null && typeof value === "object" && !Array.isArray(value)
+  // Matches HcTerminal's string-valued labels, so a lookup that boundary would reject is never trusted here.
+  const isLabels = (value: unknown): value is Readonly<Record<string, string>> =>
+    isRecord(value) && Object.values(value).every((item) => typeof item === "string")
+  if (!isRecord(info)) return { ok: false, reason: "its terminal is not live" }
+  const address = info["address"]
+  const pid = info["pid"]
+  const labels = info["labels"]
+  if (
+    info["state"] !== "live" ||
+    typeof pid !== "number" ||
+    !Number.isInteger(pid) ||
+    pid <= 0 ||
+    typeof address !== "string" ||
+    address.length === 0 ||
+    !isLabels(labels)
+  )
+    return { ok: false, reason: "its terminal is not live" }
+  const expected = "v2:" + address + ":" + pid + ":" + target.personaRevision
+  if (
+    !ownedBy(labels, target) ||
+    labels["opencode.protocol"] !== "v2" ||
+    labels["opencode.primed"] !== expected ||
+    labels["opencode.peer_ready"] !== expected
+  )
+    return { ok: false, reason: "this incarnation has not confirmed its Herdr instructions" }
+  return { ok: true, address }
+}
+
 const hcRun = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ address: Schema.String.check(Schema.isMinLength(1)) })),
 )
@@ -255,59 +296,54 @@ const writePeerSender = (input: {
 }
 
 function peerSenderScript(hcBin: string, hcEnv: Readonly<Record<string, string>>, peers: ReadonlyArray<Owner>) {
+  // The shared predicates are bound under their runtime names, so a minified build that renames `ownedBy` inside
+  // `verifyPeerTerminal` still resolves it; the helper's own names live in a block so they cannot collide with them.
   return `import { spawnSync } from "node:child_process"
 
-const hcBin = ${JSON.stringify(hcBin)}
-const hcEnv = ${JSON.stringify(hcEnv)}
-const peers = ${JSON.stringify(peers)}
-const ownedBy = ${ownedBy.toString()}
+const ${ownedBy.name} = ${ownedBy.toString()}
+const verifyPeerTerminal = ${verifyPeerTerminal.toString()}
 
-const fail = (text) => {
-  process.stderr.write(text + "\\n")
-  process.exit(1)
-}
-const [name = "", ...words] = process.argv.slice(2)
-const message = words.join(" ")
-// An exact worker ID wins over a terminal name, so one teammate's terminal can never shadow another's ID.
-const target = peers.find((peer) => peer.workerID === name) ?? peers.find((peer) => peer.terminalName === name)
-if (!target) fail("Unknown Herdr teammate " + JSON.stringify(name) + ". Teammates: " + peers.map((peer) => peer.workerID).join(", "))
-if (!message.trim()) fail("Usage: <worker-id> \\"<message>\\"")
-const refuse = (reason) =>
-  fail("Herdr teammate " + target.workerID + " (" + target.terminalName + ") is not ready/primed yet: " + reason + ". Ask the coordinator to assign it work or retry once ready.")
+{
+  const hcBin = ${JSON.stringify(hcBin)}
+  const hcEnv = ${JSON.stringify(hcEnv)}
+  const peers = ${JSON.stringify(peers)}
 
-const env = { ...process.env, ...hcEnv }
-delete env.BUN_BE_BUN
-const got = spawnSync(hcBin, ["get", "--json", target.terminalName], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15000 })
-if (got.status !== 0) refuse("its terminal is not running")
-const parse = (text) => {
-  try {
-    return JSON.parse(text)
-  } catch {
-    return undefined
+  const fail = (text) => {
+    process.stderr.write(text + "\\n")
+    process.exit(1)
   }
+  // \`--read <worker-id>\` cannot be a worker ID: Herdr worker IDs start with a lowercase letter.
+  const reading = process.argv[2] === "--read"
+  if (reading && process.argv.length !== 4) fail("Usage: --read <worker-id>")
+  const name = (reading ? process.argv[3] : process.argv[2]) ?? ""
+  const message = reading ? "" : process.argv.slice(3).join(" ")
+  // An exact worker ID wins over a terminal name, so one teammate's terminal can never shadow another's ID.
+  const target = peers.find((peer) => peer.workerID === name) ?? peers.find((peer) => peer.terminalName === name)
+  if (!target) fail("Unknown Herdr teammate " + JSON.stringify(name) + ". Teammates: " + peers.map((peer) => peer.workerID).join(", "))
+  if (!reading && !message.trim()) fail("Usage: <worker-id> \\"<message>\\"")
+  const refuse = (reason) =>
+    fail("Herdr teammate " + target.workerID + " (" + target.terminalName + ") is not ready/primed yet: " + reason + ". Ask the coordinator to assign it work or retry once ready.")
+
+  const env = { ...process.env, ...hcEnv }
+  delete env.BUN_BE_BUN
+  const got = spawnSync(hcBin, ["get", "--json", target.terminalName], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15000 })
+  if (got.status !== 0) refuse("its terminal is not running")
+  const parse = (text) => {
+    try {
+      return JSON.parse(text)
+    } catch {
+      return undefined
+    }
+  }
+  const verified = verifyPeerTerminal(parse(got.stdout ?? ""), target)
+  if (!verified.ok) refuse(verified.reason)
+  // Both modes act on the verified address, never on the name, which a respawned terminal could take over.
+  const args = reading
+    ? ["read", "--lines", "120", "--", verified.address]
+    : ["send", "--json", "--wait", "--", verified.address, message]
+  const done = spawnSync(hcBin, args, { env, stdio: ["ignore", "inherit", "inherit"] })
+  process.exit(done.status ?? 1)
 }
-const info = parse(got.stdout ?? "")
-const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
-if (
-  !isObject(info) ||
-  info.state !== "live" ||
-  !Number.isInteger(info.pid) ||
-  info.pid <= 0 ||
-  typeof info.address !== "string" ||
-  info.address.length === 0 ||
-  !isObject(info.labels)
-)
-  refuse("its terminal is not live")
-const expected = "v2:" + info.address + ":" + info.pid + ":" + target.personaRevision
-if (
-  !ownedBy(info.labels, target) ||
-  info.labels["opencode.protocol"] !== "v2" ||
-  info.labels["opencode.primed"] !== expected ||
-  info.labels["opencode.peer_ready"] !== expected
-)
-  refuse("this incarnation has not confirmed its Herdr instructions")
-const sent = spawnSync(hcBin, ["send", "--json", "--wait", "--", info.address, message], { env, stdio: ["ignore", "inherit", "inherit"] })
-process.exit(sent.status ?? 1)
 `
 }
 
@@ -325,6 +361,120 @@ function canonical(value: unknown): unknown {
       .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
       .map((entry) => [entry[0], canonical(entry[1])]),
   )
+}
+
+/**
+ * The hc commands one worker terminal needs, shared by the coordinator path (`runHc`) and peer delivery
+ * (`sendPeer`). `cancel`, when given, ends a send early; an interrupted send always interrupts its terminal.
+ */
+const hcCommands = (input: {
+  hcBin: string
+  hcEnv: Readonly<Record<string, string>>
+  directory: string
+  processes: AppProcess.Interface
+  engine: Herdr.BuiltInCli
+  terminalName: string
+  cancel?: Effect.Effect<void>
+}) => {
+  const hc = (args: readonly string[], timeout: "5 seconds" | "15 seconds" | "10 minutes" = "15 seconds") =>
+    input.processes.run(
+      ChildProcess.make(input.hcBin, [...args], {
+        cwd: input.directory,
+        env: input.hcEnv,
+        extendEnv: true,
+        stdin: "ignore",
+      }),
+      {
+        timeout,
+        maxOutputBytes: 512 * 1024,
+        maxErrorBytes: 8 * 1024,
+      },
+    )
+
+  // `found` says hc knows the terminal; `info` is undefined when its JSON could not be decoded.
+  const inspect = (target: string) =>
+    hc(["get", "--json", target], "5 seconds").pipe(
+      Effect.option,
+      Effect.map((checked) =>
+        Option.isSome(checked) && checked.value.exitCode === 0
+          ? { found: true, info: Option.getOrUndefined(hcTerminal(checked.value.stdout.toString("utf8").trim())) }
+          : { found: false, info: undefined },
+      ),
+    )
+
+  const screen = (target: string) =>
+    hc(["read", "--json", "--lines", "120", target], "5 seconds").pipe(
+      Effect.option,
+      Effect.map((raw) =>
+        Option.isSome(raw) && raw.value.exitCode === 0
+          ? (Option.getOrUndefined(hcRead(raw.value.stdout.toString("utf8").trim()))?.text ?? "")
+          : "",
+      ),
+    )
+
+  // `ack` is the fresh acknowledgement token a baseline asks for; a follow-up has none.
+  const deliver = (target: string, message: string, ack?: string) =>
+    Effect.gen(function* () {
+      const baseline = ack !== undefined
+      const beforeText = yield* screen(target)
+      // `--` keeps a message that starts with `-` from being read as an option.
+      const sendRun = hc(["send", "--json", "--wait", "--timeout", "600", "--", target, message], "10 minutes").pipe(
+        Effect.mapError(
+          (error) => new ToolFailure({ message: `${input.engine} did not complete in hc: ${error.message}` }),
+        ),
+        // Whatever interrupts the send (this cancel, or a caller racing its own cancel around the terminal lock)
+        // also interrupts the worker at the address it was sent to.
+        Effect.onInterrupt(() => hc(["interrupt", "--json", target], "5 seconds").pipe(Effect.ignore)),
+      )
+
+      const sent = yield* input.cancel
+        ? Effect.raceFirst(
+            sendRun,
+            input.cancel.pipe(Effect.andThen(Effect.fail(new ToolFailure({ message: "Herdr worker was stopped" })))),
+          )
+        : sendRun
+
+      if (sent.exitCode !== 0) {
+        const detail = sent.stderr.toString("utf8").trim() || sent.stdout.toString("utf8").trim()
+        return yield* new ToolFailure({
+          message: `hc send to ${input.terminalName} failed${detail ? `: ${detail.slice(0, 600)}` : ""}`,
+        })
+      }
+
+      const parsedSend = Option.getOrUndefined(hcSendResult(sent.stdout.toString("utf8").trim()))
+      // A CLI without OSC 7501 status reports `started: null`; an explicit refusal, or a reply that does not
+      // decode as a send result (unreadable, empty or unrelated JSON), is indeterminate.
+      if (parsedSend === undefined || parsedSend.started === false || parsedSend.wait.reason === "not_started")
+        return yield* new ToolFailure({
+          message: `hc could not confirm that ${input.engine} in terminal "${input.terminalName}" started on the message.${baseline ? " Its Herdr instructions were not marked as received and are sent again with the next message." : " Check the worker in the Herdr terminal before resending."}`,
+        })
+
+      const afterText = yield* screen(target)
+      // Peer readiness needs positive evidence that the worker processed the message: an OSC 7501 start, an
+      // explicit idle completion status, or the fresh acknowledgement token newly on screen. A redraw, an
+      // echo of the prompt or an ended wait alone is not enough.
+      const exited = parsedSend.wait.reason === "exit"
+      const peerConfirmed =
+        !exited &&
+        (parsedSend.started === true ||
+          (parsedSend.started === null && parsedSend.wait.reason === "status" && parsedSend.wait.status === "idle") ||
+          (parsedSend.started === null &&
+            ack !== undefined &&
+            afterText.includes(ack) &&
+            !beforeText.includes(ack) &&
+            !message.includes(ack)))
+      const delta = cleanTerminalOutput(diffScreen(beforeText, afterText))
+      const note = statusNote(input.terminalName, parsedSend.wait.reason, parsedSend.wait.status ?? parsedSend.status)
+      const combined = [delta, note].filter(Boolean).join("\n\n").trim()
+      const answer = !combined
+        ? `[Herdr: ${input.terminalName} finished with no new screen output]`
+        : combined.length > responseLimit
+          ? combined.slice(0, responseLimit) + "\n[Herdr: response shortened]"
+          : combined
+      return { answer, exited, peerConfirmed }
+    })
+
+  return { hc, inspect, deliver }
 }
 
 export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
@@ -376,32 +526,18 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
     epoch: input.epoch,
   }
   const owned = (info: TerminalInfo) => ownedBy(info.labels, owner)
-
-  const hc = (args: readonly string[], timeout: "5 seconds" | "15 seconds" | "10 minutes" = "15 seconds") =>
-    input.processes.run(
-      ChildProcess.make(hcBin, [...args], {
-        cwd: input.directory,
-        env: hcEnv,
-        extendEnv: true,
-        stdin: "ignore",
-      }),
-      {
-        timeout,
-        maxOutputBytes: 512 * 1024,
-        maxErrorBytes: 8 * 1024,
-      },
-    )
-
-  // `found` says hc knows the terminal; `info` is undefined when its JSON could not be decoded.
-  const inspect = (target: string) =>
-    hc(["get", "--json", target], "5 seconds").pipe(
-      Effect.option,
-      Effect.map((checked) =>
-        Option.isSome(checked) && checked.value.exitCode === 0
-          ? { found: true, info: Option.getOrUndefined(hcTerminal(checked.value.stdout.toString("utf8").trim())) }
-          : { found: false, info: undefined },
-      ),
-    )
+  const commands = hcCommands({
+    hcBin,
+    hcEnv,
+    directory: input.directory,
+    processes: input.processes,
+    engine: input.worker.engine,
+    terminalName: input.terminalName,
+    cancel: input.cancel,
+  })
+  const hc = commands.hc
+  const inspect = commands.inspect
+  const deliver = commands.deliver
 
   const occupied = () =>
     new ToolFailure({
@@ -465,78 +601,6 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
           message: `hc started ${command} without reporting its terminal address, so nothing was sent to it.`,
         })
       return { existing: false, address: run.address }
-    })
-
-  const screen = (target: string) =>
-    hc(["read", "--json", "--lines", "120", target], "5 seconds").pipe(
-      Effect.option,
-      Effect.map((raw) =>
-        Option.isSome(raw) && raw.value.exitCode === 0
-          ? (Option.getOrUndefined(hcRead(raw.value.stdout.toString("utf8").trim()))?.text ?? "")
-          : "",
-      ),
-    )
-
-  // `ack` is the fresh acknowledgement token a baseline asks for; a follow-up has none.
-  const deliver = (target: string, message: string, ack?: string) =>
-    Effect.gen(function* () {
-      const baseline = ack !== undefined
-      const beforeText = yield* screen(target)
-      // `--` keeps a message that starts with `-` from being read as an option.
-      const sendRun = hc(["send", "--json", "--wait", "--timeout", "600", "--", target, message], "10 minutes").pipe(
-        Effect.mapError(
-          (error) => new ToolFailure({ message: `${input.worker.engine} did not complete in hc: ${error.message}` }),
-        ),
-      )
-
-      const sent = yield* input.cancel
-        ? Effect.raceFirst(
-            sendRun,
-            input.cancel.pipe(
-              Effect.andThen(hc(["interrupt", "--json", target], "5 seconds").pipe(Effect.ignore)),
-              Effect.andThen(Effect.fail(new ToolFailure({ message: "Herdr worker was stopped" }))),
-            ),
-          )
-        : sendRun
-
-      if (sent.exitCode !== 0) {
-        const detail = sent.stderr.toString("utf8").trim() || sent.stdout.toString("utf8").trim()
-        return yield* new ToolFailure({
-          message: `hc send to ${input.terminalName} failed${detail ? `: ${detail.slice(0, 600)}` : ""}`,
-        })
-      }
-
-      const parsedSend = Option.getOrUndefined(hcSendResult(sent.stdout.toString("utf8").trim()))
-      // A CLI without OSC 7501 status reports `started: null`; an explicit refusal, or a reply that does not
-      // decode as a send result (unreadable, empty or unrelated JSON), is indeterminate.
-      if (parsedSend === undefined || parsedSend.started === false || parsedSend.wait.reason === "not_started")
-        return yield* new ToolFailure({
-          message: `hc could not confirm that ${input.worker.engine} in terminal "${input.terminalName}" started on the message.${baseline ? " Its Herdr instructions were not marked as received and are sent again with the next message." : " Check the worker in the Herdr terminal before resending."}`,
-        })
-
-      const afterText = yield* screen(target)
-      // Peer readiness needs positive evidence that the worker processed the message: an OSC 7501 start, an
-      // explicit idle completion status, or the fresh acknowledgement token newly on screen. A redraw, an
-      // echo of the prompt or an ended wait alone is not enough.
-      const exited = parsedSend.wait.reason === "exit"
-      const peerConfirmed =
-        !exited &&
-        (parsedSend.started === true ||
-          (parsedSend.started === null && parsedSend.wait.reason === "status" && parsedSend.wait.status === "idle") ||
-          (parsedSend.started === null &&
-            ack !== undefined &&
-            afterText.includes(ack) &&
-            !beforeText.includes(ack) &&
-            !message.includes(ack)))
-      const delta = cleanTerminalOutput(diffScreen(beforeText, afterText))
-      const note = statusNote(input.terminalName, parsedSend.wait.reason, parsedSend.wait.status ?? parsedSend.status)
-      const combined = [delta, note].filter(Boolean).join("\n\n").trim()
-      const answer = !combined
-        ? `[Herdr: ${input.terminalName} finished with no new screen output]`
-        : combined.length > responseLimit
-          ? combined.slice(0, responseLimit) + "\n[Herdr: response shortened]"
-          : combined
-      return { answer, exited, peerConfirmed }
     })
 
   // Priming is decided, sent and recorded under one lock per terminal, so concurrent turns never race the baseline.
@@ -639,6 +703,62 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
       if (Option.isSome(labelled) && labelled.value.exitCode === 0) return delivered.answer
       return unrecorded(`hc could not record that terminal "${input.terminalName}" received its baseline`)
     }),
+  )
+})
+
+/**
+ * Delivers a teammate's message to a CLI worker's hc terminal. Peer delivery never starts, retires, primes or
+ * labels a terminal: it sends only to the live incarnation that `verifyPeerTerminal` accepts, the same predicate
+ * the managed peer-send helper runs, and refuses anything else without a send.
+ */
+export const sendPeer = Effect.fn("HerdrCli.sendPeer")(function* (input: {
+  worker: Herdr.Persona & { engine: Herdr.BuiltInCli }
+  terminalName: string
+  sessionID: string
+  activation?: string
+  epoch?: number
+  directory: string
+  personaRevision: string
+  message: string
+  global: Global.Interface
+  processes: AppProcess.Interface
+  cancel?: Effect.Effect<void>
+}) {
+  const started = yield* core(input.global, input.processes)
+  const commands = hcCommands({
+    hcBin: started.hcBin,
+    hcEnv: started.hcEnv,
+    directory: input.directory,
+    processes: input.processes,
+    engine: input.worker.engine,
+    terminalName: input.terminalName,
+  })
+  const refuse = (reason: string) =>
+    new ToolFailure({
+      message: `Herdr teammate ${input.worker.id} (${input.terminalName}) is not ready/primed yet: ${reason}. Ask the coordinator to assign it work or retry once ready.`,
+    })
+  // Shares the coordinator's lock, so a peer message never interleaves with a baseline or another turn.
+  const delivery = lockFor(input.terminalName).withPermit(
+    Effect.gen(function* () {
+      const checked = yield* commands.inspect(input.terminalName)
+      if (!checked.found) return yield* refuse("its terminal is not running")
+      const verified = verifyPeerTerminal(checked.info, {
+        sessionID: input.sessionID,
+        workerID: input.worker.id,
+        activation: input.activation,
+        epoch: input.epoch,
+        personaRevision: input.personaRevision,
+      })
+      if (!verified.ok) return yield* refuse(verified.reason)
+      const delivered = yield* commands.deliver(verified.address, input.message)
+      return delivered.answer
+    }),
+  )
+  // Cancelling releases a caller still waiting for the lock, and interrupts a send already under way.
+  if (!input.cancel) return yield* delivery
+  return yield* Effect.raceFirst(
+    delivery,
+    input.cancel.pipe(Effect.andThen(Effect.fail(new ToolFailure({ message: "Herdr worker was stopped" })))),
   )
 })
 

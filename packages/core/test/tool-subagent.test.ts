@@ -28,6 +28,7 @@ import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { HerdrSession } from "@opencode/core/session/herdr"
+import { HerdrInstructions } from "@opencode/core/instructions/herdr"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
@@ -43,6 +44,7 @@ import { HerdrTool } from "@opencode/core/tool/plugin/herdr"
 import { Tool } from "@opencode/core/tool"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { withEnv } from "./fixture/env"
+import { installFakeHc, statefulFakeHc, statefulFakeHcState } from "./fixture/fake-hc"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
@@ -285,7 +287,9 @@ describe("SubagentTool", () => {
       const review = yield* Deferred.await(beganReview)
       expect(review.system).toContain("Review compiler constraints.")
       expect(review.tools).toContain("read")
-      expect(review.tools.filter((tool) => !["read", "glob", "grep", "list", "skill", "herdr"].includes(tool))).toEqual([])
+      expect(review.tools.filter((tool) => !["read", "glob", "grep", "list", "skill", "herdr"].includes(tool))).toEqual(
+        [],
+      )
       yield* sessions.wait(parent.id)
       expect((yield* sessions.context(parent.id)).some((message) => message.type === "synthetic")).toBe(false)
 
@@ -1222,6 +1226,219 @@ describe.skipIf(process.platform === "win32")("Herdr subscription workers", () =
             expect((yield* sessions.list({ parentID: planning.id })).data).toEqual([])
             expect((yield* sessions.list({ parentID: programming.id })).data).toEqual([])
           }),
+        ),
+      ),
+    ),
+  )
+
+  productionIt.live("routes peer messages to hc workers only through their confirmed live incarnation", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        withEnv(
+          {
+            PATH: `${dir.path}${path.delimiter}${process.env.PATH}`,
+            FAKE_HC_DIR: dir.path,
+            OPENCODE_HERDR_HC: undefined,
+          },
+          () =>
+            Effect.gen(function* () {
+              yield* installFakeHc(dir.path, statefulFakeHc)
+              const fake = statefulFakeHcState(dir.path)
+              // hc never runs these; the coordinator only needs them on PATH to launch a terminal.
+              yield* Effect.forEach(
+                ["claude", "agy"],
+                (bin) =>
+                  Effect.promise(async () => {
+                    await Bun.write(path.join(dir.path, bin), "#!/bin/sh\nexit 0\n")
+                    await chmod(path.join(dir.path, bin), 0o755)
+                  }),
+                { discard: true },
+              )
+              const probe = path.join(dir.path, "custom-probe")
+              yield* Effect.promise(async () => {
+                await Bun.write(
+                  probe,
+                  `#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' 'Probe checked.' 'HERDR_PEER {"to":"critic","message":"ONE_SHOT_PEER_PROBE"}'\n`,
+                )
+                await chmod(probe, 0o755)
+              })
+              yield* Effect.promise(() =>
+                Bun.write(path.join(dir.path, "opencode.json"), JSON.stringify({ experimental: { herdr: true } })),
+              )
+              const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+              const sessions = yield* Session.Service
+              const coordinator = yield* sessions.create({
+                location,
+                model: parentModel,
+                metadata: {
+                  herdr: {
+                    mode: "planning",
+                    settings: {
+                      planning: {
+                        workers: [
+                          { id: "architect", engine: "claude", rules: "ARCHITECT-RULES" },
+                          { id: "critic", engine: "antigravity", rules: "CRITIC-RULES" },
+                          { id: "custom-probe", engine: "custom", cliID: "cli-probe" },
+                          { id: "analyst", engine: "opencode" },
+                        ],
+                      },
+                      catalog: [
+                        { id: "claude", models: [] },
+                        { id: "antigravity", models: [] },
+                        { id: "cli-probe", executable: probe, models: [] },
+                      ],
+                    },
+                  },
+                },
+              })
+              const locations = yield* LocationServiceMap.Service
+              yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(
+                Effect.provide(locations.get(coordinator.location)),
+              )
+              const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(coordinator.location)))
+              const calls = { next: 0 }
+              const send = (from: Session.ID, to: string, message: string) =>
+                executeTool(registry, {
+                  ...toolIdentity,
+                  sessionID: from,
+                  call: {
+                    type: "tool-call",
+                    id: `call-hc-${calls.next++}`,
+                    name: HerdrTool.name,
+                    input: { to, message },
+                  },
+                })
+              const architectTerminal = HerdrSession.terminalName(coordinator.id, "architect")
+              const criticTerminal = HerdrSession.terminalName(coordinator.id, "critic")
+              // Every address critic's terminal has had, so an attempt against a replaced incarnation still counts.
+              const criticAddresses = new Set<string>()
+              // Attempts to start, retire, label or type into critic's terminal, whether or not hc found it: by its
+              // name or one of its addresses, or resolved to it.
+              const touchingCritic = fake.commands.pipe(
+                Effect.map((commands) =>
+                  commands.filter(
+                    (command) =>
+                      ["run", "send", "label", "kill", "rm"].includes(command.cmd) &&
+                      (command.terminal === criticTerminal ||
+                        command.target === criticTerminal ||
+                        (command.target !== undefined && criticAddresses.has(command.target))),
+                  ),
+                ),
+              )
+              const criticSends = fake.terminal(criticTerminal).pipe(Effect.map((terminal) => terminal?.sent ?? []))
+
+              // The coordinator primes architect; its baseline advertises the managed helper for sending and reading.
+              expect((yield* send(coordinator.id, "architect", "TASK_ARCHITECT")).status).toBe("completed")
+              const baseline = (yield* fake.terminal(architectTerminal))?.sent[0] ?? ""
+              expect(baseline).toContain("You are worker architect")
+              const helper = baseline.match(/run `('[^']+-send') <worker-id> "<message>"`/)?.[1]
+              expect(helper).toBeDefined()
+              expect(baseline).toContain(`read a teammate's screen with \`${helper} --read <worker-id>\``)
+              expect(baseline).not.toContain("hc read")
+              expect(baseline).not.toContain("hc send")
+
+              // critic is unstarted: the one-shot HERDR_PEER reply and the native worker are both refused.
+              const probeUnstarted = yield* send(coordinator.id, "custom-probe", "PROBE_ONE")
+              expect(probeUnstarted.status).toBe("completed")
+              expect(probeUnstarted.output).toContain("Probe checked.")
+              expect(probeUnstarted.output).toMatch(/Herdr peer delivery to critic:\n.*not ready\/primed yet/)
+              expect(yield* touchingCritic).toEqual([])
+              expect((yield* send(coordinator.id, "analyst", "Start analysing")).status).toBe("completed")
+              const analyst = (yield* sessions.list({ parentID: coordinator.id })).data.find(
+                (item) => HerdrSession.membership(item)?.worker === "analyst",
+              )
+              if (!analyst) return yield* Effect.die("Expected the analyst session")
+              const nativeUnstarted = yield* send(analyst.id, "critic", "NATIVE_PEER_PROBE")
+              expect(nativeUnstarted.status).toBe("error")
+              expect(nativeUnstarted.error?.message).toContain("not ready/primed yet")
+              expect(yield* touchingCritic).toEqual([])
+              expect(yield* fake.terminal(criticTerminal)).toBeUndefined()
+
+              // The coordinator starts and primes critic.
+              expect((yield* send(coordinator.id, "critic", "TASK_CRITIC")).status).toBe("completed")
+              const primed = yield* fake.terminal(criticTerminal)
+              if (!primed) return yield* Effect.die("Expected critic's terminal")
+              criticAddresses.add(primed.address)
+              const token = `v2:${primed.address}:${primed.pid}:${HerdrInstructions.personaRevision({ rules: "CRITIC-RULES" })}`
+              expect(primed.sent).toHaveLength(1)
+              expect(primed.sent[0]).toContain("You are worker critic")
+              expect(primed.labels["opencode.primed"]).toBe(token)
+              expect(primed.labels["opencode.peer_ready"]).toBe(token)
+              const primedTouches = (yield* touchingCritic).length
+
+              // Both peer paths now send exactly the authenticated task to the validated address, and nothing else.
+              const probePrimed = yield* send(coordinator.id, "custom-probe", "PROBE_TWO")
+              expect(probePrimed.status).toBe("completed")
+              expect(probePrimed.output).toContain(
+                `Herdr peer delivery to critic:\nHerdr critic (antigravity via hc:${criticTerminal}):\nCRITIC_SCREEN_DELTA_2`,
+              )
+              expect(probePrimed.output).not.toContain('"started"')
+              const nativePrimed = yield* send(analyst.id, "critic", "NATIVE_PEER_PROBE")
+              expect(nativePrimed.status).toBe("completed")
+              expect(nativePrimed.output).toBe(
+                `Herdr critic (antigravity via hc:${criticTerminal}):\nCRITIC_SCREEN_DELTA_3`,
+              )
+              expect((yield* criticSends).slice(1)).toEqual([
+                '<herdr-message from="custom-probe" to="critic">\nONE_SHOT_PEER_PROBE\n</herdr-message>',
+                '<herdr-message from="analyst" to="critic">\nNATIVE_PEER_PROBE\n</herdr-message>',
+              ])
+              const peerTouches = (yield* touchingCritic).slice(primedTouches)
+              expect(peerTouches.map((command) => [command.cmd, command.args.at(-2)])).toEqual([
+                ["send", primed.address],
+                ["send", primed.address],
+              ])
+
+              // A same-name replacement carrying the earlier incarnation's labels, then a live owned incarnation that
+              // never confirmed readiness: both peer paths are refused and nothing touches the terminal.
+              const revision = HerdrInstructions.personaRevision({ rules: "CRITIC-RULES" })
+              const stale = (previous: Readonly<Record<string, string>>) => ({ ...previous })
+              const unconfirmed = (
+                previous: Readonly<Record<string, string>>,
+                next: { address: string; pid: number },
+              ) => ({
+                ...Object.fromEntries(Object.entries(previous).filter(([key]) => key !== "opencode.peer_ready")),
+                "opencode.primed": `v2:${next.address}:${next.pid}:${revision}`,
+              })
+              yield* Effect.forEach(
+                [stale, unconfirmed],
+                (labels) =>
+                  Effect.gen(function* () {
+                    yield* fake.respawn(criticTerminal, labels)
+                    const replaced = yield* fake.terminal(criticTerminal)
+                    if (!replaced) return yield* Effect.die("Expected critic's replacement")
+                    criticAddresses.add(replaced.address)
+                    expect(replaced.address).not.toBe(primed.address)
+                    expect(replaced.labels["opencode.session"]).toBe(coordinator.id)
+                    const before = (yield* touchingCritic).length
+                    const probe = yield* send(coordinator.id, "custom-probe", "PROBE_STALE")
+                    expect(probe.status).toBe("completed")
+                    expect(probe.output).toMatch(/Herdr peer delivery to critic:\n.*not ready\/primed yet/)
+                    expect((yield* touchingCritic).length).toBe(before)
+                    const native = yield* send(analyst.id, "critic", "NATIVE_PEER_PROBE")
+                    expect(native.status).toBe("error")
+                    expect(native.error?.message).toContain("not ready/primed yet")
+                    expect((yield* touchingCritic).length).toBe(before)
+                    expect(yield* criticSends).toEqual([])
+                  }),
+                { discard: true },
+              )
+
+              // The filter above also counts attempts that miss: once critic's terminal is gone, a send, label, kill
+              // or rm by its name or a former address exits 3 and is still counted.
+              const counted = (yield* touchingCritic).length
+              const attempts = [
+                ["rm", "--json", criticTerminal],
+                ["send", "--json", "--wait", "--", criticTerminal, "MISSED"],
+                ["label", "--json", criticTerminal, "opencode.primed=x"],
+                ["kill", "--json", criticTerminal],
+                ["rm", "--json", primed.address],
+              ]
+              const exits = attempts.map(
+                (args) => Bun.spawnSync([path.join(dir.path, "hc"), ...args], { env: process.env }).exitCode,
+              )
+              expect(exits).toEqual([0, 3, 3, 3, 3])
+              expect((yield* touchingCritic).length).toBe(counted + attempts.length)
+            }),
         ),
       ),
     ),

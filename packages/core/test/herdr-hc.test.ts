@@ -1,9 +1,9 @@
 import { describe, expect } from "bun:test"
 import { ToolFailure } from "@opencode/ai/effect"
-import { Effect, FileSystem, Schema } from "effect"
+import { Deferred, Effect, FileSystem, Fiber, Schedule, Schema } from "effect"
 import { ChildProcess } from "effect/process"
 import { randomUUID } from "node:crypto"
-import { chmod, stat } from "node:fs/promises"
+import { chmod, rm, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
 import { Herdr } from "@opencode/schema/herdr"
@@ -19,6 +19,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { AppProcess } from "@opencode/util/process"
 import { withEnv } from "./fixture/env"
+import { fakeHc, installFakeHc } from "./fixture/fake-hc"
 import { tempGlobalLayer } from "./fixture/global"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
@@ -691,83 +692,161 @@ done
       ),
     60_000,
   )
+
+  it.live(
+    "reads and messages a teammate only through its confirmed live incarnation",
+    () =>
+      tmpdirScoped().pipe(
+        Effect.flatMap((dir) =>
+          withEnv(
+            { PATH: `${dir.path}${path.delimiter}${path.dirname(hcPath!)}${path.delimiter}${process.env.PATH}` },
+            () =>
+              Effect.gen(function* () {
+                const global = yield* Global.Service
+                const processes = yield* AppProcess.Service
+                const daemon = HerdrDaemon.make(HerdrDaemon.profilePath(global), global, processes)
+                if (!daemon) return yield* Effect.die("Expected HerdrDaemon on POSIX")
+
+                const sessionID = Session.ID.make("ses_herdr_hc_peer_read")
+                const criticTerminal = HerdrSession.terminalName(sessionID, "critic")
+                yield* writeScript(path.join(dir.path, "agy"), recipientScript("CRITIC"))
+                const architect = { id: "architect", engine: "claude" as const }
+                const critic = { id: "critic", engine: "antigravity" as const, rules: "CRITIC-RULES" }
+                const revision = HerdrInstructions.personaRevision(critic)
+                const hc = (args: string[]) =>
+                  processes.run(
+                    ChildProcess.make(hcPath!, args, { env: daemon.env, extendEnv: true, stdin: "ignore" }),
+                    { timeout: "15 seconds", maxOutputBytes: 512 * 1024, maxErrorBytes: 8 * 1024 },
+                  )
+                const terminal = (target: string) =>
+                  hc(["get", "--json", target]).pipe(
+                    Effect.flatMap(AppProcess.requireSuccess),
+                    Effect.map((result) => decodeTerminal(result.stdout.toString("utf8"))),
+                  )
+                const sendPeer = (message: string) =>
+                  HerdrCli.sendPeer({
+                    worker: critic,
+                    terminalName: criticTerminal,
+                    sessionID,
+                    directory: dir.path,
+                    personaRevision: revision,
+                    message,
+                    global,
+                    processes,
+                  })
+                const peerRead = (helper: string) =>
+                  processes
+                    .run(ChildProcess.make(helper, ["--read", critic.id], { extendEnv: true, stdin: "ignore" }), {
+                      timeout: "60 seconds",
+                      maxOutputBytes: 512 * 1024,
+                      maxErrorBytes: 64 * 1024,
+                    })
+                    .pipe(
+                      Effect.map((result) => ({
+                        exitCode: result.exitCode,
+                        stdout: result.stdout.toString("utf8"),
+                        stderr: result.stderr.toString("utf8"),
+                      })),
+                    )
+                const capture = readText(path.join(dir.path, "agy.capture"))
+
+                return yield* Effect.gen(function* () {
+                  const helper = yield* HerdrCli.ensurePeerSender({
+                    caller: architect.id,
+                    sessionID,
+                    peers: [{ worker: critic, terminalName: criticTerminal, personaRevision: revision }],
+                    global,
+                    processes,
+                  })
+
+                  // Unstarted: both the helper's read and sendPeer refuse, and neither starts the terminal.
+                  const unstartedRead = yield* peerRead(helper)
+                  expect(unstartedRead.exitCode).toBe(1)
+                  expect(unstartedRead.stderr).toContain("not ready/primed yet")
+                  const unstartedSend = yield* sendPeer("PEER_TASK_UNSTARTED").pipe(Effect.flip)
+                  expect(unstartedSend.message).toContain("critic (" + criticTerminal + ") is not ready/primed yet")
+                  expect((yield* hc(["get", "--json", criticTerminal])).exitCode).toBe(3)
+                  expect(yield* capture).toBe("")
+
+                  // The coordinator primes critic; then sendPeer delivers only the task and the helper reads it.
+                  const primed = yield* HerdrCli.runHc({
+                    worker: critic,
+                    terminalName: criticTerminal,
+                    sessionID,
+                    mode: "planning",
+                    directory: dir.path,
+                    personaRevision: revision,
+                    resolveInitialPrompt: (context) =>
+                      Effect.succeed(["BASELINE_CRITIC", context?.ackInstruction, "TASK_ONE"].join("\n")),
+                    followupPrompt: "TASK_ONE",
+                    global,
+                    processes,
+                  })
+                  expect(primed).toContain("DONE_TASK_ONE")
+                  const incarnation = yield* terminal(criticTerminal)
+                  expect(incarnation.labels["opencode.peer_ready"]).toBe(
+                    `v2:${incarnation.address}:${incarnation.pid}:${revision}`,
+                  )
+                  const before = (yield* capture).length
+                  const answer = yield* sendPeer("PEER_TASK_VIA_SEND_PEER")
+                  expect(answer).toContain("CRITIC_PEER_ACK")
+                  expect(answer).not.toContain('"started"')
+                  expect((yield* capture).slice(before)).toBe("PEER_TASK_VIA_SEND_PEER\n")
+                  expect(yield* readText(path.join(dir.path, "agy.acks"))).toBe("ACK PEER_TASK_VIA_SEND_PEER\n")
+                  const labels = (yield* terminal(criticTerminal)).labels
+                  expect(labels).toEqual(incarnation.labels)
+
+                  const read = yield* peerRead(helper)
+                  expect(read.exitCode).toBe(0)
+                  expect(read.stdout).toContain("CRITIC_PEER_ACK")
+                  expect(read.stdout.trimStart().startsWith("{")).toBe(false)
+
+                  // A same-name respawn without priming is neither read nor messaged.
+                  yield* hc(["kill", "--json", incarnation.address]).pipe(Effect.flatMap(AppProcess.requireSuccess))
+                  yield* hc(["rm", "--json", incarnation.address]).pipe(Effect.flatMap(AppProcess.requireSuccess))
+                  yield* hc([
+                    "run",
+                    "--bg",
+                    "--json",
+                    "--name",
+                    criticTerminal,
+                    "--cwd",
+                    dir.path,
+                    "--label",
+                    `opencode.session=${sessionID}`,
+                    "--label",
+                    "opencode.worker=critic",
+                    "--label",
+                    "opencode.protocol=v2",
+                    "--label",
+                    `opencode.primed=${incarnation.labels["opencode.primed"]}`,
+                    "--label",
+                    `opencode.peer_ready=${incarnation.labels["opencode.peer_ready"]}`,
+                    "--",
+                    path.join(dir.path, "agy"),
+                  ]).pipe(Effect.flatMap(AppProcess.requireSuccess))
+                  yield* hc(["wait", "--json", "--timeout", "10", criticTerminal])
+                  const respawned = yield* terminal(criticTerminal)
+                  expect(respawned.address).not.toBe(incarnation.address)
+                  const afterRespawn = (yield* capture).length
+                  const staleRead = yield* peerRead(helper)
+                  expect(staleRead.exitCode).toBe(1)
+                  expect(staleRead.stderr).toContain("not ready/primed yet")
+                  expect((yield* sendPeer("PEER_TASK_STALE").pipe(Effect.flip)).message).toContain(
+                    "not ready/primed yet",
+                  )
+                  expect((yield* capture).length).toBe(afterRespawn)
+                  expect((yield* terminal(criticTerminal)).labels).toEqual(respawned.labels)
+
+                  yield* daemon.cleanupSession(sessionID)
+                }).pipe(Effect.ensuring(daemon.stop.pipe(Effect.ignore)))
+              }),
+          ),
+        ),
+      ),
+    60_000,
+  )
 })
-
-// A scripted hc that records each command, so outcomes the real core rarely produces can be driven exactly.
-// `get` answers every lookup (by name or address) with the "get" file, so a replacement is simulated by changing
-// it; a successful `label` also updates that file, as the real core would.
-const fakeHc = String.raw`import fs from "node:fs"
-import path from "node:path"
-
-const at = (name) => path.join(process.env.FAKE_HC_DIR, name)
-const text = (name) => (fs.existsSync(at(name)) ? fs.readFileSync(at(name), "utf8") : undefined)
-const log = (line) => fs.appendFileSync(at("log"), line + "\n")
-const code = (name) => Number(text(name + ".exit") ?? 0)
-const [cmd, ...args] = process.argv.slice(2)
-const out = (value) => process.stdout.write(value)
-
-if (cmd === "server") {
-  out("{}\n")
-} else if (cmd === "get") {
-  log("get " + args.at(-1))
-  const current = text("get")
-  if (current === undefined) {
-    out(JSON.stringify({ error: { kind: "not_found", message: "no terminal" } }) + "\n")
-    process.exit(3)
-  }
-  out(current)
-} else if (cmd === "run") {
-  log("run " + args.filter((arg, index) => args[index - 1] === "--label").join(" "))
-  if (text("get.run") !== undefined) fs.copyFileSync(at("get.run"), at("get"))
-  out(text("run.out") ?? JSON.stringify({ address: "t9", state: "live" }))
-  process.exit(code("run"))
-} else if (cmd === "send") {
-  log("send " + args.at(-2))
-  fs.appendFileSync(at("sent"), args.at(-1) + "\n")
-  fs.writeFileSync(at("sent.last"), args.at(-1))
-  out(text("send") ?? "")
-  process.exit(code("send"))
-} else if (cmd === "label") {
-  log("label " + args.join(" "))
-  const exit = code("label")
-  const current = text("get")
-  if (exit === 0) {
-    fs.appendFileSync(at("labels"), args.join(" ") + "\n")
-    const info = current === undefined ? undefined : JSON.parse(current)
-    if (info && info.address === args[1]) {
-      info.labels = info.labels ?? {}
-      args.slice(2).forEach((pair) => {
-        const key = pair.slice(0, pair.indexOf("="))
-        const value = pair.slice(pair.indexOf("=") + 1)
-        if (value) info.labels[key] = value
-        else delete info.labels[key]
-      })
-      fs.writeFileSync(at("get"), JSON.stringify(info))
-    }
-  }
-  process.exit(exit)
-} else if (cmd === "read") {
-  log("read " + args.at(-1))
-  const last = text("sent.last")
-  const mode = text("screen")
-  // "ack": the worker processed the baseline and printed the joined token it was asked for.
-  // "echo": the screen was redrawn with only the wrapped echo of the sent prompt, so the anchor is lost.
-  const ack = last?.match(/HERDR_ACK_ followed immediately by ([0-9a-f]+) and ([0-9a-f]+)/)
-  const screen =
-    last === undefined
-      ? "FAKE_SCREEN"
-      : mode === "ack" && ack
-        ? "FAKE_SCREEN\nHERDR_ACK_" + ack[1] + ack[2] + "\nWORKED"
-        : mode === "echo"
-          ? last.replace(/(.{37})/g, "$1\n")
-          : "FAKE_SCREEN"
-  out(JSON.stringify({ text: screen }) + "\n")
-} else {
-  log(cmd + " " + args.at(-1))
-  out("{}\n")
-  process.exit(code(cmd))
-}
-`
 
 const fakeSession = "ses_fake_hc"
 const ownedLabels = (extra: Record<string, string> = {}, worker = "fake-worker") => ({
@@ -811,12 +890,29 @@ const withFakeHc = <A, E, R>(
       // Extra teammates after fake-worker in the helper's peer table.
       extraPeers?: ReadonlyArray<{ id: string; terminalName: string }>
     }) => Effect.Effect<{ exitCode: number; stderr: string }, ToolFailure>
+    // Runs the managed helper's `--read` mode with `args` after `--read` (default: fake-worker).
+    peerRead: (options?: {
+      activation?: string
+      epoch?: number
+      args?: ReadonlyArray<string>
+    }) => Effect.Effect<{ exitCode: number; stdout: string; stderr: string }, ToolFailure>
+    // Delivers a teammate's message to fake-worker in-process through HerdrCli.sendPeer.
+    sendPeer: (options?: {
+      activation?: string
+      epoch?: number
+      message?: string
+      cancel?: Effect.Effect<void>
+    }) => Effect.Effect<string, ToolFailure>
     setGet: (text: string) => Effect.Effect<void>
+    write: (name: string, text: string) => Effect.Effect<void>
+    remove: (name: string) => Effect.Effect<void>
     calls: { resolved: number }
     revision: string
     commands: Effect.Effect<string[]>
     sent: Effect.Effect<string>
     labels: Effect.Effect<string>
+    readArgs: Effect.Effect<string>
+    serverStarts: Effect.Effect<number>
   }) => Effect.Effect<A, E, R>,
 ) =>
   tmpdirScoped().pipe(
@@ -831,11 +927,7 @@ const withFakeHc = <A, E, R>(
           Effect.gen(function* () {
             const global = yield* Global.Service
             const processes = yield* AppProcess.Service
-            yield* Effect.promise(() => Bun.write(path.join(dir.path, "hc.mjs"), fakeHc))
-            yield* writeScript(
-              path.join(dir.path, "hc"),
-              `#!/bin/sh\nexec '${process.execPath}' '${path.join(dir.path, "hc.mjs")}' "$@"\n`,
-            )
+            yield* installFakeHc(dir.path, fakeHc)
             yield* writeScript(path.join(dir.path, "claude"), "#!/bin/sh\nexit 0\n")
             yield* Effect.promise(() =>
               Promise.all(Object.entries(files).map(([name, text]) => Bun.write(path.join(dir.path, name), text))),
@@ -843,6 +935,46 @@ const withFakeHc = <A, E, R>(
             const worker = { id: "fake-worker", engine: "claude" as const, rules: "FAKE-RULES" }
             const revision = HerdrInstructions.personaRevision(worker)
             const calls = { resolved: 0 }
+            // The managed helper of a caller whose teammates are fake-worker and any extra peers.
+            const helper = (options: {
+              activation?: string
+              epoch?: number
+              extraPeers?: ReadonlyArray<{ id: string; terminalName: string }>
+            }) =>
+              HerdrCli.ensurePeerSender({
+                caller: "fake-caller",
+                sessionID: fakeSession,
+                activation: options.activation,
+                epoch: options.epoch,
+                peers: [
+                  { worker, terminalName: "opencode-fake-worker", personaRevision: revision },
+                  ...(options.extraPeers ?? []).map((peer) => {
+                    const extra = { id: peer.id, engine: "claude" as const, rules: `${peer.id.toUpperCase()}-RULES` }
+                    return {
+                      worker: extra,
+                      terminalName: peer.terminalName,
+                      personaRevision: HerdrInstructions.personaRevision(extra),
+                    }
+                  }),
+                ],
+                global,
+                processes,
+              })
+            const runHelper = (file: string, args: ReadonlyArray<string>) =>
+              processes
+                .run(ChildProcess.make(file, [...args], { extendEnv: true, stdin: "ignore" }), {
+                  timeout: "30 seconds",
+                  maxOutputBytes: 512 * 1024,
+                  maxErrorBytes: 64 * 1024,
+                })
+                .pipe(
+                  Effect.orDie,
+                  Effect.map((result) => ({
+                    exitCode: result.exitCode,
+                    stdout: result.stdout.toString("utf8"),
+                    stderr: result.stderr.toString("utf8"),
+                  })),
+                )
             return yield* body({
               calls,
               revision,
@@ -870,44 +1002,43 @@ const withFakeHc = <A, E, R>(
                   processes,
                 }),
               peerSend: (options = {}) =>
-                HerdrCli.ensurePeerSender({
-                  caller: "fake-caller",
+                helper(options).pipe(
+                  Effect.flatMap((file) =>
+                    runHelper(file, [options.target ?? "fake-worker", options.message ?? "PEER_TASK"]),
+                  ),
+                  Effect.map((result) => ({ exitCode: result.exitCode, stderr: result.stderr })),
+                ),
+              peerRead: (options = {}) =>
+                helper(options).pipe(
+                  Effect.flatMap((file) => runHelper(file, ["--read", ...(options.args ?? ["fake-worker"])])),
+                ),
+              sendPeer: (options = {}) =>
+                HerdrCli.sendPeer({
+                  worker,
+                  terminalName: "opencode-fake-worker",
                   sessionID: fakeSession,
                   activation: options.activation,
                   epoch: options.epoch,
-                  peers: [
-                    { worker, terminalName: "opencode-fake-worker", personaRevision: revision },
-                    ...(options.extraPeers ?? []).map((peer) => {
-                      const extra = { id: peer.id, engine: "claude" as const, rules: `${peer.id.toUpperCase()}-RULES` }
-                      return {
-                        worker: extra,
-                        terminalName: peer.terminalName,
-                        personaRevision: HerdrInstructions.personaRevision(extra),
-                      }
-                    }),
-                  ],
+                  directory: dir.path,
+                  personaRevision: revision,
+                  message: options.message ?? "PEER_TASK",
                   global,
                   processes,
-                }).pipe(
-                  Effect.flatMap((helper) =>
-                    processes
-                      .run(
-                        ChildProcess.make(helper, [options.target ?? "fake-worker", options.message ?? "PEER_TASK"], {
-                          extendEnv: true,
-                          stdin: "ignore",
-                        }),
-                        { timeout: "30 seconds", maxOutputBytes: 512 * 1024, maxErrorBytes: 64 * 1024 },
-                      )
-                      .pipe(Effect.orDie),
-                  ),
-                  Effect.map((result) => ({ exitCode: result.exitCode, stderr: result.stderr.toString("utf8") })),
-                ),
+                  cancel: options.cancel,
+                }),
               setGet: (text) => Effect.promise(() => Bun.write(path.join(dir.path, "get"), text)).pipe(Effect.asVoid),
               commands: readText(path.join(dir.path, "log")).pipe(
                 Effect.map((text) => text.split("\n").filter(Boolean)),
               ),
               sent: readText(path.join(dir.path, "sent")),
               labels: readText(path.join(dir.path, "labels")),
+              readArgs: readText(path.join(dir.path, "read.args")),
+              serverStarts: readText(path.join(dir.path, "server")).pipe(
+                Effect.map((text) => text.split("\n").filter(Boolean).length),
+              ),
+              write: (name, text) =>
+                Effect.promise(() => Bun.write(path.join(dir.path, name), text)).pipe(Effect.asVoid),
+              remove: (name) => Effect.promise(() => rm(path.join(dir.path, name), { force: true })),
             })
           }),
       ),
@@ -1443,6 +1574,254 @@ describe.skipIf(process.platform === "win32")("HerdrCli hc priming fail-safes", 
           }),
       )
     }),
+  )
+})
+
+// Waits in real time (bounded) for a fake hc to reach a state, for tests that race a real child process.
+const until = (condition: Effect.Effect<boolean>) =>
+  condition.pipe(
+    Effect.flatMap((done) => (done ? Effect.void : Effect.fail("pending" as const))),
+    Effect.retry({ schedule: Schedule.spaced("20 millis") }),
+    Effect.timeout("10 seconds"),
+    Effect.orDie,
+  )
+
+const refusals = [
+  { name: "a missing terminal (hc get exits 3)", get: undefined },
+  {
+    name: "a finished terminal",
+    get: (token: string) =>
+      JSON.stringify({
+        address: "t9",
+        state: "finished",
+        pid: 4242,
+        labels: ownedLabels({ "opencode.primed": token, "opencode.peer_ready": token }),
+      }),
+  },
+  {
+    name: "a live terminal without a pid",
+    get: (token: string) => liveTerminal(ownedLabels({ "opencode.primed": token, "opencode.peer_ready": token }), null),
+  },
+  {
+    name: "another owner",
+    get: (token: string) =>
+      liveTerminal(
+        ownedLabels({ "opencode.session": "ses_other", "opencode.primed": token, "opencode.peer_ready": token }),
+      ),
+  },
+  {
+    name: "another activation and epoch",
+    get: (token: string) =>
+      liveTerminal(
+        ownedLabels({
+          "opencode.activation": "act_2",
+          "opencode.epoch": "3",
+          "opencode.primed": token,
+          "opencode.peer_ready": token,
+        }),
+      ),
+    activation: "act_1",
+    epoch: 2,
+  },
+  {
+    name: "a protocol other than v2",
+    get: (token: string) =>
+      liveTerminal(ownedLabels({ "opencode.protocol": "v1", "opencode.primed": token, "opencode.peer_ready": token })),
+  },
+  {
+    name: "no priming label",
+    get: (token: string) => liveTerminal(ownedLabels({ "opencode.peer_ready": token })),
+  },
+  {
+    name: "no peer-readiness label",
+    get: (token: string) => liveTerminal(ownedLabels({ "opencode.primed": token })),
+  },
+  {
+    name: "tokens copied from an earlier incarnation after a respawn",
+    get: (token: string) =>
+      liveTerminal(ownedLabels({ "opencode.primed": token, "opencode.peer_ready": token }), 5151, "t10"),
+  },
+  {
+    name: "valid readiness labels plus a non-string label",
+    get: (token: string) =>
+      JSON.stringify({
+        address: "t9",
+        state: "live",
+        pid: 4242,
+        labels: { ...ownedLabels({ "opencode.primed": token, "opencode.peer_ready": token }), extra: 123 },
+      }),
+  },
+]
+
+describe.skipIf(process.platform === "win32")("HerdrCli peer delivery", () => {
+  refusals.forEach((item) =>
+    it.live(`refuses ${item.name} alike in sendPeer, the helper's send and its --read`, () =>
+      withFakeHc({ send: admitted }, (fake) =>
+        Effect.gen(function* () {
+          if (item.get) yield* fake.setGet(item.get(`v2:t9:4242:${fake.revision}`))
+          const options = { activation: item.activation, epoch: item.epoch }
+          const failure = yield* fake.sendPeer(options).pipe(Effect.flip)
+          expect(failure).toBeInstanceOf(ToolFailure)
+          expect(failure.message).toContain("Herdr teammate fake-worker (opencode-fake-worker) is not ready/primed yet")
+          const sent = yield* fake.peerSend(options)
+          expect(sent.exitCode).toBe(1)
+          expect(sent.stderr).toContain("Herdr teammate fake-worker (opencode-fake-worker) is not ready/primed yet")
+          const read = yield* fake.peerRead(options)
+          expect(read.exitCode).toBe(1)
+          expect(read.stdout).toBe("")
+          expect(read.stderr).toContain("Herdr teammate fake-worker (opencode-fake-worker) is not ready/primed yet")
+          // The same reason from all three: one predicate.
+          expect(read.stderr.trim()).toBe(failure.message)
+          expect(sent.stderr.trim()).toBe(failure.message)
+          expect(yield* fake.commands).toEqual([
+            "get opencode-fake-worker",
+            "get opencode-fake-worker",
+            "get opencode-fake-worker",
+          ])
+          expect(yield* fake.readArgs).toBe("")
+          expect(yield* fake.sent).toBe("")
+          expect(yield* fake.labels).toBe("")
+        }),
+      ),
+    ),
+  )
+
+  it.live("sends a peer message once to a primed worker's validated address without labelling it", () =>
+    withFakeHc({ send: admitted, screen: "reply" }, (fake) =>
+      Effect.gen(function* () {
+        const token = `v2:t9:4242:${fake.revision}`
+        yield* fake.setGet(liveTerminal(ownedLabels({ "opencode.primed": token, "opencode.peer_ready": token })))
+        const answer = yield* fake.sendPeer({ message: "PEER_TASK_ONE" })
+        expect(answer).toBe("REPLY_TO PEER_TASK_ONE")
+        expect(fake.calls.resolved).toBe(0)
+        expect(yield* fake.commands).toEqual(["get opencode-fake-worker", "read t9", "send t9", "read t9"])
+        expect(yield* fake.sent).toBe("PEER_TASK_ONE\n")
+        expect(yield* fake.labels).toBe("")
+      }),
+    ),
+  )
+
+  const unconfirmed = [
+    {
+      name: "started: false",
+      send: JSON.stringify({ started: false, wait: { ended: true, reason: "status", status: "idle" } }),
+    },
+    {
+      name: "wait.reason not_started",
+      send: JSON.stringify({ started: null, wait: { ended: true, reason: "not_started" } }),
+    },
+  ]
+  unconfirmed.forEach((item) =>
+    it.live(`fails a peer message on a zero-exit ${item.name} without labelling`, () =>
+      withFakeHc({ send: item.send }, (fake) =>
+        Effect.gen(function* () {
+          const token = `v2:t9:4242:${fake.revision}`
+          yield* fake.setGet(liveTerminal(ownedLabels({ "opencode.primed": token, "opencode.peer_ready": token })))
+          const failure = yield* fake.sendPeer().pipe(Effect.flip)
+          expect(failure).toBeInstanceOf(ToolFailure)
+          expect(failure.message).toContain("could not confirm")
+          expect(failure.message).toContain("before resending")
+          expect((yield* fake.commands).filter((command) => command.startsWith("label"))).toEqual([])
+          expect(yield* fake.labels).toBe("")
+        }),
+      ),
+    ),
+  )
+
+  it.live("interrupts the validated address when a peer message is cancelled mid-send", () =>
+    withFakeHc({ send: admitted, "send.hold": "" }, (fake) =>
+      Effect.gen(function* () {
+        const token = `v2:t9:4242:${fake.revision}`
+        yield* fake.setGet(liveTerminal(ownedLabels({ "opencode.primed": token, "opencode.peer_ready": token })))
+        const failure = yield* fake
+          .sendPeer({ cancel: until(fake.commands.pipe(Effect.map((commands) => commands.includes("send t9")))) })
+          .pipe(Effect.flip)
+        expect(failure.message).toBe("Herdr worker was stopped")
+        expect(yield* fake.commands).toEqual(["get opencode-fake-worker", "read t9", "send t9", "interrupt t9"])
+        expect(yield* fake.labels).toBe("")
+      }),
+    ),
+  )
+
+  it.live("releases a peer message waiting on the terminal lock when cancelled, without leaking the lock", () =>
+    withFakeHc({ send: admitted, "send.hold": "" }, (fake) =>
+      Effect.gen(function* () {
+        const token = `v2:t9:4242:${fake.revision}`
+        yield* fake.setGet(liveTerminal(ownedLabels({ "opencode.primed": token, "opencode.peer_ready": token })))
+        const stopFirst = yield* Deferred.make<void>()
+        const stopSecond = yield* Deferred.make<void>()
+        const first = yield* fake
+          .sendPeer({ message: "PEER_FIRST", cancel: Deferred.await(stopFirst) })
+          .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }))
+        yield* until(fake.commands.pipe(Effect.map((commands) => commands.includes("send t9"))))
+        // The second message has started the core and is now waiting on the lock the first one holds.
+        const second = yield* fake
+          .sendPeer({ message: "PEER_SECOND", cancel: Deferred.await(stopSecond) })
+          .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }))
+        yield* until(fake.serverStarts.pipe(Effect.map((count) => count === 2)))
+        yield* Deferred.succeed(stopSecond, undefined)
+        expect((yield* Fiber.join(second)).message).toBe("Herdr worker was stopped")
+        expect(yield* fake.commands).toEqual(["get opencode-fake-worker", "read t9", "send t9"])
+
+        yield* Deferred.succeed(stopFirst, undefined)
+        expect((yield* Fiber.join(first)).message).toBe("Herdr worker was stopped")
+        expect((yield* fake.commands).filter((command) => command.startsWith("interrupt"))).toEqual(["interrupt t9"])
+
+        // Neither cancelled caller kept the lock: the next message gets it and is delivered.
+        yield* fake.remove("send.hold")
+        yield* fake.sendPeer({ message: "PEER_THIRD" }).pipe(Effect.timeout("15 seconds"))
+        expect(yield* fake.sent).toBe("PEER_FIRST\nPEER_THIRD\n")
+        expect(yield* fake.labels).toBe("")
+      }),
+    ),
+  )
+
+  it.live("reads a primed teammate's screen as plain text from its validated address", () =>
+    withFakeHc({}, (fake) =>
+      Effect.gen(function* () {
+        const token = `v2:t9:4242:${fake.revision}`
+        yield* fake.setGet(liveTerminal(ownedLabels({ "opencode.primed": token, "opencode.peer_ready": token })))
+        const read = yield* fake.peerRead()
+        expect(read.exitCode).toBe(0)
+        expect(read.stdout).toBe("FAKE_SCREEN\n")
+        expect(yield* fake.readArgs).toBe("--lines 120 -- t9\n")
+        // A terminal name resolves to the same teammate, and the read still targets the address.
+        expect((yield* fake.peerRead({ args: ["opencode-fake-worker"] })).exitCode).toBe(0)
+        expect(yield* fake.readArgs).toBe("--lines 120 -- t9\n--lines 120 -- t9\n")
+        expect(yield* fake.commands).toEqual([
+          "get opencode-fake-worker",
+          "read t9",
+          "get opencode-fake-worker",
+          "read t9",
+        ])
+
+        // Usage errors and unknown teammates run no hc command at all.
+        const usage = [[], ["fake-worker", "extra"]]
+        yield* Effect.forEach(usage, (args) =>
+          fake.peerRead({ args }).pipe(
+            Effect.tap((result) =>
+              Effect.sync(() => {
+                expect(result.exitCode).toBe(1)
+                expect(result.stderr).toContain("Usage: --read <worker-id>")
+              }),
+            ),
+          ),
+        )
+        const unknown = yield* fake.peerRead({ args: ["stranger"] })
+        expect(unknown.exitCode).toBe(1)
+        expect(unknown.stderr).toContain("Unknown Herdr teammate")
+        expect(yield* fake.commands).toHaveLength(4)
+
+        // After a same-name respawn the stale tokens no longer match, so nothing is read.
+        yield* fake.setGet(
+          liveTerminal(ownedLabels({ "opencode.primed": token, "opencode.peer_ready": token }), 5151, "t10"),
+        )
+        const respawned = yield* fake.peerRead()
+        expect(respawned.exitCode).toBe(1)
+        expect(respawned.stderr).toContain("not ready/primed yet")
+        expect((yield* fake.commands).filter((command) => command.startsWith("read"))).toHaveLength(2)
+      }),
+    ),
   )
 })
 
