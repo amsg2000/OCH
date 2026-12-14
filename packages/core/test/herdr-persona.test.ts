@@ -54,6 +54,7 @@ const it = testEffect(
 const decodeText = Schema.decodeUnknownSync(Schema.String)
 const decodeSettings = Schema.decodeUnknownSync(Herdr.Settings)
 const decodeMembership = Schema.decodeUnknownSync(Herdr.Membership)
+const decodePersona = Schema.decodeUnknownSync(Herdr.Persona)
 const decodeJson = Schema.decodeUnknownSync(Schema.Json)
 const herdrKey = Instructions.Key.make("core/herdr/team")
 
@@ -269,13 +270,73 @@ describe("Herdr persona", () => {
     }),
   )
 
+  it.live("renders configured rules and skills verbatim, keeping indentation and trailing whitespace", () =>
+    Effect.gen(function* () {
+      const rules = "    indented code\n  - α  \n"
+      const skills = "\t🧰 skill  \n"
+
+      expect(yield* HerdrInstructions.persona({ rules, skills })).toBe(
+        "Rules:\n    indented code\n  - α  \n\n\nSkills:\n\t🧰 skill  \n",
+      )
+      expect(yield* HerdrInstructions.persona({ rules: "   \t\n  ", skills: "   \t\n  " })).toBe("")
+      expect(yield* HerdrInstructions.persona({ rules: "   \t\n  ", skills })).toBe("Skills:\n\t🧰 skill  \n")
+    }),
+  )
+
+  it.live("counts preserved whitespace of configured fields against the exact UTF-8 budget", () =>
+    Effect.gen(function* () {
+      const setup = yield* storage
+      const rules = "  rule α  \n"
+      const skills = "\t🧰 skill\n  "
+      const skill = yield* importSkill(setup.fs, setup.data, "# Budget\n")
+      // Everything before the manifest body, measured independently of Herdr.personaBytes.
+      const prefix = [
+        `Rules:\n${rules}`,
+        `Skills:\n${skills}`,
+        [
+          'Imported skill "budget"',
+          `Base directory for this skill: ${skill.directory}`,
+          "Resolve the skill's relative paths from this directory.",
+          "",
+        ].join("\n"),
+      ].join("\n\n")
+      const body = "# Budget\n" + "x".repeat(65_536 - Buffer.byteLength(prefix, "utf8") - "# Budget\n".length)
+      // Written before the first read, so the manifest cache holds this exact body.
+      yield* setup.fs.writeFileString(skill.manifest, body)
+      const persona = (input: { rules: string; skills: string }) =>
+        HerdrInstructions.persona(
+          decodePersona({
+            id: "alpha",
+            engine: "opencode",
+            ...input,
+            importedSkills: [{ id: skill.id, name: "budget" }],
+          }),
+          setup.storage,
+        )
+
+      const text = yield* persona({ rules, skills })
+      expect(Buffer.byteLength(text, "utf8")).toBe(65_536)
+      expect(text).toBe(prefix + body)
+
+      // One more byte of preserved whitespace; trimming would have kept the persona at or under the limit.
+      const error = yield* persona({ rules: ` ${rules}`, skills }).pipe(Effect.flip)
+      expect(error).toBeInstanceOf(HerdrInstructions.PersonaBudgetError)
+      expect(error.bytes).toBe(65_537)
+      expect(error.limit).toBe(65_536)
+      expect(error.agent).toBe("alpha")
+      const trailing = yield* persona({ rules, skills: `${skills} ` }).pipe(Effect.flip)
+      expect(trailing.bytes).toBe(65_537)
+    }),
+  )
+
   it.live("gives each agent only its own persona and keeps an active session's membership frozen", () =>
     Effect.gen(function* () {
-      const settings = team({
-        coordinator: { rules: "COORDINATOR-RULES", skills: "COORDINATOR-SKILLS" },
-        alpha: { rules: "ALPHA-RULES", skills: "ALPHA-SKILLS" },
-        beta: { rules: "BETA-RULES", skills: "BETA-SKILLS" },
-      })
+      const configured = {
+        coordinator: { rules: "    COORDINATOR-RULES\n  - keep  \n", skills: "\tCOORDINATOR-SKILLS  \n\n" },
+        alpha: { rules: "  ALPHA-RULES\n    code  \n", skills: "\t- ALPHA-SKILLS \n" },
+        beta: { rules: "BETA-RULES  ", skills: "   BETA-SKILLS\n" },
+      }
+      const settings = team(configured)
       const activation = randomUUID()
       // The session stores its membership as JSON when the team is activated.
       const active = decodeMembership(
@@ -294,6 +355,15 @@ describe("Herdr persona", () => {
       expect(beta).toContain("BETA-RULES")
       expect(beta).toContain("BETA-SKILLS")
       expect(beta).not.toMatch(/COORDINATOR-|ALPHA-/)
+      // Indentation and trailing whitespace of each configured field reach the rendered instructions unchanged.
+      ;[
+        { text: coordinator, persona: configured.coordinator },
+        { text: alpha, persona: configured.alpha },
+        { text: beta, persona: configured.beta },
+      ].forEach((item) => {
+        expect(item.text).toContain(`Rules:\n${item.persona.rules}`)
+        expect(item.text).toContain(`Skills:\n${item.persona.skills}`)
+      })
 
       const [source] = HerdrInstructions.make(active)
       expect(source.changed(alpha, alpha)).toBeUndefined()

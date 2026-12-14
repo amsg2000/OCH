@@ -58,11 +58,13 @@ export function workerID(coordinator: Session.ID, worker: Herdr.Worker, activati
 }
 
 export function terminalName(coordinator: Session.ID, worker: Herdr.Worker, activation?: string, epoch?: number) {
-  // hc names allow 1-32 chars of [a-z0-9-_] and must be unique among live terminals.
-  const base = activation ? `${coordinator}\0${activation}` : coordinator
-  const key = epoch && epoch > 0 ? `${base}\0${epoch}` : base
-  const prefix = createHash("sha256").update(key).digest("hex").slice(0, 6)
-  return `${prefix}-${worker}`.slice(0, 32)
+  // hc names allow 1-32 chars of [a-z0-9-_] and must be unique among live terminals. The digest covers the
+  // whole identity, so worker IDs sharing a prefix stay distinct; "_" never occurs in a Herdr.Worker ID.
+  const digest = createHash("sha256")
+    .update(JSON.stringify([coordinator, worker, activation ?? null, epoch ?? null]))
+    .digest("hex")
+    .slice(0, 20)
+  return `${worker.slice(0, 11)}_${digest}`
 }
 
 export const canRequestPlanning = (member: Herdr.Membership) =>

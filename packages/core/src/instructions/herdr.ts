@@ -82,8 +82,9 @@ export const persona = Effect.fn("HerdrInstructions.persona")(function* (
     : []
 
   const text = [
-    input.rules?.trim() && `Rules:\n${input.rules.trim()}`,
-    input.skills?.trim() && `Skills:\n${input.skills.trim()}`,
+    // Trim only to detect blank fields: indentation and trailing whitespace are significant, as in manifests.
+    input.rules?.trim() && `Rules:\n${input.rules}`,
+    input.skills?.trim() && `Skills:\n${input.skills}`,
     ...imported,
   ]
     .filter(Boolean)

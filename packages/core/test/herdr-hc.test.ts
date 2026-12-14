@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Deferred, Effect, FileSystem, Fiber, Schedule, Schema } from "effect"
 import { ChildProcess } from "effect/process"
@@ -31,6 +31,7 @@ const it = testEffect(
   ]),
 )
 
+const decodePersona = Schema.decodeUnknownSync(Herdr.Persona)
 const decodeTerminal = Schema.decodeUnknownSync(
   Schema.fromJsonString(
     Schema.Struct({
@@ -846,6 +847,243 @@ done
       ),
     60_000,
   )
+
+  it.live(
+    "runs two long worker IDs that share a prefix side by side, each with its own verbatim persona",
+    () =>
+      tmpdirScoped().pipe(
+        Effect.flatMap((dir) =>
+          withEnv(
+            { PATH: `${dir.path}${path.delimiter}${path.dirname(hcPath!)}${path.delimiter}${process.env.PATH}` },
+            () =>
+              Effect.gen(function* () {
+                const global = yield* Global.Service
+                const processes = yield* AppProcess.Service
+                const daemon = HerdrDaemon.make(HerdrDaemon.profilePath(global), global, processes)
+                if (!daemon) return yield* Effect.die("Expected HerdrDaemon on POSIX")
+                const setup = yield* countedStorage
+
+                yield* writeScript(path.join(dir.path, "claude"), recipientScript("ONE"))
+                yield* writeScript(path.join(dir.path, "agy"), recipientScript("TWO"))
+                // Under the earlier prefix-and-truncate names both IDs mapped to one terminal.
+                const one = {
+                  ...decodePersona({
+                    id: "aaaaaaaaabbbbbbbbbccccccc-one",
+                    engine: "claude",
+                    rules: "    BASELINE_ONE ONE-RULES indented\n  - one rule  \n",
+                    skills: "  ONE-SKILLS item   \n",
+                  }),
+                  engine: "claude" as const,
+                }
+                const two = {
+                  ...decodePersona({
+                    id: "aaaaaaaaabbbbbbbbbccccccc-two",
+                    engine: "antigravity",
+                    rules: "  BASELINE_TWO TWO-RULES  \n      nested two rule\n",
+                    skills: "      TWO-SKILLS code block  \n",
+                  }),
+                  engine: "antigravity" as const,
+                }
+                const sessionID = Session.ID.make("ses_herdr_hc_long_ids")
+                const names = {
+                  [one.id]: HerdrSession.terminalName(sessionID, one.id),
+                  [two.id]: HerdrSession.terminalName(sessionID, two.id),
+                }
+                const team = [one, two]
+                const peersOf = (id: string) =>
+                  team
+                    .filter((worker) => worker.id !== id)
+                    .map((worker) => ({
+                      worker,
+                      terminalName: names[worker.id],
+                      personaRevision: HerdrInstructions.personaRevision(worker),
+                    }))
+                const resolved = { [one.id]: 0, [two.id]: 0 }
+                const helpers: Record<string, string> = {}
+                const baseline =
+                  (worker: Herdr.Persona, task: string) =>
+                  (context?: { ackInstruction: string; peerSender?: string }) =>
+                    Effect.sync(() => {
+                      resolved[worker.id]++
+                      if (context?.peerSender) helpers[worker.id] = context.peerSender
+                    }).pipe(
+                      Effect.andThen(HerdrCli.persona(worker, setup.storage)),
+                      Effect.map((text) => [text, context?.ackInstruction, task].filter(Boolean).join("\n")),
+                    )
+                const dispatch = (worker: Herdr.Persona & { engine: Herdr.BuiltInCli }, task: string) =>
+                  HerdrCli.runHc({
+                    worker,
+                    terminalName: names[worker.id],
+                    sessionID,
+                    mode: "programming",
+                    directory: dir.path,
+                    personaRevision: HerdrInstructions.personaRevision(worker),
+                    resolveInitialPrompt: baseline(worker, task),
+                    followupPrompt: task,
+                    peers: peersOf(worker.id),
+                    global,
+                    processes,
+                  })
+                const terminal = (target: string) =>
+                  processes
+                    .run(
+                      ChildProcess.make(hcPath!, ["get", "--json", target], {
+                        env: daemon.env,
+                        extendEnv: true,
+                        stdin: "ignore",
+                      }),
+                      { timeout: "15 seconds", maxOutputBytes: 512 * 1024, maxErrorBytes: 8 * 1024 },
+                    )
+                    .pipe(
+                      Effect.flatMap(AppProcess.requireSuccess),
+                      Effect.map((result) => decodeTerminal(result.stdout.toString("utf8"))),
+                    )
+                const helper = (file: string, args: string[]) =>
+                  processes
+                    .run(ChildProcess.make(file, args, { extendEnv: true, stdin: "ignore" }), {
+                      timeout: "60 seconds",
+                      maxOutputBytes: 512 * 1024,
+                      maxErrorBytes: 64 * 1024,
+                    })
+                    .pipe(
+                      Effect.map((result) => ({
+                        exitCode: result.exitCode,
+                        stdout: result.stdout.toString("utf8"),
+                        stderr: result.stderr.toString("utf8"),
+                      })),
+                    )
+                const capture = { [one.id]: "claude.capture", [two.id]: "agy.capture" }
+                const received = (worker: Herdr.Persona) => readText(path.join(dir.path, capture[worker.id]))
+
+                return yield* Effect.gen(function* () {
+                  expect(names[one.id]).not.toBe(names[two.id])
+                  expect(names[one.id]).toMatch(/^aaaaaaaaabb_[0-9a-f]{20}$/)
+                  expect(names[two.id]).toMatch(/^aaaaaaaaabb_[0-9a-f]{20}$/)
+
+                  // Both start concurrently in one session, each under its own underscore name.
+                  const [oneFirst, twoFirst] = yield* Effect.all(
+                    [dispatch(one, "TASK_FIRST_ONE"), dispatch(two, "TASK_FIRST_TWO")],
+                    {
+                      concurrency: "unbounded",
+                    },
+                  )
+                  expect(oneFirst).toContain("DONE_TASK_FIRST_ONE")
+                  expect(twoFirst).toContain("DONE_TASK_FIRST_TWO")
+                  expect(resolved).toEqual({ [one.id]: 1, [two.id]: 1 })
+                  const oneInfo = yield* terminal(names[one.id])
+                  const twoInfo = yield* terminal(names[two.id])
+                  expect(oneInfo.address).not.toBe(twoInfo.address)
+                  expect(oneInfo.labels["opencode.worker"]).toBe(one.id)
+                  expect(twoInfo.labels["opencode.worker"]).toBe(two.id)
+                  expect(oneInfo.labels["opencode.session"]).toBe(sessionID)
+                  expect(twoInfo.labels["opencode.session"]).toBe(sessionID)
+
+                  // Each baseline carries its own unstripped Rules and Skills blocks and none of the other's.
+                  const oneReceived = yield* received(one)
+                  const twoReceived = yield* received(two)
+                  expect(oneReceived).toContain(`Rules:\n${one.rules}`)
+                  expect(oneReceived).toContain(`Skills:\n${one.skills}`)
+                  expect(twoReceived).toContain(`Rules:\n${two.rules}`)
+                  expect(twoReceived).toContain(`Skills:\n${two.skills}`)
+                  expect(oneReceived).not.toMatch(/TWO-RULES|TWO-SKILLS|BASELINE_TWO/)
+                  expect(twoReceived).not.toMatch(/ONE-RULES|ONE-SKILLS|BASELINE_ONE/)
+
+                  // A second assignment delivers only the task, without resolving the persona again.
+                  const [oneSecond, twoSecond] = yield* Effect.all(
+                    [dispatch(one, "TASK_SECOND_ONE"), dispatch(two, "TASK_SECOND_TWO")],
+                    { concurrency: "unbounded" },
+                  )
+                  expect(oneSecond).toContain("DONE_TASK_SECOND_ONE")
+                  expect(twoSecond).toContain("DONE_TASK_SECOND_TWO")
+                  expect(resolved).toEqual({ [one.id]: 1, [two.id]: 1 })
+                  expect((yield* received(one)).slice(oneReceived.length)).toBe("TASK_SECOND_ONE\n")
+                  expect((yield* received(two)).slice(twoReceived.length)).toBe("TASK_SECOND_TWO\n")
+
+                  // Each worker's real helper reaches the other in both directions and reads its screen by worker ID.
+                  expect(helpers[one.id]).toBeDefined()
+                  expect(helpers[two.id]).toBeDefined()
+                  const [toTwo, toOne] = yield* Effect.all(
+                    [
+                      helper(helpers[one.id], [two.id, "PEER_TASK_FROM_ONE"]),
+                      helper(helpers[two.id], [one.id, "PEER_TASK_FROM_TWO"]),
+                    ],
+                    { concurrency: "unbounded" },
+                  )
+                  expect(toTwo.exitCode).toBe(0)
+                  expect(toOne.exitCode).toBe(0)
+                  expect(yield* readText(path.join(dir.path, "agy.acks"))).toBe("ACK PEER_TASK_FROM_ONE\n")
+                  expect(yield* readText(path.join(dir.path, "claude.acks"))).toBe("ACK PEER_TASK_FROM_TWO\n")
+                  const readTwo = yield* helper(helpers[one.id], ["--read", two.id])
+                  const readOne = yield* helper(helpers[two.id], ["--read", one.id])
+                  expect(readTwo.exitCode).toBe(0)
+                  expect(readOne.exitCode).toBe(0)
+                  expect(readTwo.stdout).toContain("TWO_PEER_ACK")
+                  expect(readTwo.stdout).toContain("DONE_TASK_SECOND_TWO")
+                  expect(readTwo.stdout).not.toMatch(/ONE_PEER_ACK|DONE_TASK_SECOND_ONE/)
+                  expect(readOne.stdout).toContain("ONE_PEER_ACK")
+                  expect(readOne.stdout).toContain("DONE_TASK_SECOND_ONE")
+                  expect(readOne.stdout).not.toMatch(/TWO_PEER_ACK|DONE_TASK_SECOND_TWO/)
+
+                  const listed = yield* daemon.listSession(sessionID)
+                  expect(listed.map((item) => item.name).sort()).toEqual([names[one.id], names[two.id]].sort())
+                  yield* daemon.cleanupSession(sessionID)
+                }).pipe(Effect.ensuring(daemon.stop.pipe(Effect.ignore)))
+              }),
+          ),
+        ),
+      ),
+    120_000,
+  )
+})
+
+describe("HerdrSession.terminalName", () => {
+  const fixed = Session.ID.make("ses_herdr_fixed")
+  const isWorker = Schema.is(Herdr.Worker)
+  const expectBounded = (name: string) => {
+    expect(name).toMatch(/^[a-z][a-z0-9-]{0,10}_[0-9a-f]{20}$/)
+    expect(name).toMatch(/^[a-z0-9_-]{1,32}$/)
+    expect(isWorker(name)).toBe(false)
+  }
+
+  test("hashes the whole coordinator, worker, activation and epoch identity", () => {
+    expect(HerdrSession.terminalName(fixed, "architect")).toBe("architect_30c255e7f0f654d87784")
+    expect(HerdrSession.terminalName(fixed, "architect", "11111111-1111-4111-8111-111111111111")).toBe(
+      "architect_66ced55fa4f42d6c961d",
+    )
+    expect(HerdrSession.terminalName(fixed, "architect", undefined, 0)).toBe("architect_e97a11d055c5b212fb87")
+    expect(HerdrSession.terminalName(fixed, "architect", undefined, 1)).toBe("architect_ca1a06953f499b6588e7")
+  })
+
+  test("keeps distinct schema-valid identities on distinct bounded names", () => {
+    const long = "a".repeat(31)
+    const pairs: ReadonlyArray<readonly [string, string]> = [
+      [
+        HerdrSession.terminalName(fixed, "aaaaaaaaabbbbbbbbbccccccc-one"),
+        HerdrSession.terminalName(fixed, "aaaaaaaaabbbbbbbbbccccccc-two"),
+      ],
+      [HerdrSession.terminalName(fixed, `${long}b`), HerdrSession.terminalName(fixed, `${long}c`)],
+      [
+        HerdrSession.terminalName(Session.ID.make("ses_00000001q6"), "architect"),
+        HerdrSession.terminalName(Session.ID.make("ses_00000006b5"), "architect"),
+      ],
+      [
+        HerdrSession.terminalName(fixed, "architect", "11111111-1111-4111-8111-111111111111"),
+        HerdrSession.terminalName(fixed, "architect", "22222222-2222-4222-8222-222222222222"),
+      ],
+    ]
+    pairs.forEach(([left, right]) => {
+      expect(left).not.toBe(right)
+      expectBounded(left)
+      expectBounded(right)
+    })
+    const epochs = [undefined, 0, 1].map((epoch) => HerdrSession.terminalName(fixed, "architect", undefined, epoch))
+    expect(new Set(epochs).size).toBe(3)
+    epochs.forEach(expectBounded)
+    ;["architect", `${long}b`, "a", "a-b-c-d-e-f-g-h"].forEach((worker) => {
+      expect(isWorker(worker)).toBe(true)
+      expectBounded(HerdrSession.terminalName(fixed, worker, "11111111-1111-4111-8111-111111111111", 7))
+    })
+  })
 })
 
 const fakeSession = "ses_fake_hc"
