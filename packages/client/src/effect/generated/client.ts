@@ -296,6 +296,8 @@ import type {
   ExperimentalHerdrSaveNoteOutput,
   ExperimentalHerdrWorkerMessageInput,
   ExperimentalHerdrWorkerMessageOutput,
+  ExperimentalHerdrTranslateInput,
+  ExperimentalHerdrTranslateOutput,
   ExperimentalJobListInput,
   ExperimentalJobListOutput,
   ExperimentalJobCancelInput,
@@ -1912,6 +1914,18 @@ const EndpointExperimentalHerdrWorkerMessage =
       }).pipe(Effect.mapError(mapClientError)),
     )
 
+const EndpointExperimentalHerdrTranslate =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalHerdrTranslateInput) =>
+    preserveEffect<ExperimentalHerdrTranslateOutput>()(
+      raw["herdr.translate"]({
+        payload: {
+          sessionID: input["sessionID"],
+          artifact: input["artifact"],
+          targetLanguage: input["targetLanguage"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalJobList = (raw: RawClient["server.experimental"]) => (input?: ExperimentalJobListInput) =>
   preserveEffect<ExperimentalJobListOutput>()(
     raw["job.list"]({
@@ -2134,6 +2148,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     projectWorkflows: EndpointExperimentalHerdrProjectWorkflows(raw),
     saveNote: EndpointExperimentalHerdrSaveNote(raw),
     workerMessage: EndpointExperimentalHerdrWorkerMessage(raw),
+    translate: EndpointExperimentalHerdrTranslate(raw),
   },
   job: { list: EndpointExperimentalJobList(raw), cancel: EndpointExperimentalJobCancel(raw) },
   machine: {

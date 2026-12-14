@@ -62,6 +62,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("herdr.projectWorkflows", (ctx) => herdr.projectWorkflows(ctx.query))
       .handle("herdr.saveNote", (ctx) => herdr.saveNote(ctx.payload))
       .handle("herdr.workerMessage", (ctx) => herdr.workerMessage(ctx.payload))
+      .handle("herdr.translate", (ctx) => herdr.translate(ctx.payload))
       .handleRaw("machine.link", (ctx) => machineLink(ctx.request))
       .handle("machine.list", () => machine.list())
       .handle("machine.add", (ctx) => machine.add(ctx.payload))

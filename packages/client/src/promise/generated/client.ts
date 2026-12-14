@@ -300,6 +300,8 @@ import type {
   ExperimentalHerdrSaveNoteOutput,
   ExperimentalHerdrWorkerMessageInput,
   ExperimentalHerdrWorkerMessageOutput,
+  ExperimentalHerdrTranslateInput,
+  ExperimentalHerdrTranslateOutput,
   ExperimentalJobListInput,
   ExperimentalJobListOutput,
   ExperimentalJobCancelInput,
@@ -1967,6 +1969,22 @@ export function make(options: ClientOptions) {
               },
               successStatus: 200,
               declaredStatuses: [400, 401, 404, 409],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        translate: (input: ExperimentalHerdrTranslateInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHerdrTranslateOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/herdr/workflow/translate`,
+              body: {
+                sessionID: input["sessionID"],
+                artifact: input["artifact"],
+                targetLanguage: input["targetLanguage"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
               empty: false,
             },
             requestOptions,

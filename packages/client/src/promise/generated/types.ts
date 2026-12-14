@@ -1277,6 +1277,8 @@ export type SessionMessageCompactionCompleted = {
 
 export type SessionStatsModelUsage = { model: ModelRef; steps: number; tokens: TokenUsageInfo; cost: MoneyUSD }
 
+export type HerdrTranslateResponse = { translated: string; model: ModelRef }
+
 export type ProviderSettings = {
   timeout?: number | false
   headerTimeout?: number | false
@@ -5344,6 +5346,17 @@ export type ExperimentalHerdrWorkerMessageInput = {
 }
 
 export type ExperimentalHerdrWorkerMessageOutput = HerdrWorkerMessageResponse
+
+export type ExperimentalHerdrTranslateInput = {
+  readonly sessionID: string
+  readonly artifact:
+    | { readonly kind: "plan"; readonly contentHash?: string | undefined }
+    | { readonly kind: "report"; readonly reportID: string; readonly contentHash?: string | undefined }
+    | { readonly kind: "note"; readonly noteID: string; readonly contentHash?: string | undefined }
+  readonly targetLanguage: string
+}
+
+export type ExperimentalHerdrTranslateOutput = HerdrTranslateResponse
 
 export type ExperimentalJobListInput = {
   readonly sessionID?: string | undefined

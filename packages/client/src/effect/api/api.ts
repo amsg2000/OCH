@@ -3235,6 +3235,19 @@ export type ExperimentalHerdrWorkerMessageOperation<E = never> = (
   input: ExperimentalHerdrWorkerMessageInput,
 ) => Effect.Effect<ExperimentalHerdrWorkerMessageOutput, E>
 
+export type ExperimentalHerdrTranslateInput = {
+  readonly sessionID: Session.ID
+  readonly artifact:
+    | { readonly kind: "plan"; readonly contentHash?: string | undefined }
+    | { readonly kind: "report"; readonly reportID: string; readonly contentHash?: string | undefined }
+    | { readonly kind: "note"; readonly noteID: string; readonly contentHash?: string | undefined }
+  readonly targetLanguage: string
+}
+export type ExperimentalHerdrTranslateOutput = { readonly translated: string; readonly model: Model.Ref }
+export type ExperimentalHerdrTranslateOperation<E = never> = (
+  input: ExperimentalHerdrTranslateInput,
+) => Effect.Effect<ExperimentalHerdrTranslateOutput, E>
+
 export type ExperimentalJobListInput = {
   readonly sessionID?: Session.ID | undefined
   readonly kind?: Job.Kind | undefined
@@ -3490,6 +3503,7 @@ export interface ExperimentalApi<E = never> {
     readonly projectWorkflows: ExperimentalHerdrProjectWorkflowsOperation<E>
     readonly saveNote: ExperimentalHerdrSaveNoteOperation<E>
     readonly workerMessage: ExperimentalHerdrWorkerMessageOperation<E>
+    readonly translate: ExperimentalHerdrTranslateOperation<E>
   }
   readonly job: { readonly list: ExperimentalJobListOperation<E>; readonly cancel: ExperimentalJobCancelOperation<E> }
   readonly machine: {

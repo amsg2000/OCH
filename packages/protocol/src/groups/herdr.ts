@@ -1,11 +1,18 @@
 import { Herdr } from "@opencode/schema/herdr"
 import { HerdrWorkflow } from "@opencode/schema/herdr-workflow"
+import { Model } from "@opencode/schema/model"
 import { Project } from "@opencode/schema/project"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Schema } from "effect"
 import { HttpApiEndpoint, OpenApi } from "effect/http-api"
-import { ConflictError, InvalidRequestError, SessionNotFoundError } from "../errors.js"
+import {
+  ConflictError,
+  InvalidRequestError,
+  LocationNotFoundError,
+  ServiceUnavailableError,
+  SessionNotFoundError,
+} from "../errors.js"
 
 export const LiveTerminal = Schema.Struct({
   address: Schema.String,
@@ -101,6 +108,28 @@ export const WorkerMessageResponse = Schema.Struct({
 }).annotate({ identifier: "Herdr.WorkerMessageResponse" })
 export type WorkerMessageResponse = typeof WorkerMessageResponse.Type
 
+// A stored artifact by its stable ID. `contentHash`, when given, must still match the canonical English markdown.
+export const ArtifactRef = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("plan"), contentHash: Schema.optional(Schema.String) }),
+  Schema.Struct({
+    kind: Schema.Literal("report"),
+    reportID: Schema.String.check(Schema.isMinLength(1)),
+    contentHash: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("note"),
+    noteID: Schema.String.check(Schema.isMinLength(1)),
+    contentHash: Schema.optional(Schema.String),
+  }),
+]).annotate({ identifier: "Herdr.ArtifactRef" })
+export type ArtifactRef = typeof ArtifactRef.Type
+
+export const TranslateResponse = Schema.Struct({
+  translated: Schema.String,
+  model: Model.Ref,
+}).annotate({ identifier: "Herdr.TranslateResponse" })
+export type TranslateResponse = typeof TranslateResponse.Type
+
 /** Lives in the `server.experimental` group (see `groups/experimental.ts`). */
 export const HerdrEndpoints = [
   HttpApiEndpoint.get("herdr.workflow", "/api/experimental/herdr/workflow", {
@@ -177,6 +206,23 @@ export const HerdrEndpoints = [
       summary: "Reply to a Herdr worker",
       description:
         "Send a user reply to the live native OpenCode worker session of a Herdr coordinator and wake it so its result returns to the coordinator. The child session ID must name the worker at the current team activation and worker epoch. Retrying a message ID is idempotent. Experimental: may change without compatibility guarantees.",
+      transform: (operation) => ({ ...operation, tags: ["experimental"] }),
+    }),
+  ),
+  HttpApiEndpoint.post("herdr.translate", "/api/experimental/herdr/workflow/translate", {
+    payload: Schema.Struct({
+      sessionID: Session.ID,
+      artifact: ArtifactRef,
+      targetLanguage: Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+    }),
+    success: TranslateResponse,
+    error: [InvalidRequestError, SessionNotFoundError, LocationNotFoundError, ServiceUnavailableError],
+  }).annotateMerge(
+    OpenApi.annotations({
+      identifier: "experimental.herdr.translate",
+      summary: "Translate a Herdr artifact",
+      description:
+        "Translate a stored Herdr plan, report, or note of a coordinator session into another language with a free OpenCode model, without tools or session history. The translation is returned only: session messages, the stored workflow, and project files are not changed, and the coordinator's run is not steered. Like other session generation, the request's token usage and cost are recorded in the session's usage totals. A stale content hash is rejected. Experimental: may change without compatibility guarantees.",
       transform: (operation) => ({ ...operation, tags: ["experimental"] }),
     }),
   ),

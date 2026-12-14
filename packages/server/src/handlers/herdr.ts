@@ -1,14 +1,19 @@
+import { Flag } from "@opencode/core/flag"
 import { HerdrWorkflowEngine } from "@opencode/core/herdr/workflow"
+import { Instance } from "@opencode/core/instance/service"
 import { Job } from "@opencode/core/job"
 import { KV } from "@opencode/core/kv"
+import { Model } from "@opencode/core/model"
 import { HerdrDaemon } from "@opencode/core/persistent-pty/herdr"
 import { Session } from "@opencode/core/session"
 import { HerdrSession } from "@opencode/core/session/herdr"
 import { HerdrCli } from "@opencode/core/tool/plugin/herdr-cli"
-import { ConflictError, InvalidRequestError } from "@opencode/protocol/errors"
+import { ConflictError, InvalidRequestError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import type {
+  ArtifactRef,
   ProjectWorkflowItem,
   RenderedReport,
+  TranslateResponse,
   WorkerMessageResponse,
   WorkerStatus,
   WorkflowArtifacts,
@@ -24,6 +29,7 @@ import { AppProcess } from "@opencode/util/process"
 import { DateTime, Effect, Option } from "effect"
 import { createHash } from "node:crypto"
 import path from "node:path"
+import { locationErrors } from "../location"
 import { missingSession } from "./session-error"
 
 const listPageSize = 200
@@ -48,6 +54,8 @@ export const makeHerdr = Effect.gen(function* () {
   const jobs = yield* Effect.serviceOption(Job.Service)
   // Jobs outlive the request that started them: fork with the server's context, not the request's.
   const context = yield* Effect.context<never>()
+  // Translation reads the coordinator Location's flags and loaded models. Handlers that never translate run without it.
+  const instances = yield* Effect.serviceOption(Instance.Service)
   const subagents = Option.isSome(jobs)
     ? {
         start: (recovery: Extract<Job.Recovery, { kind: "subagent" }>) =>
@@ -325,6 +333,59 @@ export const makeHerdr = Effect.gen(function* () {
       }).pipe(Effect.uninterruptible)
       return { delivered: true, duplicate: pending, childSessionID: childID } satisfies WorkerMessageResponse
     }),
+    translate: Effect.fn("HerdrHandler.translate")(function* (input: {
+      readonly sessionID: Session.ID
+      readonly artifact: ArtifactRef
+      readonly targetLanguage: string
+    }) {
+      const coordinator = yield* sessions
+        .get(input.sessionID)
+        .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+      const team = HerdrSession.membership(coordinator)
+      if (!team || team.worker)
+        return yield* new InvalidRequestError({ message: "The session is not an active Herdr coordinator." })
+      if (Option.isNone(instances)) return yield* Effect.die("Herdr translation requires the Instance service")
+      // What the coordinator's Location has loaded now: a slow plugin never blocks the request.
+      const location = yield* Effect.gen(function* () {
+        const flags = yield* Flag.Service
+        const models = yield* Model.Service
+        return { enabled: flags.current().herdr.enabled, available: yield* models.available() }
+      }).pipe(instances.value.provide(coordinator), locationErrors)
+      if (!location.enabled) return yield* new InvalidRequestError({ message: "Herdr is not enabled." })
+      // The same canonical English markdown and hash the workflow response serves.
+      const source = find(artifacts(yield* HerdrWorkflowEngine.load(kv, coordinator.id)), input.artifact)
+      if (!source) return yield* new InvalidRequestError({ message: `The Herdr ${input.artifact.kind} was not found.` })
+      if (input.artifact.contentHash !== undefined && input.artifact.contentHash !== source.contentHash)
+        return yield* new InvalidRequestError({
+          message: `The Herdr ${input.artifact.kind} changed since it was read. Reload it and translate again.`,
+        })
+      const model = freeModel(location.available, team.settings.coordinator)
+      if (!model)
+        return yield* new InvalidRequestError({ message: "No free OpenCode model is available for translation." })
+      // Without history the request carries only this system text and the markdown: no tools, no session messages,
+      // and nothing is admitted to the coordinator, so its run is never steered.
+      const result = yield* sessions
+        .generate({
+          sessionID: coordinator.id,
+          history: false,
+          awaitPlugins: false,
+          model,
+          policy: "free-opencode",
+          system: translationSystem(input.targetLanguage),
+          prompt: source.markdown,
+        })
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "Session.NotFoundError"
+              ? missingSession(error)
+              : error._tag === "SessionRunnerModel.CoordinatorModelError"
+                ? new InvalidRequestError({ message: error.message })
+                : new ServiceUnavailableError({ message: error.message, service: "herdr translation" }),
+          ),
+        )
+      // The model the request was dispatched to after `experimental.model.resolve`, not the one requested.
+      return { translated: result.text, model: result.model } satisfies TranslateResponse
+    }),
     projectWorkflows: Effect.fn("HerdrHandler.projectWorkflows")(function* (input: {
       readonly projectID: Project.ID
       readonly directory?: string
@@ -379,6 +440,35 @@ function artifacts(state: HerdrWorkflow.State | undefined): WorkflowArtifacts {
       ...rendered(HerdrWorkflowEngine.renderNoteMarkdown(note)),
     })),
   }
+}
+
+function find(all: WorkflowArtifacts, ref: ArtifactRef) {
+  if (ref.kind === "plan") return all.plan
+  if (ref.kind === "report") return all.reports.find((item) => item.id === ref.reportID)
+  return all.notes.find((item) => item.id === ref.noteID)
+}
+
+// The coordinator's explicit model when it is a free OpenCode model, otherwise the first free OpenCode model by
+// provider and ID, so the choice never depends on catalog order and never costs anything.
+function freeModel(available: readonly Model.Info[], coordinator: Model.Ref | undefined) {
+  const free = available.filter((model) => Model.isOpenCodeProvider(model.providerID) && Model.isFree(model))
+  if (coordinator && free.some((model) => model.providerID === coordinator.providerID && model.id === coordinator.id))
+    return coordinator
+  const first = free.toSorted((a, b) => compare(a.providerID, b.providerID) || compare(a.id, b.id))[0]
+  return first && Model.Ref.make({ providerID: first.providerID, id: first.id })
+}
+
+function compare(a: string, b: string) {
+  if (a === b) return 0
+  return a < b ? -1 : 1
+}
+
+function translationSystem(targetLanguage: string) {
+  return [
+    `Translate the user's Markdown document from English into ${JSON.stringify(targetLanguage)}.`,
+    "Keep the Markdown structure. Keep code identifiers, file paths, command syntax, package IDs, and the contents of code spans and code blocks verbatim.",
+    "Output only the translated document: no preamble, notes, or surrounding code fence.",
+  ].join("\n")
 }
 
 function report(run: HerdrWorkflow.PackageRun, id: string, revisionHash: string, active: boolean): RenderedReport {
