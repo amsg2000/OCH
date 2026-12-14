@@ -204,7 +204,7 @@ function allowed(rule: { readonly exact: Model.Ref | undefined }, resolved: Reso
     rule.exact !== undefined &&
     rule.exact.providerID === resolved.ref.providerID &&
     rule.exact.id === resolved.ref.id &&
-    rule.exact.variant === resolved.ref.variant
+    (rule.exact.variant ?? "default") === (resolved.ref.variant ?? "default")
   )
 }
 

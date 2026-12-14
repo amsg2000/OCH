@@ -63,6 +63,7 @@ const opencode = Provider.ID.opencode
 const go = Provider.ID.make("opencode-go")
 const foreign = Provider.ID.make("foreign")
 const high = Model.VariantID.make("high")
+const standard = Model.VariantID.make("default")
 const ids = {
   free: Model.ID.make("zen-free"),
   freeAlt: Model.ID.make("zen-free-alt"),
@@ -131,7 +132,18 @@ const catalog = Effect.gen(function* () {
   })
 })
 
-// Each test registers one replacement rule: the hook moves requests for `from` to `to`.
+// The paid opencode model's ID under the other eligible provider, for tests that need that pair.
+const addGoPaid = Effect.gen(function* () {
+  const providers = yield* Provider.Service
+  yield* providers.transform((editor) =>
+    editor.models.update(go, ids.paid, (model) => {
+      model.cost = [tier(3, 15)]
+      model.variants = [{ id: high }]
+    }),
+  )
+})
+
+// The hook moves requests for `from` to `to`, until the registering scope closes.
 const route = (from: Model.ID, to: Model.Ref) =>
   Effect.gen(function* () {
     const hooks = yield* PluginHooks.Service
@@ -481,6 +493,121 @@ describe("Herdr coordinator model policy", () => {
       }
     }).pipe(Effect.provide(layer)),
   )
+})
+
+// A persisted row hydrates an omitted model variant as "default", while stored coordinator settings keep theirs.
+const stored = (session: Session.Info) => HerdrSession.membership(session)?.settings.coordinator
+
+describe("Herdr coordinator default variant", () => {
+  for (const kind of KINDS)
+    it.effect(`${kind}: a persisted root coordinator treats an omitted variant and "default" as the same`, () =>
+      Effect.gen(function* () {
+        yield* start()
+        yield* addGoPaid
+        const paid = ref(opencode, ids.paid)
+        const paidDefault = ref(opencode, ids.paid, standard)
+        const paidHigh = ref(opencode, ids.paid, high)
+        const goPaid = ref(go, ids.goPaid)
+
+        for (const explicit of [paid, goPaid, paidDefault]) {
+          const root = yield* save(coordinator(explicit, explicit))
+          expect(stored(root)?.variant).toBe(explicit.variant)
+          expect(root.model?.variant).toBe(standard)
+          expect(yield* resolve(root, kind)).toEqual(ref(explicit.providerID, explicit.id, standard))
+        }
+        // The reverse direction, in memory: the explicit "default" allows a session model without a variant.
+        expect((yield* resolve(coordinator(paid, paidDefault), kind)).variant).toBeUndefined()
+
+        // A named variant survives persistence and matches only itself.
+        const named = yield* save(coordinator(paidHigh, paidHigh))
+        expect(named.model?.variant).toBe(high)
+        expect(yield* resolve(named, kind)).toEqual(paidHigh)
+        for (const explicit of [paid, paidDefault])
+          expect((yield* rejected(yield* save(coordinator(paidHigh, explicit)), kind)).reason).toBe("paid")
+        expect((yield* rejected(yield* save(coordinator(paid, paidHigh)), kind)).reason).toBe("paid")
+
+        // Neither another model nor the same ID under the other OpenCode provider is the explicit choice.
+        for (const model of [ref(opencode, ids.pricey), ref(go, ids.paid)]) {
+          const root = yield* save(coordinator(model, paid))
+          expect(root.model?.variant).toBe(standard)
+          expect((yield* rejected(root, kind)).reason).toBe("paid")
+        }
+        for (const model of [ref(foreign, ids.foreignPaid), ref(foreign, ids.foreignFree)])
+          expect((yield* rejected(yield* save(coordinator(model, model)), kind)).reason).toBe("provider")
+
+        const root = yield* save(coordinator(paid, paid))
+        expect((yield* rejected(root, kind, "free-opencode")).reason).toBe("paid")
+        expect(dispatched.count).toBe(5)
+
+        for (const substitute of [ref(opencode, ids.pricey), paidHigh])
+          yield* Effect.gen(function* () {
+            yield* route(ids.paid, substitute)
+            expect((yield* rejected(root, kind)).reason).toBe("paid")
+          }).pipe(Effect.scoped)
+
+        // A hook's own omitted variant is kept, not restored to the session's "default".
+        const explicitDefault = yield* save(coordinator(paid, paidDefault))
+        expect(stored(explicitDefault)?.variant).toBe(standard)
+        expect(explicitDefault.model?.variant).toBe(standard)
+        yield* route(ids.paid, paid)
+        const hooked = yield* resolve(explicitDefault, kind)
+        expect(hooked).toMatchObject(paid)
+        expect(hooked.variant).toBeUndefined()
+        expect(dispatched.count).toBe(6)
+      }).pipe(Effect.provide(layer)),
+    )
+
+  for (const kind of KINDS)
+    it.effect(`${kind}: a persisted consultation matches its parent's default variant canonically`, () =>
+      Effect.gen(function* () {
+        yield* start()
+        yield* addGoPaid
+        const paid = ref(opencode, ids.paid)
+        const paidDefault = ref(opencode, ids.paid, standard)
+        const paidHigh = ref(opencode, ids.paid, high)
+        const stale = ref(opencode, ids.pricey, high)
+
+        const parent = yield* save(coordinator(paid, paid))
+        expect(stored(parent)?.variant).toBeUndefined()
+        expect(parent.model?.variant).toBe(standard)
+        for (const copied of [undefined, stale]) {
+          const child = yield* save(consultation(paid, copied))
+          expect(child.model?.variant).toBe(standard)
+          expect(yield* resolve(child, kind)).toEqual(paidDefault)
+        }
+        const child = yield* save(consultation(paid, stale))
+        expect((yield* rejected(child, kind, "free-opencode")).reason).toBe("paid")
+        const mismatched = yield* save(consultation(paidHigh, paid))
+        expect(mismatched.model?.variant).toBe(high)
+        expect((yield* rejected(mismatched, kind)).reason).toBe("paid")
+
+        // A parent that only inherited the paid model grants nothing, whatever the child's copy says.
+        const inherited = yield* save(coordinator(paid))
+        expect(stored(inherited)).toBeUndefined()
+        expect(inherited.model?.variant).toBe(standard)
+        for (const copied of [paid, paidDefault])
+          expect((yield* rejected(yield* save(consultation(paid, copied)), kind)).reason).toBe("paid")
+
+        // Once the parent chooses another model, provider or variant, the unchanged consultation is refused.
+        const unchanged = yield* save(consultation(paid, paid))
+        for (const choice of [ref(opencode, ids.pricey), ref(go, ids.paid), paidHigh]) {
+          yield* save(coordinator(paid, choice))
+          expect((yield* rejected(unchanged, kind)).reason).toBe("paid")
+        }
+        expect(dispatched.count).toBe(2)
+
+        const explicitDefault = yield* save(coordinator(paid, paidDefault))
+        expect(stored(explicitDefault)?.variant).toBe(standard)
+        expect(explicitDefault.model?.variant).toBe(standard)
+        const reversed = yield* save(consultation(paid, stale))
+        expect(reversed.model?.variant).toBe(standard)
+        yield* route(ids.paid, paid)
+        const hooked = yield* resolve(reversed, kind)
+        expect(hooked).toMatchObject(paid)
+        expect(hooked.variant).toBeUndefined()
+        expect(dispatched.count).toBe(3)
+      }).pipe(Effect.provide(layer)),
+    )
 })
 
 const nodes = LayerNode.group([
@@ -888,6 +1015,67 @@ describe("SessionGenerate consultation coordinator", () => {
       yield* save(coordinator(paid))
       expect((yield* generate(input(yield* save(consultation(free, paid))))).model).toMatchObject(free)
       expect(requests).toHaveLength(1)
+    }),
+  )
+
+  const unhydrated = ref(opencode, ids.paid)
+  const stale = ref(opencode, ids.pricey, high)
+  const summarize = (session: Session.Info) => ({
+    session,
+    prompt: "Summarize",
+    history: false,
+    awaitPlugins: false,
+  })
+  // A persisted paid parent with the given explicit choice, and its persisted consultation with a stale copy.
+  const persisted = (explicit: Model.Ref | undefined, model = unhydrated) =>
+    Effect.gen(function* () {
+      const parent = yield* save(coordinator(unhydrated, explicit))
+      const child = yield* save(consultation(model, stale))
+      expect(stored(parent)?.variant).toBe(explicit?.variant)
+      expect(parent.model?.variant).toBe(standard)
+      expect(child.model?.variant).toBe(model.variant ?? standard)
+      return [parent, child] as const
+    })
+
+  generateIt.effect("dispatches a reloaded parent and consultation whose explicit choice omits the variant", () =>
+    Effect.gen(function* () {
+      yield* start()
+      requests.length = 0
+      for (const [index, session] of (yield* persisted(unhydrated)).entries()) {
+        expect((yield* generate(summarize(session))).model.variant).toBe(standard)
+        expect(requests).toHaveLength(index + 1)
+      }
+    }),
+  )
+
+  generateIt.effect("dispatches a hook's omitted variant under an explicit default choice", () =>
+    Effect.gen(function* () {
+      yield* start()
+      requests.length = 0
+      const sessions = yield* persisted(ref(opencode, ids.paid, standard))
+      yield* route(ids.paid, unhydrated)
+      for (const [index, session] of sessions.entries()) {
+        expect((yield* generate(summarize(session))).model.variant).toBeUndefined()
+        expect(requests).toHaveLength(index + 1)
+      }
+    }),
+  )
+
+  generateIt.effect("sends nothing for a default-variant consultation outside its parent's choice", () =>
+    Effect.gen(function* () {
+      yield* start()
+      requests.length = 0
+      const [, inherited] = yield* persisted(undefined)
+      expect((yield* refused(summarize(inherited))).reason).toBe("paid")
+      const [, mismatched] = yield* persisted(unhydrated, ref(opencode, ids.paid, high))
+      expect((yield* refused(summarize(mismatched))).reason).toBe("paid")
+      const [, substituted] = yield* persisted(unhydrated)
+      for (const substitute of [ref(opencode, ids.pricey), ref(opencode, ids.paid, high)])
+        yield* Effect.gen(function* () {
+          yield* route(ids.paid, substitute)
+          expect((yield* refused(summarize(substituted))).reason).toBe("paid")
+        }).pipe(Effect.scoped)
+      expect(requests).toHaveLength(0)
     }),
   )
 })
