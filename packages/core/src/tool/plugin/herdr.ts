@@ -164,6 +164,8 @@ export const Plugin = {
                 }
 
                 const workflowEpoch = (yield* HerdrWorkflowEngine.load(kv, coordinator.id))?.workerEpoch
+                const { HerdrCli } = yield* Effect.promise(() => import("./herdr-cli.js"))
+                const storage = { fs, data: global.data }
 
                 if (persona.engine !== "opencode") {
                   if (!environment.local)
@@ -175,7 +177,6 @@ export const Plugin = {
                     return yield* new ToolFailure({
                       message: "This worker's CLI tool is missing from the Herdr catalog",
                     })
-                  const { HerdrCli } = yield* Effect.promise(() => import("./herdr-cli.js"))
                   if (persona.engine !== "custom" && HerdrCli.supportsHc(persona, global, processes)) {
                     const builtin = { ...persona, engine: persona.engine }
                     const terminalName = HerdrSession.terminalName(
@@ -203,19 +204,6 @@ export const Plugin = {
                       cliTeammates.length > 0
                         ? `Your hc terminal is ${JSON.stringify(terminalName)}. Active CLI teammates on hc: ${cliTeammates.map((peer) => `${peer.worker.id} (${JSON.stringify(peer.terminalName)})`).join(", ")}. You can communicate directly with teammates using \`hc send --wait <terminal-name> "<message>"\` and \`hc read <terminal-name>\` (never sleep or poll). Limit peer messages to at most 2 concise exchanges; do not loop back and forth.`
                         : `Your hc terminal is ${JSON.stringify(terminalName)}.`
-                    const initialPrompt = [
-                      `You are worker ${persona.id}${persona.name ? ` (${JSON.stringify(persona.name)})` : ""} for the active Herdr persona ${label}. Work on this assignment only.`,
-                      mode === "planning" &&
-                        "Analyze and review plans. Leave implementation to a separate Programming session.",
-                      mode === "programming" &&
-                        "If implementation is blocked by a design or requirement decision, report the blocker, attempted work and exact question to the coordinator, then stop.",
-                      "Return a concise result with any blockers. If the user's decision is needed, return the exact question and stop.",
-                      peerLine,
-                      yield* HerdrInstructions.persona(persona, { fs, data: global.data }),
-                      message.text,
-                    ]
-                      .filter(Boolean)
-                      .join("\n\n")
                     const answer = yield* HerdrCli.runHc({
                       worker: builtin,
                       terminalName,
@@ -224,7 +212,26 @@ export const Plugin = {
                       epoch: workflowEpoch,
                       mode,
                       directory: coordinator.location.directory,
-                      initialPrompt,
+                      // The revision is computed without disk reads; the persona is read only to prime the terminal.
+                      personaRevision: HerdrInstructions.personaRevision(persona),
+                      resolveInitialPrompt: () =>
+                        HerdrCli.persona(persona, storage).pipe(
+                          Effect.map((personal) =>
+                            [
+                              `You are worker ${persona.id}${persona.name ? ` (${JSON.stringify(persona.name)})` : ""} for the active Herdr persona ${label}. Work on this assignment only.`,
+                              mode === "planning" &&
+                                "Analyze and review plans. Leave implementation to a separate Programming session.",
+                              mode === "programming" &&
+                                "If implementation is blocked by a design or requirement decision, report the blocker, attempted work and exact question to the coordinator, then stop.",
+                              "Return a concise result with any blockers. If the user's decision is needed, return the exact question and stop.",
+                              peerLine,
+                              personal,
+                              message.text,
+                            ]
+                              .filter(Boolean)
+                              .join("\n\n"),
+                          ),
+                        ),
                       followupPrompt: message.text,
                       teammates: team.consultation ? undefined : cliTeammates,
                       global,
@@ -233,6 +240,8 @@ export const Plugin = {
                     })
                     return `Herdr ${persona.id} (${persona.engine} via hc:${terminalName}):\n${answer}`
                   }
+                  // A one-shot process keeps no memory between tasks, so each one carries the persona;
+                  // the shared manifest cache keeps that to one read per imported skill.
                   const teammates = profile.workers
                     .filter((worker) => worker.id !== persona.id)
                     .map((worker) => worker.id)
@@ -246,7 +255,7 @@ export const Plugin = {
                     allowPeer &&
                       teammates.length > 0 &&
                       `To send a clarification directly to one teammate (${teammates.join(", ")}), put HERDR_PEER followed by one JSON object with keys to and message on its own final line. Use this only if the assignment needs a peer's input.`,
-                    yield* HerdrInstructions.persona(persona, { fs, data: global.data }),
+                    yield* HerdrCli.persona(persona, storage),
                     message.text,
                   ]
                     .filter(Boolean)
@@ -288,6 +297,8 @@ export const Plugin = {
                 }
 
                 const worker = persona.id
+                // Native workers read the same persona as instructions; refuse an over-budget one before any dispatch.
+                yield* HerdrCli.persona(persona, storage)
                 const id = HerdrSession.workerID(coordinator.id, worker, team.activation, workflowEpoch)
                 const existing = yield* sessions
                   .get(id)

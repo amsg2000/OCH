@@ -4,9 +4,10 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { Herdr } from "@opencode/schema/herdr"
 import { Global } from "@opencode/util/global"
 import { AppProcess } from "@opencode/util/process"
-import { Effect, Option, Schema, Semaphore } from "effect"
+import { Effect, Option, Schedule, Schema, Semaphore } from "effect"
 import { ChildProcess } from "effect/process"
 import path from "node:path"
+import { HerdrInstructions } from "../../instructions/herdr.js"
 import { HerdrDaemon } from "../../persistent-pty/herdr.js"
 import { which } from "../../util/which.js"
 
@@ -19,7 +20,7 @@ const executable: Record<Herdr.BuiltInCli, string> = {
 }
 const permit = Semaphore.makeUnsafe(1)
 const terminalLocks = new Map<string, Semaphore.Semaphore>()
-const primedTerminals = new Set<string>()
+const primedLabel = "opencode.primed"
 const responseLimit = 8_000
 
 const lockFor = (name: string) => {
@@ -71,14 +72,22 @@ const codexError = Schema.decodeUnknownOption(
   ),
 )
 
-const hcTerminal = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      address: Schema.String,
-      state: Schema.String,
-    }),
-  ),
-)
+const HcTerminal = Schema.Struct({
+  address: Schema.String,
+  state: Schema.String,
+  pid: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  labels: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+})
+const hcTerminal = Schema.decodeUnknownOption(Schema.fromJsonString(HcTerminal))
+type TerminalInfo = typeof HcTerminal.Type
+
+// A label is trusted only for the live process that received the baseline: a respawned worker
+// under the same name gets a new address or pid, so its old label never matches.
+const livePid = (info: TerminalInfo | undefined): info is TerminalInfo & { pid: number } =>
+  info?.state === "live" && typeof info.pid === "number" && Number.isInteger(info.pid) && info.pid > 0
+
+const primedToken = (info: TerminalInfo & { pid: number }, personaRevision: string) =>
+  `${info.address}:${info.pid}:${personaRevision}`
 
 const hcRead = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -94,15 +103,28 @@ const hcWait = Schema.Struct({
   status: Schema.optionalKey(Schema.NullOr(Schema.String)),
 })
 
+// `hc send --json --wait` always reports `started` (null when the CLI emits no OSC 7501 status) and its
+// wait outcome; a reply without both is not evidence that the message was admitted.
 const hcSendResult = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
-      started: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+      started: Schema.NullOr(Schema.Boolean),
       status: Schema.optionalKey(Schema.NullOr(Schema.String)),
-      wait: Schema.optionalKey(Schema.NullOr(hcWait)),
+      wait: hcWait,
     }),
   ),
 )
+
+/**
+ * Resolves a CLI worker's persona through the shared single-flight manifest cache. An over-budget
+ * persona becomes a ToolFailure naming Herdr Settings and the worker, before anything is launched or sent.
+ */
+export const persona = (worker: Herdr.Persona, storage: Parameters<typeof HerdrInstructions.persona>[1]) =>
+  HerdrInstructions.persona(worker, storage).pipe(
+    Effect.catchTag("HerdrInstructions.PersonaBudgetError", (error) =>
+      Effect.fail(new ToolFailure({ message: error.message })),
+    ),
+  )
 
 export function supportsHc(worker: Herdr.Persona, global: Global.Interface, processes: AppProcess.Interface): boolean {
   if (process.env.OPENCODE_HERDR_HC === "0") return false
@@ -112,10 +134,7 @@ export function supportsHc(worker: Herdr.Persona, global: Global.Interface, proc
 }
 
 export function releaseTerminals(names: readonly string[]) {
-  names.forEach((name) => {
-    primedTerminals.delete(name)
-    terminalLocks.delete(name)
-  })
+  names.forEach((name) => terminalLocks.delete(name))
 }
 
 export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
@@ -126,7 +145,10 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
   epoch?: number
   mode: Herdr.Mode
   directory: string
-  initialPrompt: string
+  /** Identifies the persona without disk reads; the priming label is bound to it. */
+  personaRevision: string
+  /** Builds the baseline prompt. Called only while the terminal is unprimed, before it is launched. */
+  resolveInitialPrompt: () => Effect.Effect<string, ToolFailure>
   followupPrompt: string
   teammates?: ReadonlyArray<{ worker: Herdr.Persona & { engine: Herdr.BuiltInCli }; terminalName: string }>
   global: Global.Interface
@@ -157,16 +179,28 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
       },
     )
 
-  const spawnWorker = (worker: Herdr.Persona & { engine: Herdr.BuiltInCli }, name: string, failOnMissing: boolean) =>
+  // `found` says hc knows the name; `info` is undefined when its JSON could not be decoded.
+  const inspect = (name: string) =>
+    hc(["get", "--json", name], "5 seconds").pipe(
+      Effect.option,
+      Effect.map((checked) =>
+        Option.isSome(checked) && checked.value.exitCode === 0
+          ? { found: true, info: Option.getOrUndefined(hcTerminal(checked.value.stdout.toString("utf8").trim())) }
+          : { found: false, info: undefined },
+      ),
+    )
+
+  const spawnWorker = (
+    worker: Herdr.Persona & { engine: Herdr.BuiltInCli },
+    name: string,
+    failOnMissing: boolean,
+    checked: { found: boolean; info: TerminalInfo | undefined },
+  ) =>
     Effect.gen(function* () {
-      const checked = yield* hc(["get", "--json", name], "5 seconds").pipe(Effect.option)
-      if (Option.isSome(checked) && checked.value.exitCode === 0) {
-        const info = Option.getOrUndefined(hcTerminal(checked.value.stdout.toString("utf8").trim()))
-        if (info?.state === "live") return { existing: true }
-        primedTerminals.delete(name)
+      if (checked.found) {
+        if (checked.info?.state === "live") return { existing: true }
         yield* hc(["rm", "--json", name], "5 seconds").pipe(Effect.ignore)
       }
-      primedTerminals.delete(name)
       const command = executable[worker.engine]
       const bin = which(command, undefined, path.join(input.global.home, ".local", "bin"))
       if (!bin) {
@@ -217,30 +251,30 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
   if (input.teammates && input.teammates.length > 0) {
     yield* Effect.forEach(
       input.teammates,
-      (peer) => lockFor(peer.terminalName).withPermit(spawnWorker(peer.worker, peer.terminalName, false)).pipe(Effect.ignore),
+      (peer) =>
+        lockFor(peer.terminalName)
+          .withPermit(
+            inspect(peer.terminalName).pipe(
+              Effect.flatMap((checked) => spawnWorker(peer.worker, peer.terminalName, false, checked)),
+            ),
+          )
+          .pipe(Effect.ignore),
       { concurrency: "unbounded", discard: true },
     )
   }
 
-  return yield* lockFor(input.terminalName).withPermit(
+  const screen = hc(["read", "--json", "--lines", "120", input.terminalName], "5 seconds").pipe(
+    Effect.option,
+    Effect.map((raw) =>
+      Option.isSome(raw) && raw.value.exitCode === 0
+        ? (Option.getOrUndefined(hcRead(raw.value.stdout.toString("utf8").trim()))?.text ?? "")
+        : "",
+    ),
+  )
+
+  const deliver = (message: string, baseline: boolean) =>
     Effect.gen(function* () {
-      const state = yield* spawnWorker(input.worker, input.terminalName, true)
-      if (!state.existing) {
-        // Wait briefly for the booting CLI to report idle; continue even if a CLI has no boot status.
-        yield* hc(["wait", "--json", "--timeout", "10", input.terminalName], "15 seconds").pipe(Effect.ignore)
-      }
-
-      const beforeRaw = yield* hc(["read", "--json", "--lines", "120", input.terminalName], "5 seconds").pipe(
-        Effect.option,
-      )
-      const beforeText =
-        Option.isSome(beforeRaw) && beforeRaw.value.exitCode === 0
-          ? (Option.getOrUndefined(hcRead(beforeRaw.value.stdout.toString("utf8").trim()))?.text ?? "")
-          : ""
-
-      const primed =
-        state.existing && (primedTerminals.has(input.terminalName) || beforeText.includes(input.terminalName))
-      const message = primed ? input.followupPrompt : input.initialPrompt
+      const beforeText = yield* screen
       const sendRun = hc(["send", "--json", "--wait", "--timeout", "600", input.terminalName, message], "10 minutes").pipe(
         Effect.mapError(
           (error) => new ToolFailure({ message: `${input.worker.engine} did not complete in hc: ${error.message}` }),
@@ -263,22 +297,59 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
           message: `hc send to ${input.terminalName} failed${detail ? `: ${detail.slice(0, 600)}` : ""}`,
         })
       }
-      primedTerminals.add(input.terminalName)
 
       const parsedSend = Option.getOrUndefined(hcSendResult(sent.stdout.toString("utf8").trim()))
-      const afterRaw = yield* hc(["read", "--json", "--lines", "120", input.terminalName], "5 seconds").pipe(
-        Effect.option,
-      )
-      const afterText =
-        Option.isSome(afterRaw) && afterRaw.value.exitCode === 0
-          ? (Option.getOrUndefined(hcRead(afterRaw.value.stdout.toString("utf8").trim()))?.text ?? "")
-          : ""
+      // A CLI without OSC 7501 status reports `started: null`; an explicit refusal, or a reply that does not
+      // decode as a send result (unreadable, empty or unrelated JSON), is indeterminate.
+      if (parsedSend === undefined || parsedSend.started === false || parsedSend.wait.reason === "not_started")
+        return yield* new ToolFailure({
+          message: `hc could not confirm that ${input.worker.engine} in terminal "${input.terminalName}" started on the message.${baseline ? " Its Herdr instructions were not marked as received and are sent again with the next message." : " Check the worker in the Herdr terminal before resending."}`,
+        })
 
+      const afterText = yield* screen
       const delta = cleanTerminalOutput(diffScreen(beforeText, afterText))
-      const note = statusNote(input.terminalName, parsedSend?.wait?.reason, parsedSend?.wait?.status ?? parsedSend?.status)
+      const note = statusNote(input.terminalName, parsedSend.wait.reason, parsedSend.wait.status ?? parsedSend.status)
       const combined = [delta, note].filter(Boolean).join("\n\n").trim()
       if (!combined) return `[Herdr: ${input.terminalName} finished with no new screen output]`
       return combined.length > responseLimit ? combined.slice(0, responseLimit) + "\n[Herdr: response shortened]" : combined
+    })
+
+  // Priming is decided, sent and recorded under one lock per terminal, so concurrent turns never race the baseline.
+  return yield* lockFor(input.terminalName).withPermit(
+    Effect.gen(function* () {
+      const checked = yield* inspect(input.terminalName)
+      if (
+        livePid(checked.info) &&
+        checked.info.labels?.[primedLabel] === primedToken(checked.info, input.personaRevision)
+      )
+        return yield* deliver(input.followupPrompt, false)
+
+      // Resolve before launching or typing anything, so an over-budget persona starts no worker and sends no baseline.
+      const initialPrompt = yield* input.resolveInitialPrompt()
+      const state = yield* spawnWorker(input.worker, input.terminalName, true, checked)
+      if (!state.existing) {
+        // Wait briefly for the booting CLI to report idle; continue even if a CLI has no boot status.
+        yield* hc(["wait", "--json", "--timeout", "10", input.terminalName], "15 seconds").pipe(Effect.ignore)
+      }
+      // A new terminal may report its pid only once its program is up, so read it again after the boot wait.
+      const incarnation =
+        state.existing && livePid(checked.info)
+          ? checked.info
+          : yield* inspect(input.terminalName).pipe(
+              Effect.map((result) => result.info),
+              Effect.repeat({ until: livePid, times: 10, schedule: Schedule.spaced("200 millis") }),
+            )
+
+      const answer = yield* deliver(initialPrompt, true)
+      const unrecorded = (reason: string) =>
+        `${answer}\n\n[Herdr: ${reason}, so its Herdr instructions are sent again with the next message.]`
+      if (!livePid(incarnation)) return unrecorded(`hc terminal "${input.terminalName}" reported no live process id`)
+      const labelled = yield* hc(
+        ["label", "--json", incarnation.address, `${primedLabel}=${primedToken(incarnation, input.personaRevision)}`],
+        "5 seconds",
+      ).pipe(Effect.option)
+      if (Option.isSome(labelled) && labelled.value.exitCode === 0) return answer
+      return unrecorded(`hc could not record that terminal "${input.terminalName}" received its baseline`)
     }),
   )
 })
