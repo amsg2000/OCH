@@ -11,8 +11,10 @@ import type { Layout, Persisted, ServerRef, SessionRef, Storage, Toasts } from "
 import { createDispatch } from "./dispatch"
 import { defaultTitle, titleNumber } from "./title"
 import {
+  herdrKind,
   initialState,
   serverAvailable,
+  sessionClosing,
   sessionConnection,
   sessionCreating,
   sessionView,
@@ -22,6 +24,7 @@ import {
   viewTabs,
   type Command,
   type Event,
+  type HerdrTarget,
   type State,
 } from "./machine"
 import {
@@ -45,6 +48,9 @@ export type TerminalSession = ReturnType<TerminalModel["load"]>
 const PANELS = "#terminal-panel, #review-panel"
 
 const OVERLAYS = '[role="dialog"], [role="menu"]'
+
+// Routes `hc` to OpenCode's managed core, never to the user's own herdr core.
+const HC_ENV = { HC_SESSION: "opencode-herdr" }
 
 // How often a new terminal checks whether the server finished creating its session.
 const SESSION_POLL_MS = 250
@@ -96,7 +102,9 @@ export function createTerminalModel(input: {
     string,
     {
       request: number
-      herdr: boolean
+      herdr: HerdrTarget
+      /** The request still belongs to the visit that asked; once it doesn't, the terminal is made but not selected. */
+      routed?: () => boolean
       done: { promise: Promise<string | undefined>; resolve: (id: string | undefined) => void }
     }
   >()
@@ -325,9 +333,16 @@ export function createTerminalModel(input: {
       command.known ??
       (await server.client.experimental.persistentPty.list({ sessionID: target.id }, { signal }).catch(() => []))
 
-    if (command.herdr) {
+    const herdr = command.herdr
+
+    if (herdr === true) {
+      // A worker's attach client is never the picker, whatever its title.
       const picker = known.find(
-        (terminal) => terminal.status === "running" && terminal.command === "hc" && terminal.title === "Herdr",
+        (terminal) =>
+          terminal.status === "running" &&
+          terminal.command === "hc" &&
+          terminal.args[0] !== "attach" &&
+          terminal.title === "Herdr",
       )
 
       if (picker) return picker
@@ -339,7 +354,40 @@ export function createTerminalModel(input: {
           args: [],
           cwd: server.data.session.get(target.id)?.location.directory ?? target.location?.directory,
           title: "Herdr",
-          env: { HC_SESSION: "opencode-herdr" },
+          env: HC_ENV,
+        },
+        { signal },
+      )
+    }
+
+    // A worker's terminal opens through its own `hc attach` client, reused while it runs, so the worker never restarts.
+    // Closing the tab removes only that client: the worker keeps running on the managed core.
+    if (herdr) {
+      // Decides on the list as it is now: a client closed meanwhile, or still being removed, is never reused.
+      const now = untrack(() => unwrap(machine.servers[server.id])) ?? initialState
+      const view = sessionView(now, target.id)
+      const closing = sessionClosing(now, target.id)
+
+      const attached = (view.type === "ready" ? view.items : known).find(
+        (terminal) =>
+          !closing.includes(terminal.id) &&
+          terminal.status === "running" &&
+          terminal.sessionID === target.id &&
+          terminal.command === "hc" &&
+          terminal.args[0] === "attach" &&
+          terminal.args[1] === herdr.target,
+      )
+
+      if (attached) return attached
+
+      return server.client.experimental.persistentPty.create(
+        {
+          sessionID: target.id,
+          command: "hc",
+          args: ["attach", herdr.target],
+          cwd: server.data.session.get(target.id)?.location.directory ?? target.location?.directory,
+          title: herdr.title ?? herdr.target,
+          env: HC_ENV,
         },
         { signal },
       )
@@ -403,6 +451,14 @@ export function createTerminalModel(input: {
     const key = `${server.id}\n${command.sessionID}`
     const waiting = creates.get(key)
     creates.delete(key)
+
+    // The user left the visit that asked: the terminal stays, unselected, and the request gives up its focus.
+    if (command.outcome.ok && waiting?.routed && !waiting.routed()) {
+      dispatchFocus({ type: "pending.failed", request: waiting.request })
+      waiting.done.resolve(undefined)
+
+      return
+    }
 
     if (command.outcome.ok) {
       const id = command.outcome.terminal.id
@@ -560,24 +616,52 @@ export function createTerminalModel(input: {
        * Creates a terminal and selects it; resolves its id, or undefined when the server refuses. A request while one
        * is being created joins it and resolves the same id.
        */
-      new(herdr = false): Promise<string | undefined> {
+      new(herdr: HerdrTarget = false, routed?: () => boolean): Promise<string | undefined> {
         if (lifetime.signal.aborted) return Promise.resolve(undefined)
+
+        // A request from a visit the user left launches nothing, also once it waited behind another kind's create.
+        if (routed && !routed()) return Promise.resolve(undefined)
 
         const target = session()
         const inFlight = creates.get(key)
 
-        if (inFlight && inFlight.herdr !== herdr) return inFlight.done.promise.then(() => this.new(herdr))
+        // Only a request for the same terminal joins the create in flight; another waits for it to settle.
+        if (inFlight && herdrKind(inFlight.herdr) !== herdrKind(herdr))
+          return inFlight.done.promise.then(() => this.new(herdr, routed))
 
         const request = dispatchFocus({ type: "request.pending", session: key, overlay: overlay() }).request
         const done = inFlight?.done ?? Promise.withResolvers<string | undefined>()
 
+        const shown = inFlight ? joinRoutes(inFlight.routed, routed) : routed
+
         // The create can answer before dispatch returns, so its waiter is registered first.
-        creates.set(key, { request, herdr, done })
+        creates.set(key, { request, herdr, done, ...(shown && { routed: shown }) })
         dispatch(target.server, { type: "create.requested", sessionID: target.id, herdr })
 
-        return done.promise
+        // Each caller learns the terminal only while its own visit is on screen, even when it joined another's create.
+        return routed ? done.promise.then((id) => (routed() ? id : undefined)) : done.promise
       },
-      /** Removes the terminal on the server; its tab leaves once the server lists it no longer. */
+      /**
+       * Opens the session's `hc attach` terminal for one Herdr worker, reusing it while it runs, and selects it; resolves
+       * its id. A request naming another session resolves undefined and sends nothing, so a stale or foreign request
+       * never attaches here. `routed` says whether the visit that asked is still on screen: once it isn't, the
+       * terminal is made but neither selected nor focused, and the request resolves undefined.
+       */
+      attach(
+        request: { readonly sessionID: string; readonly target: string; readonly title?: string },
+        routed?: () => boolean,
+      ) {
+        if (request.sessionID !== initial.id || request.target.trim() === "") return Promise.resolve(undefined)
+
+        return this.new(
+          { target: request.target, ...(request.title !== undefined && { title: request.title }) },
+          routed,
+        )
+      },
+      /**
+       * Removes the terminal on the server; its tab leaves once the server lists it no longer. For a worker's
+       * `hc attach` terminal this ends only the attach client, never the worker.
+       */
       close(id: string) {
         dispatch(session().server, { type: "close.requested", sessionID: initial.id, ptyID: id })
       },
@@ -678,6 +762,16 @@ export function createTerminalModel(input: {
 
 function inOverlay(node: EventTarget | null) {
   return node instanceof Element && node.closest(OVERLAYS) !== null
+}
+
+/**
+ * When a create that several requests joined may select its terminal: while any caller's visit is on screen. A caller
+ * that names no visit, such as the new-terminal command, always may.
+ */
+function joinRoutes(previous: (() => boolean) | undefined, next: (() => boolean) | undefined) {
+  if (!previous || !next) return undefined
+
+  return () => previous() || next()
 }
 
 /** A server without the persistent terminal routes answers with a status its API never declares for them. */

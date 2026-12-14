@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { PersistentPtyInfo } from "@opencode/client"
 import {
+  herdrKind,
   initialState,
   serverAvailable,
   sessionConnection,
@@ -52,6 +53,52 @@ describe("terminal machine", () => {
       { type: "create-terminal", sessionID: "ses_1", attempt: 3, known: [info("pty_1")], herdr: true },
     ])
     expect(transition(result.state, { type: "create.requested", sessionID: "ses_1", herdr: true }).commands).toEqual([])
+  })
+
+  test("a worker's attach keeps its target and title, and a plain shell carries no Herdr target", () => {
+    const initial = listed()
+    const worker = { target: "planner-1", title: "Planner" }
+    const result = transition(initial, { type: "create.requested", sessionID: "ses_1", herdr: worker })
+
+    // It used to become `herdr: true`, which opened the picker instead of the worker's terminal.
+    expect(result.commands).toEqual([
+      { type: "create-terminal", sessionID: "ses_1", attempt: 3, known: [info("pty_1")], herdr: worker },
+    ])
+    expect(transition(initial, { type: "create.requested", sessionID: "ses_1", herdr: false }).commands).toEqual([
+      { type: "create-terminal", sessionID: "ses_1", attempt: 3, known: [info("pty_1")] },
+    ])
+  })
+
+  test("a worker's attach never joins the picker's create; it is asked for once that create settles", () => {
+    const worker = { target: "planner-1", title: "Planner" }
+    const picker = transition(listed(), { type: "create.requested", sessionID: "ses_1", herdr: true })
+    const waiting = transition(picker.state, { type: "create.requested", sessionID: "ses_1", herdr: worker })
+
+    expect(waiting.commands).toEqual([])
+    // The model sends a request for another kind of terminal only after the create in flight settles.
+    expect(herdrKind(worker)).not.toBe(herdrKind(true))
+    expect(herdrKind({ target: "planner-1" })).toBe(herdrKind(worker))
+    expect(herdrKind({ target: "planner-2", title: "Planner" })).not.toBe(herdrKind(worker))
+    expect(herdrKind(false)).toBe(herdrKind(undefined))
+
+    const settled = transition(waiting.state, {
+      type: "create.succeeded",
+      sessionID: "ses_1",
+      attempt: 3,
+      terminal: info("pty_herdr"),
+    })
+
+    const next = transition(settled.state, { type: "create.requested", sessionID: "ses_1", herdr: worker })
+
+    expect(next.commands).toEqual([
+      {
+        type: "create-terminal",
+        sessionID: "ses_1",
+        attempt: 5,
+        known: [info("pty_1"), info("pty_herdr")],
+        herdr: worker,
+      },
+    ])
   })
 
   test("a list that fails with an error other than 503 shows its error and its tabs, and retries on request", () => {

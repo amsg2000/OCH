@@ -3,6 +3,7 @@ import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
 import {
   Command,
+  Contract,
   createKeyed,
   MenuItem,
   Panel,
@@ -20,6 +21,32 @@ import { terminalTabLabel } from "./title"
 import { TerminalTabLabel } from "./label"
 import quoteStyles from "./quote.css?inline"
 import { onIdle, BuiltinCommand, BuiltinSlot } from "@opencode/plugin/gui/builtin"
+
+/** A Herdr worker's live terminal to open in a conversation. */
+export interface TerminalAttachRequest {
+  /** The coordinator session the worker belongs to; it must be the conversation on screen. */
+  readonly sessionID: string
+  /** The worker's terminal name on OpenCode's managed `hc` core, as `hc attach` takes it. */
+  readonly target: string
+  /** The tab's label. Defaults to `target`. */
+  readonly title?: string
+}
+
+/** Opens Herdr workers' terminals in the conversation on screen. */
+export interface TerminalAttach {
+  /**
+   * Opens and focuses the worker's `hc attach` tab in the conversation on screen, reusing the one that runs. Closing
+   * the tab detaches; the worker keeps running.
+   *
+   * @param request - The worker's session, terminal name and label.
+   * @returns The tab's terminal id; undefined when `request.sessionID` is not the conversation on screen, its server
+   *   offers no terminals, or the create fails (the user sees why).
+   */
+  readonly attach: (request: TerminalAttachRequest) => Promise<string | undefined>
+}
+
+/** The terminal plugin provides this; the Herdr agents pane opens a worker's terminal through it. */
+export const TerminalAttach = Contract.define<TerminalAttach, "terminal.attach">("terminal.attach")
 
 const setup: Plugin.Setup<typeof Terminal> = (ctx) => {
   const sessions = ctx.sessions
@@ -57,15 +84,46 @@ const setup: Plugin.Setup<typeof Terminal> = (ctx) => {
 
   // `new` selects the terminal and asks it to take focus, unless the user moved on while it was created. Then opening
   // its tab, which asks for focus again, gives that up.
-  const create = (session: MountedSession, terminal: TerminalSession, herdr = false) =>
-    void terminal.new(herdr).then((id) => {
-      if (!id || ctx.signal.aborted) return
+  const reveal = (
+    session: MountedSession,
+    terminal: TerminalSession,
+    created: Promise<string | undefined>,
+    routed?: () => boolean,
+  ) =>
+    created.then((id) => {
+      // A caller whose visit ended opens nothing, even when another caller's request made the terminal.
+      if (!id || ctx.signal.aborted || (routed && !routed())) return undefined
       const focused = terminal.focusRequested(id)
 
       layout.open(key(id), session, layout.narrow() ? undefined : { tab: "select" })
 
       if (!focused) terminal.cancelFocus()
+
+      return id
     })
+
+  const create = (session: MountedSession, terminal: TerminalSession, herdr = false) =>
+    void reveal(session, terminal, terminal.new(herdr))
+
+  ctx.provide(TerminalAttach, {
+    attach(request) {
+      const target = current()
+
+      // Only the conversation on screen opens a worker's terminal, and only for its own session: a request from a
+      // conversation the user left, or for another one, attaches nowhere.
+      if (!target || target.session.id !== request.sessionID || !enabled()) return Promise.resolve(undefined)
+      const asked = target.session
+
+      // A create that answers once the user routed elsewhere, or came back on a new visit, selects nothing.
+      const routed = () => {
+        const now = sessions.current()
+
+        return now?.key === asked.key && now.visit === asked.visit
+      }
+
+      return reveal(asked, target.terminal, target.terminal.attach(request, routed), routed)
+    },
+  })
 
   const isHerdr = (session: SessionRef) => !!session.server.data.session.get(session.id)?.metadata?.herdr
 

@@ -73,6 +73,24 @@ export type State =
       readonly mutations: Readonly<Record<string, Mutations>>
     }
 
+/**
+ * What a new terminal runs on OpenCode's managed `hc` core. `true` opens the Herdr picker; `{ target, title }` attaches
+ * to that one worker terminal of the session with `hc attach <target>`; `false` is a plain shell.
+ */
+export type HerdrTarget = boolean | { readonly target: string; readonly title?: string }
+
+/**
+ * Which terminal a create makes: requests with the same kind make the same terminal, so they may join one create.
+ * Two targets differ by their terminal name only; a title is just the tab's label.
+ */
+export function herdrKind(herdr: HerdrTarget | undefined) {
+  if (herdr === true) return "picker"
+
+  if (!herdr) return "shell"
+
+  return `attach:${herdr.target}`
+}
+
 /** Why a create ended without a terminal: an outdated server, a failed or timed-out request, or a cancel. */
 export type CreateFailure = "unsupported" | "failed" | "cancelled"
 
@@ -100,7 +118,7 @@ export type Event =
   /** The server sent a terminal's new info. */
   | { readonly type: "terminal.updated"; readonly sessionID: string; readonly terminal: PersistentPtyInfo }
   /** The user asks for a new terminal. A request while one is being created joins it. */
-  | { readonly type: "create.requested"; readonly sessionID: string; readonly herdr?: boolean }
+  | { readonly type: "create.requested"; readonly sessionID: string; readonly herdr?: HerdrTarget }
   | {
       readonly type: "create.succeeded"
       readonly sessionID: string
@@ -166,7 +184,7 @@ export type Command =
       readonly sessionID: string
       readonly attempt: number
       readonly known: readonly PersistentPtyInfo[] | undefined
-      readonly herdr?: boolean
+      readonly herdr?: HerdrTarget
     }
   | { readonly type: "close-terminal"; readonly sessionID: string; readonly ptyID: string; readonly attempt: number }
   | {
@@ -256,6 +274,13 @@ export function sessionCreating(state: State, sessionID: string) {
   return (
     (state.status === "checking" || state.status === "supported") && active(state, sessionID).creating !== undefined
   )
+}
+
+/** The terminals this client is removing from the session; a new request never reuses one of them. */
+export function sessionClosing(state: State, sessionID: string): readonly string[] {
+  if (state.status !== "checking" && state.status !== "supported") return []
+
+  return Object.keys(state.mutations[sessionID]?.closing ?? {})
 }
 
 /**
@@ -454,8 +479,12 @@ function mutate(state: Active, event: Event): Transition | undefined {
   const current = active(state, sessionID)
 
   if (event.type === "create.requested") {
+    // A request while one is created joins it. The model asks for another kind of terminal, such as a worker's
+    // attach while the picker is created, only once that create settles, so it never takes the other terminal.
     if (current.creating !== undefined) return unchanged(state)
     const attempt = state.issued + 1
+    // A worker's target travels as it is, so the create attaches to that worker rather than opening the picker.
+    const herdr = event.herdr || undefined
 
     return changed(withMutations({ ...state, issued: attempt }, sessionID, { ...current, creating: attempt }), [
       {
@@ -463,7 +492,7 @@ function mutate(state: Active, event: Event): Transition | undefined {
         sessionID,
         attempt,
         known: known(state, sessionID),
-        ...(event.herdr && { herdr: true }),
+        ...(herdr !== undefined && { herdr }),
       },
     ])
   }

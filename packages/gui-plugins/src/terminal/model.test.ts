@@ -78,20 +78,27 @@ function fakeServer(options: { capabilities?: { persistentPty?: boolean } } = {}
 
             return listed
           },
-          create: async (input: { sessionID: string; title: string; cwd?: string }) => {
+          create: async (input: CreateInput) => {
             calls.create.push(input)
             await state.create
 
             if (state.createError) throw state.createError
 
             state.created += 1
-            const created = info(`pty_new${state.created}`, input.title, input.sessionID)
+
+            const created = {
+              ...info(`pty_new${state.created}`, input.title, input.sessionID),
+              command: input.command ?? "/bin/zsh",
+              args: [...input.args],
+            }
+
             terminals.set(input.sessionID, [...(terminals.get(input.sessionID) ?? []), created])
 
             return created
           },
           remove: async (input: { ptyID: string }) => {
             calls.remove.push(input.ptyID)
+            await state.remove
 
             if (state.removeError) throw state.removeError
             terminals.forEach((list, sessionID) =>
@@ -134,7 +141,16 @@ function fakeServer(options: { capabilities?: { persistentPty?: boolean } } = {}
   }
 }
 
-type FakeCalls = { list: number; create: unknown[]; remove: string[]; update: unknown[] }
+type CreateInput = {
+  sessionID: string
+  title: string
+  cwd?: string
+  command?: string
+  args: readonly string[]
+  env: Readonly<Record<string, string>>
+}
+
+type FakeCalls = { list: number; create: CreateInput[]; remove: string[]; update: unknown[] }
 
 type FakeState = {
   capabilities?: { persistentPty?: boolean }
@@ -142,6 +158,7 @@ type FakeState = {
   created: number
   createError?: Error
   removeError?: Error
+  remove?: Promise<void>
   create?: Promise<void>
   listError?: Error
   updateError?: Error
@@ -565,6 +582,227 @@ describe("terminal model", () => {
         options: { scope: { server: server.ref.id, directory: "/repo" }, from: "workspace:terminal" },
       },
     ])
+  })
+
+  test("attaches a Herdr worker's terminal through hc attach on the managed core and reuses it while it runs", async () => {
+    const server = fakeServer()
+    server.terminals.set("ses_1", [info("pty_1", "Terminal 1")])
+    const { model, session } = setup(server)
+    const terminal = model.load(session)
+    await flush()
+
+    const id = await terminal.attach({ sessionID: "ses_1", target: "planner-1", title: "Planner" })
+
+    expect(server.calls.create).toEqual([
+      {
+        sessionID: "ses_1",
+        command: "hc",
+        args: ["attach", "planner-1"],
+        cwd: "/repo",
+        title: "Planner",
+        env: { HC_SESSION: "opencode-herdr" },
+      },
+    ])
+    expect(id).toBe("pty_new1")
+    expect(terminal.active()).toBe("pty_new1")
+
+    // Asking again, from the pane or after switching back, opens the same client: the worker never restarts.
+    terminal.select("pty_1")
+
+    expect(await terminal.attach({ sessionID: "ses_1", target: "planner-1" })).toBe("pty_new1")
+    expect(server.calls.create).toHaveLength(1)
+    expect(terminal.active()).toBe("pty_new1")
+
+    // Another worker gets its own client, titled by its terminal name when the pane gives no title.
+    expect(await terminal.attach({ sessionID: "ses_1", target: "coder-1" })).toBe("pty_new2")
+    expect(server.calls.create[1]).toMatchObject({ command: "hc", args: ["attach", "coder-1"], title: "coder-1" })
+  })
+
+  test("a worker's attach titled Herdr is never taken for the picker, and the picker never for an attach", async () => {
+    const server = fakeServer()
+    const { model, session } = setup(server)
+    const terminal = model.load(session)
+    await flush()
+
+    const attached = await terminal.attach({ sessionID: "ses_1", target: "herdr-1", title: "Herdr" })
+    const picker = await terminal.new(true)
+
+    expect(picker).not.toBe(attached)
+    expect(server.calls.create[1]).toMatchObject({ command: "hc", args: [], title: "Herdr" })
+    expect(await terminal.attach({ sessionID: "ses_1", target: "herdr-1" })).toBe(attached)
+    expect(await terminal.new(true)).toBe(picker)
+    expect(server.calls.create).toHaveLength(2)
+  })
+
+  test("a worker's attach while the picker is created waits for it instead of joining it", async () => {
+    const server = fakeServer()
+    const create = Promise.withResolvers<void>()
+    server.state.create = create.promise
+    const { model, session } = setup(server)
+    const terminal = model.load(session)
+    await flush()
+
+    const picker = terminal.new(true)
+    const attached = terminal.attach({ sessionID: "ses_1", target: "planner-1", title: "Planner" })
+    create.resolve()
+
+    expect(await picker).toBe("pty_new1")
+    expect(await attached).toBe("pty_new2")
+    expect(server.calls.create.map((input) => input.args)).toEqual([[], ["attach", "planner-1"]])
+  })
+
+  test("the same worker role in two sessions gets one attach client per session", async () => {
+    const server = fakeServer()
+    const { model, session } = setup(server)
+    const other: SessionRef = { ...session, key: `${server.ref.id}\nses_2`, id: "ses_2", tab: "tab_2" }
+    const first = model.load(session)
+    const second = model.load(other)
+    await flush()
+
+    const one = await first.attach({ sessionID: "ses_1", target: "planner-1" })
+    const two = await second.attach({ sessionID: "ses_2", target: "planner-1" })
+
+    expect(one).toBe("pty_new1")
+    expect(two).toBe("pty_new2")
+    expect(server.calls.create.map((input) => input.sessionID)).toEqual(["ses_1", "ses_2"])
+    expect(first.all().map((item) => item.id)).toEqual(["pty_new1"])
+    expect(second.all().map((item) => item.id)).toEqual(["pty_new2"])
+
+    // Each session reuses only its own client.
+    expect(await second.attach({ sessionID: "ses_2", target: "planner-1" })).toBe("pty_new2")
+    expect(await first.attach({ sessionID: "ses_1", target: "planner-1" })).toBe("pty_new1")
+    expect(server.calls.create).toHaveLength(2)
+  })
+
+  test("an attach request naming another session, or no terminal, sends nothing", async () => {
+    const server = fakeServer()
+    const { model, session, toasts } = setup(server)
+    const terminal = model.load(session)
+    await flush()
+
+    expect(await terminal.attach({ sessionID: "ses_2", target: "planner-1" })).toBeUndefined()
+    expect(await terminal.attach({ sessionID: "ses_1", target: " " })).toBeUndefined()
+    expect(server.calls.create).toEqual([])
+    expect(terminal.creating()).toBe(false)
+    expect(toasts).toEqual([])
+  })
+
+  test("closing a worker's terminal removes only its attach client, never the worker", async () => {
+    const server = fakeServer()
+    server.terminals.set("ses_1", [{ ...info("pty_herdr", "Herdr"), command: "hc" }])
+    const { model, session } = setup(server)
+    const terminal = model.load(session)
+    await flush()
+
+    expect(await terminal.attach({ sessionID: "ses_1", target: "planner-1" })).toBe("pty_new1")
+
+    terminal.close("pty_new1")
+    await flush()
+
+    // Removing the PTY ends the `hc attach` client, which detaches; nothing runs `hc kill` or touches other terminals.
+    expect(server.calls.remove).toEqual(["pty_new1"])
+    expect(server.calls.create).toHaveLength(1)
+    expect(server.calls.create.some((input) => input.args.includes("kill"))).toBe(false)
+    expect(terminal.all().map((item) => item.id)).toEqual(["pty_herdr"])
+  })
+
+  test("reopening a worker while its attach client is being removed starts a new client", async () => {
+    const server = fakeServer()
+    const { model, session } = setup(server)
+    const terminal = model.load(session)
+    await flush()
+
+    expect(await terminal.attach({ sessionID: "ses_1", target: "planner-1" })).toBe("pty_new1")
+
+    const remove = Promise.withResolvers<void>()
+    server.state.remove = remove.promise
+    terminal.close("pty_new1")
+
+    // The closing client is still listed, and reusing it would leave the tab on a terminal about to be deleted.
+    expect(await terminal.attach({ sessionID: "ses_1", target: "planner-1" })).toBe("pty_new2")
+    expect(server.calls.create).toHaveLength(2)
+
+    remove.resolve()
+    await flush()
+
+    expect(server.calls.remove).toEqual(["pty_new1"])
+    expect(terminal.all().map((item) => item.id)).toEqual(["pty_new2"])
+    expect(terminal.active()).toBe("pty_new2")
+  })
+
+  test("an attach that answers after the user left its visit makes the terminal without selecting it", async () => {
+    const server = fakeServer()
+    server.terminals.set("ses_1", [info("pty_1", "Terminal 1")])
+    const create = Promise.withResolvers<void>()
+    server.state.create = create.promise
+    const { model, session } = setup(server)
+    const terminal = model.load(session)
+    await flush()
+    terminal.select("pty_1")
+    const route = { visit: 1 }
+
+    const visit = route.visit
+    const attached = terminal.attach({ sessionID: "ses_1", target: "planner-1" }, () => route.visit === visit)
+
+    // Another session is routed, or this one again on a new visit, before the create answers.
+    route.visit = 2
+    create.resolve()
+
+    expect(await attached).toBeUndefined()
+    expect(terminal.active()).toBe("pty_1")
+    expect(terminal.focusRequested("pty_new1")).toBe(false)
+    expect(terminal.all().map((item) => item.id)).toEqual(["pty_1", "pty_new1"])
+
+    // Asking again from the visit on screen opens the client the first request made.
+    expect(await terminal.attach({ sessionID: "ses_1", target: "planner-1" }, () => route.visit === 2)).toBe("pty_new1")
+    expect(server.calls.create).toHaveLength(1)
+    expect(terminal.active()).toBe("pty_new1")
+  })
+
+  test("each caller of a joined attach learns the terminal only while its own visit is on screen", async () => {
+    const server = fakeServer()
+    const create = Promise.withResolvers<void>()
+    server.state.create = create.promise
+    const { model, session } = setup(server)
+    const terminal = model.load(session)
+    await flush()
+    const route = { visit: 1 }
+
+    const expired = terminal.attach({ sessionID: "ses_1", target: "planner-1" }, () => route.visit === 1)
+
+    // A → B → A: the same worker is asked for again from the new visit while the first create is in flight.
+    route.visit = 3
+    const current = terminal.attach({ sessionID: "ses_1", target: "planner-1" }, () => route.visit === 3)
+    create.resolve()
+
+    expect(await expired).toBeUndefined()
+    expect(await current).toBe("pty_new1")
+    expect(server.calls.create).toHaveLength(1)
+    expect(terminal.active()).toBe("pty_new1")
+  })
+
+  test("an attach queued behind another create launches nothing once its visit ended", async () => {
+    const server = fakeServer()
+    const create = Promise.withResolvers<void>()
+    server.state.create = create.promise
+    const { model, session, opened } = setup(server)
+    const terminal = model.load(session)
+    await flush()
+    const route = { visit: 1 }
+
+    const picker = terminal.new(true)
+    const queued = terminal.attach({ sessionID: "ses_1", target: "planner-1" }, () => route.visit === 1)
+
+    route.visit = 2
+    create.resolve()
+
+    expect(await picker).toBe("pty_new1")
+    expect(await queued).toBeUndefined()
+    await flush()
+
+    expect(server.calls.create.map((input) => input.args)).toEqual([[]])
+    expect(terminal.all().map((item) => item.id)).toEqual(["pty_new1"])
+    expect(opened.map((item) => item.key)).not.toContain("terminal:pty_new2")
   })
 
   // Double-clicking "+" or pressing the shortcut twice used to create two terminals, both titled "Terminal 1".
