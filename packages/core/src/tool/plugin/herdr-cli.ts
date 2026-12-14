@@ -6,6 +6,8 @@ import { Global } from "@opencode/util/global"
 import { AppProcess } from "@opencode/util/process"
 import { Effect, Option, Schedule, Schema, Semaphore } from "effect"
 import { ChildProcess } from "effect/process"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { chmod, mkdir, rename, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { HerdrInstructions } from "../../instructions/herdr.js"
 import { HerdrDaemon } from "../../persistent-pty/herdr.js"
@@ -21,6 +23,8 @@ const executable: Record<Herdr.BuiltInCli, string> = {
 const permit = Semaphore.makeUnsafe(1)
 const terminalLocks = new Map<string, Semaphore.Semaphore>()
 const primedLabel = "opencode.primed"
+const peerReadyLabel = "opencode.peer_ready"
+const protocolLabel = "opencode.protocol"
 const responseLimit = 8_000
 
 const lockFor = (name: string) => {
@@ -72,8 +76,9 @@ const codexError = Schema.decodeUnknownOption(
   ),
 )
 
+// Every coordinator path acts on the decoded address, so a lookup without one is never trusted.
 const HcTerminal = Schema.Struct({
-  address: Schema.String,
+  address: Schema.String.check(Schema.isMinLength(1)),
   state: Schema.String,
   pid: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   labels: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
@@ -87,7 +92,27 @@ const livePid = (info: TerminalInfo | undefined): info is TerminalInfo & { pid: 
   info?.state === "live" && typeof info.pid === "number" && Number.isInteger(info.pid) && info.pid > 0
 
 const primedToken = (info: TerminalInfo & { pid: number }, personaRevision: string) =>
-  `${info.address}:${info.pid}:${personaRevision}`
+  `v2:${info.address}:${info.pid}:${personaRevision}`
+
+type Owner = { sessionID: string; workerID: string; activation?: string; epoch?: number }
+
+// The one ownership predicate: runHc applies it to every terminal it reuses, retires or messages, and the
+// peer-send helper embeds its source verbatim, so it must stay self-contained.
+const ownedBy = (labels: Readonly<Record<string, string>> | undefined, owner: Owner) =>
+  labels?.["opencode.session"] === owner.sessionID &&
+  labels?.["opencode.worker"] === owner.workerID &&
+  (owner.activation !== undefined
+    ? labels?.["opencode.activation"] === owner.activation
+    : labels?.["opencode.activation"] === undefined) &&
+  (owner.epoch !== undefined
+    ? labels?.["opencode.epoch"] === String(owner.epoch)
+    : labels?.["opencode.epoch"] === undefined)
+
+const hcRun = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ address: Schema.String.check(Schema.isMinLength(1)) })),
+)
+
+type Peer = { worker: Herdr.Persona & { engine: Herdr.BuiltInCli }; terminalName: string; personaRevision: string }
 
 const hcRead = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -137,6 +162,171 @@ export function releaseTerminals(names: readonly string[]) {
   names.forEach((name) => terminalLocks.delete(name))
 }
 
+// Starts the managed hc core once and returns its binary and the environment every hc call uses.
+const core = Effect.fnUntraced(function* (global: Global.Interface, processes: AppProcess.Interface) {
+  const daemon = HerdrDaemon.make(HerdrDaemon.profilePath(global), global, processes)
+  if (!daemon) return yield* new ToolFailure({ message: "Herdr core (hc) is unavailable on this platform" })
+  const hcBin = daemon.binary()
+  if (!hcBin) return yield* new ToolFailure({ message: "Install herdr-core (hc) to run persistent Herdr workers" })
+  const hcEnv = yield* daemon.start.pipe(
+    Effect.mapError((error) => new ToolFailure({ message: `Unable to start Herdr core (hc): ${error.message}` })),
+  )
+  return { hcBin, hcEnv }
+})
+
+/**
+ * Writes the managed peer-send helper for one calling worker and its teammates, and returns the path of its
+ * shell wrapper. The helper sends to a teammate only after `hc get` shows the live incarnation owned by the
+ * team and carrying confirmed `v2:` priming and peer-readiness labels; anything else is refused without a send.
+ */
+export const ensurePeerSender = Effect.fn("HerdrCli.ensurePeerSender")(function* (input: {
+  caller: string
+  sessionID: string
+  activation?: string
+  epoch?: number
+  peers: ReadonlyArray<Peer>
+  global: Global.Interface
+  processes: AppProcess.Interface
+}) {
+  const hc = yield* core(input.global, input.processes)
+  return yield* writePeerSender({ ...input, ...hc })
+})
+
+const writePeerSender = (input: {
+  hcBin: string
+  hcEnv: Readonly<Record<string, string>>
+  caller: string
+  sessionID: string
+  activation?: string
+  epoch?: number
+  peers: ReadonlyArray<Peer>
+  global: Global.Interface
+}) => {
+  const peers = input.peers.map((peer) => ({
+    workerID: peer.worker.id,
+    terminalName: peer.terminalName,
+    sessionID: input.sessionID,
+    activation: input.activation,
+    epoch: input.epoch,
+    personaRevision: peer.personaRevision,
+  }))
+  // Each calling worker gets its own peer table (it excludes the caller), so the key covers the caller and table.
+  const hash = createHash("sha256")
+    .update(
+      JSON.stringify(
+        canonical({
+          hcBin: input.hcBin,
+          hcEnv: input.hcEnv,
+          caller: input.caller,
+          sessionID: input.sessionID,
+          activation: input.activation ?? null,
+          epoch: input.epoch ?? null,
+          peers,
+        }),
+      ),
+    )
+    .digest("hex")
+  const directory = path.join(HerdrDaemon.profilePath(input.global), "herdr-peer")
+  const script = path.join(directory, `${hash}-send.mjs`)
+  const wrapper = path.join(directory, `${hash}-send`)
+  // Atomic replacement: concurrent writers of the same key each rename a complete private file into place.
+  const write = async (file: string, text: string) => {
+    const temp = `${file}.${randomUUID()}.tmp`
+    await writeFile(temp, text, { mode: 0o700 })
+    await chmod(temp, 0o700)
+    await rename(temp, file)
+  }
+  return Effect.tryPromise({
+    try: async () => {
+      await mkdir(directory, { recursive: true, mode: 0o700 })
+      await chmod(directory, 0o700)
+      await write(script, peerSenderScript(input.hcBin, input.hcEnv, peers))
+      await write(
+        wrapper,
+        `#!/bin/sh\nexec env BUN_BE_BUN=1 ${shellQuote(process.execPath)} ${shellQuote(script)} "$@"\n`,
+      )
+      return wrapper
+    },
+    catch: (error) =>
+      new ToolFailure({
+        message: `Unable to write the Herdr peer-send helper: ${error instanceof Error ? error.message : String(error)}`,
+      }),
+  })
+}
+
+function peerSenderScript(hcBin: string, hcEnv: Readonly<Record<string, string>>, peers: ReadonlyArray<Owner>) {
+  return `import { spawnSync } from "node:child_process"
+
+const hcBin = ${JSON.stringify(hcBin)}
+const hcEnv = ${JSON.stringify(hcEnv)}
+const peers = ${JSON.stringify(peers)}
+const ownedBy = ${ownedBy.toString()}
+
+const fail = (text) => {
+  process.stderr.write(text + "\\n")
+  process.exit(1)
+}
+const [name = "", ...words] = process.argv.slice(2)
+const message = words.join(" ")
+// An exact worker ID wins over a terminal name, so one teammate's terminal can never shadow another's ID.
+const target = peers.find((peer) => peer.workerID === name) ?? peers.find((peer) => peer.terminalName === name)
+if (!target) fail("Unknown Herdr teammate " + JSON.stringify(name) + ". Teammates: " + peers.map((peer) => peer.workerID).join(", "))
+if (!message.trim()) fail("Usage: <worker-id> \\"<message>\\"")
+const refuse = (reason) =>
+  fail("Herdr teammate " + target.workerID + " (" + target.terminalName + ") is not ready/primed yet: " + reason + ". Ask the coordinator to assign it work or retry once ready.")
+
+const env = { ...process.env, ...hcEnv }
+delete env.BUN_BE_BUN
+const got = spawnSync(hcBin, ["get", "--json", target.terminalName], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15000 })
+if (got.status !== 0) refuse("its terminal is not running")
+const parse = (text) => {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+const info = parse(got.stdout ?? "")
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
+if (
+  !isObject(info) ||
+  info.state !== "live" ||
+  !Number.isInteger(info.pid) ||
+  info.pid <= 0 ||
+  typeof info.address !== "string" ||
+  info.address.length === 0 ||
+  !isObject(info.labels)
+)
+  refuse("its terminal is not live")
+const expected = "v2:" + info.address + ":" + info.pid + ":" + target.personaRevision
+if (
+  !ownedBy(info.labels, target) ||
+  info.labels["opencode.protocol"] !== "v2" ||
+  info.labels["opencode.primed"] !== expected ||
+  info.labels["opencode.peer_ready"] !== expected
+)
+  refuse("this incarnation has not confirmed its Herdr instructions")
+const sent = spawnSync(hcBin, ["send", "--json", "--wait", "--", info.address, message], { env, stdio: ["ignore", "inherit", "inherit"] })
+process.exit(sent.status ?? 1)
+`
+}
+
+/** Quotes text as one POSIX shell word, for the wrapper and for the command advertised to workers. */
+export function shellQuote(text: string) {
+  return `'${text.replaceAll("'", `'\\''`)}'`
+}
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (value === null || typeof value !== "object") return value
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter((entry) => entry[1] !== undefined)
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+      .map((entry) => [entry[0], canonical(entry[1])]),
+  )
+}
+
 export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
   worker: Herdr.Persona & { engine: Herdr.BuiltInCli }
   terminalName: string
@@ -147,22 +337,45 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
   directory: string
   /** Identifies the persona without disk reads; the priming label is bound to it. */
   personaRevision: string
-  /** Builds the baseline prompt. Called only while the terminal is unprimed, before it is launched. */
-  resolveInitialPrompt: () => Effect.Effect<string, ToolFailure>
+  /**
+   * Builds the baseline prompt. Called only while the terminal is unprimed, before anything is retired, launched
+   * or sent. `ackInstruction` asks the worker for a fresh acknowledgement token; `peerSender` is the managed
+   * peer-send helper when the worker has teammates.
+   */
+  resolveInitialPrompt: (context?: {
+    ackInstruction: string
+    peerSender?: string
+  }) => Effect.Effect<string, ToolFailure>
   followupPrompt: string
-  teammates?: ReadonlyArray<{ worker: Herdr.Persona & { engine: Herdr.BuiltInCli }; terminalName: string }>
+  /** Teammates reachable through the managed peer-send helper. Nothing is spawned for them here. */
+  peers?: ReadonlyArray<Peer>
   global: Global.Interface
   processes: AppProcess.Interface
   cancel?: Effect.Effect<void>
 }) {
-  const daemon = HerdrDaemon.make(HerdrDaemon.profilePath(input.global), input.global, input.processes)
-  if (!daemon) return yield* new ToolFailure({ message: "Herdr core (hc) is unavailable on this platform" })
-  const hcBin = daemon.binary()
-  if (!hcBin) return yield* new ToolFailure({ message: "Install herdr-core (hc) to run persistent Herdr workers" })
-
-  const hcEnv = yield* daemon.start.pipe(
-    Effect.mapError((error) => new ToolFailure({ message: `Unable to start Herdr core (hc): ${error.message}` })),
-  )
+  const started = yield* core(input.global, input.processes)
+  const hcBin = started.hcBin
+  const hcEnv = started.hcEnv
+  const peerSender =
+    input.peers && input.peers.length > 0
+      ? yield* writePeerSender({
+          hcBin,
+          hcEnv,
+          caller: input.worker.id,
+          sessionID: input.sessionID,
+          activation: input.activation,
+          epoch: input.epoch,
+          peers: input.peers,
+          global: input.global,
+        })
+      : undefined
+  const owner = {
+    sessionID: input.sessionID,
+    workerID: input.worker.id,
+    activation: input.activation,
+    epoch: input.epoch,
+  }
+  const owned = (info: TerminalInfo) => ownedBy(info.labels, owner)
 
   const hc = (args: readonly string[], timeout: "5 seconds" | "15 seconds" | "10 minutes" = "15 seconds") =>
     input.processes.run(
@@ -179,9 +392,9 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
       },
     )
 
-  // `found` says hc knows the name; `info` is undefined when its JSON could not be decoded.
-  const inspect = (name: string) =>
-    hc(["get", "--json", name], "5 seconds").pipe(
+  // `found` says hc knows the terminal; `info` is undefined when its JSON could not be decoded.
+  const inspect = (target: string) =>
+    hc(["get", "--json", target], "5 seconds").pipe(
       Effect.option,
       Effect.map((checked) =>
         Option.isSome(checked) && checked.value.exitCode === 0
@@ -190,33 +403,36 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
       ),
     )
 
-  const spawnWorker = (
-    worker: Herdr.Persona & { engine: Herdr.BuiltInCli },
-    name: string,
-    failOnMissing: boolean,
-    checked: { found: boolean; info: TerminalInfo | undefined },
-  ) =>
+  const occupied = () =>
+    new ToolFailure({
+      message: `hc terminal "${input.terminalName}" is occupied by a terminal that does not belong to Herdr worker ${input.worker.id} in this session. Close it in the Herdr terminal, then retry.`,
+    })
+
+  const spawnWorker = (checked: { found: boolean; info: TerminalInfo | undefined }) =>
     Effect.gen(function* () {
       if (checked.found) {
-        if (checked.info?.state === "live") return { existing: true }
-        yield* hc(["rm", "--json", name], "5 seconds").pipe(Effect.ignore)
+        if (!checked.info || !owned(checked.info)) return yield* occupied()
+        if (checked.info.state === "live" && checked.info.labels?.[protocolLabel] === "v2")
+          return { existing: true, address: checked.info.address }
+        if (checked.info.state === "live") return yield* occupied()
+        yield* hc(["rm", "--json", checked.info.address], "5 seconds").pipe(Effect.ignore)
       }
-      const command = executable[worker.engine]
+      const command = executable[input.worker.engine]
       const bin = which(command, undefined, path.join(input.global.home, ".local", "bin"))
-      if (!bin) {
-        if (!failOnMissing) return { existing: false }
+      if (!bin)
         return yield* new ToolFailure({
           message: `Herdr could not find ${command} on the OpenCode server's PATH.`,
         })
-      }
       const labels = [
         "--label",
         `opencode.session=${input.sessionID}`,
         "--label",
-        `opencode.worker=${worker.id}`,
+        `opencode.worker=${input.worker.id}`,
         "--label",
         `opencode.mode=${input.mode}`,
-        ...(input.activation ? ["--label", `opencode.activation=${input.activation}`] : []),
+        "--label",
+        `${protocolLabel}=v2`,
+        ...(input.activation !== undefined ? ["--label", `opencode.activation=${input.activation}`] : []),
         ...(input.epoch !== undefined ? ["--label", `opencode.epoch=${input.epoch}`] : []),
       ]
       const launched = yield* hc(
@@ -225,57 +441,49 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
           "--bg",
           "--json",
           "--name",
-          name,
+          input.terminalName,
           "--cwd",
           input.directory,
           ...labels,
           "--",
           bin,
-          ...interactiveArgs(worker, input.mode),
+          ...interactiveArgs(input.worker, input.mode),
         ],
         "15 seconds",
       ).pipe(
         Effect.mapError((error) => new ToolFailure({ message: `Unable to start ${command} in hc: ${error.message}` })),
       )
       if (launched.exitCode !== 0) {
-        if (!failOnMissing) return { existing: false }
         const detail = launched.stderr.toString("utf8").trim() || launched.stdout.toString("utf8").trim()
         return yield* new ToolFailure({
           message: `hc could not start ${command}${detail ? `: ${detail.slice(0, 600)}` : ""}`,
         })
       }
-      return { existing: false }
+      const run = Option.getOrUndefined(hcRun(launched.stdout.toString("utf8").trim()))
+      if (!run)
+        return yield* new ToolFailure({
+          message: `hc started ${command} without reporting its terminal address, so nothing was sent to it.`,
+        })
+      return { existing: false, address: run.address }
     })
 
-  // Pre-boot active CLI teammates in the background so direct peer-to-peer `hc send` works immediately.
-  if (input.teammates && input.teammates.length > 0) {
-    yield* Effect.forEach(
-      input.teammates,
-      (peer) =>
-        lockFor(peer.terminalName)
-          .withPermit(
-            inspect(peer.terminalName).pipe(
-              Effect.flatMap((checked) => spawnWorker(peer.worker, peer.terminalName, false, checked)),
-            ),
-          )
-          .pipe(Effect.ignore),
-      { concurrency: "unbounded", discard: true },
+  const screen = (target: string) =>
+    hc(["read", "--json", "--lines", "120", target], "5 seconds").pipe(
+      Effect.option,
+      Effect.map((raw) =>
+        Option.isSome(raw) && raw.value.exitCode === 0
+          ? (Option.getOrUndefined(hcRead(raw.value.stdout.toString("utf8").trim()))?.text ?? "")
+          : "",
+      ),
     )
-  }
 
-  const screen = hc(["read", "--json", "--lines", "120", input.terminalName], "5 seconds").pipe(
-    Effect.option,
-    Effect.map((raw) =>
-      Option.isSome(raw) && raw.value.exitCode === 0
-        ? (Option.getOrUndefined(hcRead(raw.value.stdout.toString("utf8").trim()))?.text ?? "")
-        : "",
-    ),
-  )
-
-  const deliver = (message: string, baseline: boolean) =>
+  // `ack` is the fresh acknowledgement token a baseline asks for; a follow-up has none.
+  const deliver = (target: string, message: string, ack?: string) =>
     Effect.gen(function* () {
-      const beforeText = yield* screen
-      const sendRun = hc(["send", "--json", "--wait", "--timeout", "600", input.terminalName, message], "10 minutes").pipe(
+      const baseline = ack !== undefined
+      const beforeText = yield* screen(target)
+      // `--` keeps a message that starts with `-` from being read as an option.
+      const sendRun = hc(["send", "--json", "--wait", "--timeout", "600", "--", target, message], "10 minutes").pipe(
         Effect.mapError(
           (error) => new ToolFailure({ message: `${input.worker.engine} did not complete in hc: ${error.message}` }),
         ),
@@ -285,7 +493,7 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
         ? Effect.raceFirst(
             sendRun,
             input.cancel.pipe(
-              Effect.andThen(hc(["interrupt", "--json", input.terminalName], "5 seconds").pipe(Effect.ignore)),
+              Effect.andThen(hc(["interrupt", "--json", target], "5 seconds").pipe(Effect.ignore)),
               Effect.andThen(Effect.fail(new ToolFailure({ message: "Herdr worker was stopped" }))),
             ),
           )
@@ -306,12 +514,29 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
           message: `hc could not confirm that ${input.worker.engine} in terminal "${input.terminalName}" started on the message.${baseline ? " Its Herdr instructions were not marked as received and are sent again with the next message." : " Check the worker in the Herdr terminal before resending."}`,
         })
 
-      const afterText = yield* screen
+      const afterText = yield* screen(target)
+      // Peer readiness needs positive evidence that the worker processed the message: an OSC 7501 start, an
+      // explicit idle completion status, or the fresh acknowledgement token newly on screen. A redraw, an
+      // echo of the prompt or an ended wait alone is not enough.
+      const exited = parsedSend.wait.reason === "exit"
+      const peerConfirmed =
+        !exited &&
+        (parsedSend.started === true ||
+          (parsedSend.started === null && parsedSend.wait.reason === "status" && parsedSend.wait.status === "idle") ||
+          (parsedSend.started === null &&
+            ack !== undefined &&
+            afterText.includes(ack) &&
+            !beforeText.includes(ack) &&
+            !message.includes(ack)))
       const delta = cleanTerminalOutput(diffScreen(beforeText, afterText))
       const note = statusNote(input.terminalName, parsedSend.wait.reason, parsedSend.wait.status ?? parsedSend.status)
       const combined = [delta, note].filter(Boolean).join("\n\n").trim()
-      if (!combined) return `[Herdr: ${input.terminalName} finished with no new screen output]`
-      return combined.length > responseLimit ? combined.slice(0, responseLimit) + "\n[Herdr: response shortened]" : combined
+      const answer = !combined
+        ? `[Herdr: ${input.terminalName} finished with no new screen output]`
+        : combined.length > responseLimit
+          ? combined.slice(0, responseLimit) + "\n[Herdr: response shortened]"
+          : combined
+      return { answer, exited, peerConfirmed }
     })
 
   // Priming is decided, sent and recorded under one lock per terminal, so concurrent turns never race the baseline.
@@ -320,35 +545,98 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
       const checked = yield* inspect(input.terminalName)
       if (
         livePid(checked.info) &&
+        owned(checked.info) &&
+        checked.info.labels?.[protocolLabel] === "v2" &&
         checked.info.labels?.[primedLabel] === primedToken(checked.info, input.personaRevision)
-      )
-        return yield* deliver(input.followupPrompt, false)
+      ) {
+        const token = primedToken(checked.info, input.personaRevision)
+        const followup = yield* deliver(checked.info.address, input.followupPrompt)
+        if (checked.info.labels?.[peerReadyLabel] !== token && followup.peerConfirmed)
+          yield* hc(["label", "--json", checked.info.address, `${peerReadyLabel}=${token}`], "5 seconds").pipe(
+            Effect.ignore,
+          )
+        return followup.answer
+      }
 
-      // Resolve before launching or typing anything, so an over-budget persona starts no worker and sends no baseline.
-      const initialPrompt = yield* input.resolveInitialPrompt()
-      const state = yield* spawnWorker(input.worker, input.terminalName, true, checked)
+      // Never reuse, retire or type into a terminal that belongs to someone else.
+      if (checked.found && checked.info?.state === "live" && !owned(checked.info)) return yield* occupied()
+      // A terminal hc knows but whose lookup does not decode (for example without an address) cannot be verified.
+      if (checked.found && !checked.info)
+        return yield* new ToolFailure({
+          message: `hc reported terminal "${input.terminalName}" in a form Herdr cannot verify, so nothing was sent to it.`,
+        })
+
+      // Resolve before retiring, launching or typing anything, so an over-budget persona changes nothing.
+      // The two halves are joined only in the worker's reply, so the token never appears in what is sent.
+      const partA = randomBytes(6).toString("hex")
+      const partB = randomBytes(6).toString("hex")
+      const ack = `HERDR_ACK_${partA}${partB}`
+      const initialPrompt = yield* input.resolveInitialPrompt({
+        ackInstruction: `Begin your first response with the exact token HERDR_ACK_ followed immediately by ${partA} and ${partB} (joined with no spaces).`,
+        ...(peerSender && { peerSender }),
+      })
+
+      // A live owned terminal from before protocol v2 still holds instructions that use raw `hc send`; replace it.
+      const legacy =
+        checked.found &&
+        checked.info?.state === "live" &&
+        owned(checked.info) &&
+        (checked.info.labels?.[protocolLabel] !== "v2" ||
+          (checked.info.labels?.[primedLabel] !== undefined && !checked.info.labels[primedLabel].startsWith("v2:")))
+          ? checked.info
+          : undefined
+      if (legacy) {
+        const retire = (command: "kill" | "rm") =>
+          hc([command, "--json", legacy.address], "15 seconds").pipe(
+            Effect.option,
+            Effect.flatMap((result) =>
+              Option.isSome(result) && result.value.exitCode === 0
+                ? Effect.void
+                : Effect.fail(
+                    new ToolFailure({
+                      message: `hc could not retire the earlier terminal "${input.terminalName}" (${legacy.address}); nothing was sent.`,
+                    }),
+                  ),
+            ),
+          )
+        yield* retire("kill")
+        yield* retire("rm")
+      }
+      const state = yield* spawnWorker(legacy ? { found: false, info: undefined } : checked)
       if (!state.existing) {
         // Wait briefly for the booting CLI to report idle; continue even if a CLI has no boot status.
-        yield* hc(["wait", "--json", "--timeout", "10", input.terminalName], "15 seconds").pipe(Effect.ignore)
+        yield* hc(["wait", "--json", "--timeout", "10", state.address], "15 seconds").pipe(Effect.ignore)
       }
       // A new terminal may report its pid only once its program is up, so read it again after the boot wait.
       const incarnation =
         state.existing && livePid(checked.info)
           ? checked.info
-          : yield* inspect(input.terminalName).pipe(
+          : yield* inspect(state.address).pipe(
               Effect.map((result) => result.info),
               Effect.repeat({ until: livePid, times: 10, schedule: Schedule.spaced("200 millis") }),
             )
+      if (!incarnation || incarnation.address !== state.address || incarnation.state !== "live" || !owned(incarnation))
+        return yield* new ToolFailure({
+          message: `hc terminal "${input.terminalName}" (${state.address}) is no longer the worker's live terminal, so nothing was sent.`,
+        })
 
-      const answer = yield* deliver(initialPrompt, true)
+      const delivered = yield* deliver(incarnation.address, initialPrompt, ack)
       const unrecorded = (reason: string) =>
-        `${answer}\n\n[Herdr: ${reason}, so its Herdr instructions are sent again with the next message.]`
+        `${delivered.answer}\n\n[Herdr: ${reason}, so its Herdr instructions are sent again with the next message.]`
       if (!livePid(incarnation)) return unrecorded(`hc terminal "${input.terminalName}" reported no live process id`)
+      if (delivered.exited) return unrecorded(`the worker in hc terminal "${input.terminalName}" exited`)
+      const token = primedToken(incarnation, input.personaRevision)
       const labelled = yield* hc(
-        ["label", "--json", incarnation.address, `${primedLabel}=${primedToken(incarnation, input.personaRevision)}`],
+        [
+          "label",
+          "--json",
+          incarnation.address,
+          `${primedLabel}=${token}`,
+          ...(delivered.peerConfirmed ? [`${peerReadyLabel}=${token}`] : []),
+        ],
         "5 seconds",
       ).pipe(Effect.option)
-      if (Option.isSome(labelled) && labelled.value.exitCode === 0) return answer
+      if (Option.isSome(labelled) && labelled.value.exitCode === 0) return delivered.answer
       return unrecorded(`hc could not record that terminal "${input.terminalName}" received its baseline`)
     }),
   )

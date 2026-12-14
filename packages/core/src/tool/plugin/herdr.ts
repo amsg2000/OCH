@@ -196,13 +196,15 @@ export const Plugin = {
                                 team.activation,
                                 workflowEpoch,
                               ),
+                              // Binds peer readiness to the teammate's persona without disk reads.
+                              personaRevision: HerdrInstructions.personaRevision(worker),
                             },
                           ]
                         : [],
                     )
-                    const peerLine =
-                      cliTeammates.length > 0
-                        ? `Your hc terminal is ${JSON.stringify(terminalName)}. Active CLI teammates on hc: ${cliTeammates.map((peer) => `${peer.worker.id} (${JSON.stringify(peer.terminalName)})`).join(", ")}. You can communicate directly with teammates using \`hc send --wait <terminal-name> "<message>"\` and \`hc read <terminal-name>\` (never sleep or poll). Limit peer messages to at most 2 concise exchanges; do not loop back and forth.`
+                    const peerLine = (peerSender: string | undefined) =>
+                      peerSender && cliTeammates.length > 0
+                        ? `Your hc terminal is ${JSON.stringify(terminalName)}. CLI teammates on hc: ${cliTeammates.map((peer) => `${peer.worker.id} (${JSON.stringify(peer.terminalName)})`).join(", ")}. To message a teammate directly, run \`${HerdrCli.shellQuote(peerSender)} <worker-id> "<message>"\`; read a teammate's screen with \`hc read <terminal-name>\` (never sleep or poll). A teammate becomes reachable only once the coordinator has started it and it has confirmed its Herdr instructions; when the helper refuses, report to the coordinator instead of retrying in a loop. Limit peer messages to at most 2 concise exchanges; do not loop back and forth.`
                         : `Your hc terminal is ${JSON.stringify(terminalName)}.`
                     const answer = yield* HerdrCli.runHc({
                       worker: builtin,
@@ -214,7 +216,7 @@ export const Plugin = {
                       directory: coordinator.location.directory,
                       // The revision is computed without disk reads; the persona is read only to prime the terminal.
                       personaRevision: HerdrInstructions.personaRevision(persona),
-                      resolveInitialPrompt: () =>
+                      resolveInitialPrompt: (primeContext) =>
                         HerdrCli.persona(persona, storage).pipe(
                           Effect.map((personal) =>
                             [
@@ -224,8 +226,9 @@ export const Plugin = {
                               mode === "programming" &&
                                 "If implementation is blocked by a design or requirement decision, report the blocker, attempted work and exact question to the coordinator, then stop.",
                               "Return a concise result with any blockers. If the user's decision is needed, return the exact question and stop.",
-                              peerLine,
+                              peerLine(primeContext?.peerSender),
                               personal,
+                              primeContext?.ackInstruction,
                               message.text,
                             ]
                               .filter(Boolean)
@@ -233,7 +236,7 @@ export const Plugin = {
                           ),
                         ),
                       followupPrompt: message.text,
-                      teammates: team.consultation ? undefined : cliTeammates,
+                      peers: team.consultation ? undefined : cliTeammates,
                       global,
                       processes,
                       cancel: context.cancel,
@@ -382,7 +385,10 @@ export const Plugin = {
               const previous = yield* sessions
                 .get(childID)
                 .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.succeed(undefined)))
-              if (previous && (previous.parentID !== coordinator.id || !HerdrSession.membership(previous)?.consultation))
+              if (
+                previous &&
+                (previous.parentID !== coordinator.id || !HerdrSession.membership(previous)?.consultation)
+              )
                 return yield* new ToolFailure({ message: "The Herdr planning session is unavailable" })
 
               const profile = member.planning?.profile ?? Herdr.profile(undefined, "planning")
