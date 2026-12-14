@@ -7,6 +7,7 @@ import { Model } from "@opencode/core/model"
 import { HerdrDaemon } from "@opencode/core/persistent-pty/herdr"
 import { Session } from "@opencode/core/session"
 import { HerdrSession } from "@opencode/core/session/herdr"
+import { SessionInbox } from "@opencode/core/session/inbox"
 import { HerdrCli } from "@opencode/core/tool/plugin/herdr-cli"
 import { ConflictError, InvalidRequestError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import type {
@@ -52,6 +53,9 @@ export const makeHerdr = Effect.gen(function* () {
   // child's subagent job the way SubagentJob.start does, resuming through Session. Handlers that never start a
   // worker run without Job.
   const jobs = yield* Effect.serviceOption(Job.Service)
+  // Worker replies classify, admit and hand off under the child's inbox lock. Handlers that never start a worker run
+  // without SessionInbox.
+  const inboxes = yield* Effect.serviceOption(SessionInbox.Service)
   // Jobs outlive the request that started them: fork with the server's context, not the request's.
   const context = yield* Effect.context<never>()
   // Translation reads the coordinator Location's flags and loaded models. Handlers that never translate run without it.
@@ -288,50 +292,67 @@ export const makeHerdr = Effect.gen(function* () {
         message: `Message ID conflicts with an existing durable record: ${input.messageID}`,
         resource: input.messageID,
       })
-      // A reply the worker already received is done: starting its job again would only run an empty turn.
+      // A reply the worker already received is done: starting its job again would only run an empty turn. A delivered
+      // message never returns to pending, so this unlocked check is a safe fast path.
       const delivered = yield* sessions.message({ sessionID: childID, messageID: input.messageID })
       if (delivered && delivered.type !== "synthetic") return yield* conflict
       if (delivered)
         return { delivered: true, duplicate: true, childSessionID: childID } satisfies WorkerMessageResponse
       if (!subagents) return yield* Effect.die("Herdr worker replies require the Job service")
+      if (Option.isNone(inboxes)) return yield* Effect.die("Herdr worker replies require the SessionInbox service")
       const unavailable = () =>
         Effect.fail(new InvalidRequestError({ message: `The ${input.worker} session is unavailable.` }))
-      // A still-pending admission from an interrupted handoff is replayed: SessionInbox returns the first admission
-      // and the job start below reattaches the worker without losing it.
-      const inbox = yield* sessions.inbox(childID).pipe(Effect.catchTag("Session.NotFoundError", unavailable))
-      const pending = inbox.some((item) => item.id === input.messageID)
-      yield* Effect.gen(function* () {
-        const running = (yield* sessions.active).has(childID) || (yield* subagents.get(childID))?.status === "running"
-        yield* sessions
-          .synthetic({
-            id: input.messageID,
-            sessionID: childID,
-            text: input.text,
-            description: "User reply to Herdr worker",
-            metadata: {
-              herdr: {
-                from: "user",
-                to: input.worker,
-                origin: "user-reply",
-                coordinatorSessionID: target.coordinator.id,
-              },
-            },
-            resume: running,
-          })
-          .pipe(
-            Effect.catchTag("Session.NotFoundError", unavailable),
-            Effect.catchTag("Session.SyntheticConflictError", () => Effect.fail(conflict)),
-          )
-        // Starts an idle worker or joins its running job; either way the result returns to the coordinator.
-        yield* subagents.start({
-          kind: "subagent",
-          parentSessionID: target.coordinator.id,
-          childSessionID: childID,
-          agent: input.worker,
-          description: target.description,
-        })
-      }).pipe(Effect.uninterruptible)
-      return { delivered: true, duplicate: pending, childSessionID: childID } satisfies WorkerMessageResponse
+      // The child's inbox lock orders this classification and handoff against an overlapping replay, so a replay
+      // that loses the race sees the delivered reply instead of starting a second, empty worker run. The lock is not
+      // reentrant: nothing inside may promote the child's inbox or wait for its drain or job.
+      return yield* inboxes.value.serialized(
+        childID,
+        Effect.gen(function* () {
+          const current = yield* sessions.message({ sessionID: childID, messageID: input.messageID })
+          if (current && current.type !== "synthetic") return yield* conflict
+          if (current)
+            return { delivered: true, duplicate: true, childSessionID: childID } satisfies WorkerMessageResponse
+          // A still-pending admission from an interrupted handoff is replayed: SessionInbox returns the first
+          // admission and the job start below reattaches the worker without losing it.
+          const inbox = yield* sessions.inbox(childID).pipe(Effect.catchTag("Session.NotFoundError", unavailable))
+          const existing = inbox.find((item) => item.id === input.messageID)
+          if (existing && existing.type !== "synthetic") return yield* conflict
+          const pending = existing !== undefined
+          yield* Effect.gen(function* () {
+            const running =
+              (yield* sessions.active).has(childID) || (yield* subagents.get(childID))?.status === "running"
+            yield* sessions
+              .synthetic({
+                id: input.messageID,
+                sessionID: childID,
+                text: input.text,
+                description: "User reply to Herdr worker",
+                metadata: {
+                  herdr: {
+                    from: "user",
+                    to: input.worker,
+                    origin: "user-reply",
+                    coordinatorSessionID: target.coordinator.id,
+                  },
+                },
+                resume: running,
+              })
+              .pipe(
+                Effect.catchTag("Session.NotFoundError", unavailable),
+                Effect.catchTag("Session.SyntheticConflictError", () => Effect.fail(conflict)),
+              )
+            // Starts an idle worker or joins its running job; either way the result returns to the coordinator.
+            yield* subagents.start({
+              kind: "subagent",
+              parentSessionID: target.coordinator.id,
+              childSessionID: childID,
+              agent: input.worker,
+              description: target.description,
+            })
+          }).pipe(Effect.uninterruptible)
+          return { delivered: true, duplicate: pending, childSessionID: childID } satisfies WorkerMessageResponse
+        }),
+      )
     }),
     translate: Effect.fn("HerdrHandler.translate")(function* (input: {
       readonly sessionID: Session.ID

@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import { OpenCode, type SessionMessageInfo } from "@opencode/client"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
+import { KeyedMutex } from "@opencode/core/effect/keyed-mutex"
 import { Flag } from "@opencode/core/flag"
 import { HerdrWorkflowEngine } from "@opencode/core/herdr/workflow"
 import { Job } from "@opencode/core/job"
@@ -16,7 +17,7 @@ import { HerdrWorkflow } from "@opencode/schema/herdr-workflow"
 import { Money } from "@opencode/schema/money"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { Context, DateTime, Effect, Layer } from "effect"
+import { Context, DateTime, Deferred, Effect, Fiber, Layer } from "effect"
 import { LanguageModel } from "../../ai/src/effect"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
@@ -65,7 +66,8 @@ const worker = (coordinator: Session.Info, id: Herdr.Worker, extra: { activation
 const messageID = (id: string) => SessionMessage.ID.make(`msg_${id}`)
 
 // In-memory Session, Job and KV services. The inbox keeps each first admission, and `deliver` moves a pending
-// item into the projected messages the way a worker's step boundary does.
+// item into the projected messages the way a worker's step boundary does. SessionInbox only provides the per-Session
+// lock the handler serializes replies on.
 function fixture(sessionList: Session.Info[], options: { active?: Session.ID[] } = {}) {
   const sessions = new Map(sessionList.map((item) => [item.id, item]))
   const values = new Map<string, KV.Value>()
@@ -73,6 +75,7 @@ function fixture(sessionList: Session.Info[], options: { active?: Session.ID[] }
   const delivered = new Map<SessionMessage.ID, { sessionID: Session.ID; message: SessionMessage.Info }>()
   const synthetic: Parameters<Session.Interface["synthetic"]>[0][] = []
   const started: Job.StartInput[] = []
+  const locks = KeyedMutex.makeUnsafe<Session.ID>()
   const kv = KV.Service.of({
     get: (key) => Effect.sync(() => structuredClone(values.get(key))),
     set: (key, value) => Effect.sync(() => void values.set(key, structuredClone(value))),
@@ -128,6 +131,9 @@ function fixture(sessionList: Session.Info[], options: { active?: Session.ID[] }
           return { id: input.id, type: input.type, status: "running" as const, started_at: 0 }
         }),
       isCancelled: () => Effect.succeed(false),
+    }),
+    Layer.mock(SessionInbox.Service, {
+      serialized: (sessionID, effect) => locks.withLock(sessionID)(effect),
     }),
   )
   return {
@@ -552,8 +558,9 @@ describe("Herdr worker message route", () => {
     }),
   )
 
-  // A real worker run: the production router, SessionInbox, Job service and subagent report, with a deterministic model.
-  const runWorker = Effect.fn(function* (pending: boolean) {
+  // A coordinator and its native implementer on the production router, with the real SessionInbox, Job service and
+  // subagent report, and a deterministic model.
+  const workerServer = Effect.fn(function* (name: string) {
     const tmp = yield* tmpdirScoped("opencode-herdr-reply-run-")
     const model = SessionRunnerModel.resolved(
       LanguageModel.make({ id: "reply-model", provider: "test", route: OpenAIChat.route }),
@@ -591,12 +598,8 @@ describe("Herdr worker message route", () => {
         preconnect: fetch.preconnect,
       }),
     })
-    const sessions = Context.get(context, Session.Service)
-    const jobs = Context.get(context, Job.Service)
-    const coordinatorID = Session.ID.make(pending ? "ses_reply_run_pending" : "ses_reply_run_idle")
+    const coordinatorID = Session.ID.make(`ses_reply_run_${name}`)
     const childID = HerdrSession.workerID(coordinatorID, "implementer")
-    const replyID = messageID(pending ? "reply_run_pending" : "reply_run_idle")
-    const replyMetadata = { from: "user", to: "implementer", origin: "user-reply", coordinatorSessionID: coordinatorID }
     yield* Effect.promise(async () => {
       await api.session.create({
         id: coordinatorID,
@@ -613,6 +616,51 @@ describe("Herdr worker message route", () => {
         metadata: implementerMetadata,
       })
     })
+    return {
+      api,
+      sessions: Context.get(context, Session.Service),
+      jobs: Context.get(context, Job.Service),
+      inboxes: Context.get(context, SessionInbox.Service),
+      coordinatorID,
+      childID,
+      replyMetadata: { from: "user", to: "implementer", origin: "user-reply", coordinatorSessionID: coordinatorID },
+    }
+  })
+
+  // Counts the subagent job starts of one child on the server's Job service until the current Scope closes.
+  // `onStart` runs at each counted start, before the job starts.
+  const countStarts = Effect.fn(function* (
+    jobs: Job.Interface,
+    childID: Session.ID,
+    onStart: (count: number) => Effect.Effect<void> = () => Effect.void,
+  ) {
+    const start = jobs.start
+    const starts = { count: 0 }
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        Object.assign(jobs, {
+          start: (input: Job.StartInput) =>
+            Effect.gen(function* () {
+              if (input.id === childID) {
+                starts.count++
+                yield* onStart(starts.count)
+              }
+              return yield* start(input)
+            }),
+        }),
+      ),
+      () => Effect.sync(() => Object.assign(jobs, { start })),
+    )
+    return starts
+  })
+
+  // A real worker run: the production router, SessionInbox, Job service and subagent report, with a deterministic model.
+  const runWorker = Effect.fn(function* (pending: boolean) {
+    const { api, sessions, jobs, coordinatorID, childID, replyMetadata } = yield* workerServer(
+      pending ? "pending" : "idle",
+    )
+    const replyID = messageID(pending ? "reply_run_pending" : "reply_run_idle")
+    const starts = yield* countStarts(jobs, childID)
     // An earlier handoff admitted the reply but was interrupted before the worker's job started.
     if (pending)
       yield* sessions.synthetic({
@@ -639,6 +687,8 @@ describe("Herdr worker message route", () => {
     })
     yield* sessions.wait(childID)
     yield* sessions.wait(coordinatorID)
+    // One job delivered the reply: a fresh start for an idle worker, a reattach for a pending one.
+    expect(starts.count).toBe(1)
 
     // The worker took the reply exactly once, with the first admission's wording, and answered.
     const worked = yield* sessions.context(childID)
@@ -666,6 +716,7 @@ describe("Herdr worker message route", () => {
       childSessionID: childID,
     })
     expect(yield* jobs.get(childID)).toBeUndefined()
+    expect(starts.count).toBe(1)
     yield* sessions.wait(childID)
     expect(yield* sessions.context(childID)).toEqual(worked)
     expect(
@@ -681,5 +732,107 @@ describe("Herdr worker message route", () => {
 
   it.live("reattaches a pending reply without losing it, and replays without new work", () =>
     runWorker(true).pipe(Effect.scoped),
+  )
+
+  // F-1: a replay that passed the unlocked delivered check before the first reply was delivered and its job completed
+  // must not start a second, empty worker run.
+  it.live("classifies an overlapping replay under the inbox lock and starts no second run", () =>
+    Effect.gen(function* () {
+      const scope = yield* Effect.scope
+      const { api, sessions, jobs, inboxes, coordinatorID, childID, replyMetadata } = yield* workerServer("overlap")
+      const replyID = messageID("reply_run_overlap")
+      const input = { sessionID: coordinatorID, worker: "implementer", childSessionID: childID, messageID: replyID }
+      const passedLookup = yield* Deferred.make<void>()
+      const continueLookup = yield* Deferred.make<void>()
+      const lockProbeEntered = yield* Deferred.make<void>()
+      const lock: { probe?: Fiber.Fiber<boolean>; heldDuringStart?: boolean } = {}
+      // The first job start for the child probes the child's inbox lock: the probe enters only once it is free.
+      const starts = yield* countStarts(jobs, childID, (count) =>
+        count === 1
+          ? Effect.gen(function* () {
+              lock.probe = yield* inboxes
+                .serialized(childID, Deferred.succeed(lockProbeEntered, undefined))
+                .pipe(Effect.forkIn(scope, { startImmediately: true }))
+              lock.heldDuringStart = !(yield* Deferred.isDone(lockProbeEntered))
+            })
+          : Effect.void,
+      )
+      // Pauses the first request after its unlocked delivered check, which finds nothing yet.
+      const message = sessions.message
+      const paused = { done: false }
+      Object.assign(sessions, {
+        message: (lookup: Parameters<typeof message>[0]) =>
+          message(lookup).pipe(
+            Effect.tap((found) => {
+              if (found || paused.done || lookup.sessionID !== childID || lookup.messageID !== replyID)
+                return Effect.void
+              paused.done = true
+              return Deferred.succeed(passedLookup, undefined).pipe(Effect.andThen(Deferred.await(continueLookup)))
+            }),
+          ),
+      })
+
+      yield* Effect.gen(function* () {
+        const requestA = yield* Effect.promise(() =>
+          api.experimental.herdr.workerMessage({ ...input, text: "Overlapping wording" }),
+        ).pipe(Effect.forkIn(scope))
+        yield* Deferred.await(passedLookup)
+
+        expect(yield* Effect.promise(() => api.experimental.herdr.workerMessage({ ...input, text: "Route wording" })))
+          .toEqual({ delivered: true, duplicate: false, childSessionID: childID })
+        expect(lock.probe).toBeDefined()
+        if (lock.probe) yield* Fiber.join(lock.probe)
+        expect(yield* Deferred.isDone(lockProbeEntered)).toBe(true)
+        yield* sessions.wait(childID)
+        yield* jobs.wait({ id: childID })
+        yield* sessions.wait(coordinatorID)
+
+        const childReplies = () =>
+          sessions.context(childID).pipe(Effect.map((messages) => messages.filter((item) => item.id === replyID)))
+        const coordinatorResults = () =>
+          sessions
+            .context(coordinatorID)
+            .pipe(
+              Effect.map((messages) =>
+                messages.filter((item) => item.type === "synthetic" && item.metadata?.childID === childID),
+              ),
+            )
+        const expectWinningReply = Effect.gen(function* () {
+          const replies = yield* childReplies()
+          expect(replies).toHaveLength(1)
+          expect(replies[0]).toMatchObject({
+            type: "synthetic",
+            text: "Route wording",
+            metadata: { herdr: replyMetadata },
+          })
+        })
+        expect(starts.count).toBe(1)
+        yield* expectWinningReply
+        const results = yield* coordinatorResults()
+        expect(results).toHaveLength(1)
+        expect(results[0]).toMatchObject({ metadata: { state: "completed" } })
+        expect(yield* jobs.get(childID)).toBeUndefined()
+
+        // The paused replay resumes after delivery and job completion: it sees the delivered reply under the lock.
+        yield* Deferred.succeed(continueLookup, undefined)
+        expect(yield* Fiber.join(requestA)).toEqual({ delivered: true, duplicate: true, childSessionID: childID })
+        yield* sessions.wait(childID)
+        yield* jobs.wait({ id: childID })
+        yield* sessions.wait(coordinatorID)
+
+        expect(starts.count).toBe(1)
+        yield* expectWinningReply
+        expect(yield* coordinatorResults()).toEqual(results)
+        expect(yield* jobs.get(childID)).toBeUndefined()
+        // The route held the shared SessionInbox lock of the child across its job start.
+        expect(lock.heldDuringStart).toBe(true)
+      }).pipe(
+        Effect.ensuring(
+          Deferred.succeed(continueLookup, undefined).pipe(
+            Effect.andThen(Effect.sync(() => Object.assign(sessions, { message }))),
+          ),
+        ),
+      )
+    }).pipe(Effect.scoped),
   )
 })
