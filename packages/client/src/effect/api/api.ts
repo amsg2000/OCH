@@ -2766,6 +2766,7 @@ export type ExperimentalHerdrWorkflowOutput = {
         }>
       | undefined
   } | null
+  readonly hasPlan: boolean
   readonly requiredPeers: ReadonlyArray<string>
   readonly missingAgreements: ReadonlyArray<string>
   readonly objections: ReadonlyArray<{
@@ -2781,6 +2782,35 @@ export type ExperimentalHerdrWorkflowOutput = {
     readonly state: string
     readonly status?: string | undefined
   }>
+  readonly workers: ReadonlyArray<{
+    readonly id: string
+    readonly name?: string | undefined
+    readonly engine: "opencode" | "claude" | "antigravity" | "codex" | "custom"
+    readonly interactive: boolean
+    readonly status: string
+    readonly sessionID?: Session.ID | undefined
+    readonly terminalName?: string | undefined
+  }>
+  readonly artifacts: {
+    readonly plan?: { readonly markdown: string; readonly contentHash: string } | undefined
+    readonly reports: ReadonlyArray<{
+      readonly id: string
+      readonly packageID: string
+      readonly revisionHash: string
+      readonly contentHash: string
+      readonly verdict?: "PASS" | "FAIL" | undefined
+      readonly active: boolean
+      readonly closedAt?: number | undefined
+      readonly markdown: string
+    }>
+    readonly notes: ReadonlyArray<{
+      readonly id: string
+      readonly title: string
+      readonly updatedAt: number
+      readonly contentHash: string
+      readonly markdown: string
+    }>
+  }
 }
 export type ExperimentalHerdrWorkflowOperation<E = never> = (
   input: ExperimentalHerdrWorkflowInput,
@@ -2923,6 +2953,7 @@ export type ExperimentalHerdrApproveOutput = {
         }>
       | undefined
   } | null
+  readonly hasPlan: boolean
   readonly requiredPeers: ReadonlyArray<string>
   readonly missingAgreements: ReadonlyArray<string>
   readonly objections: ReadonlyArray<{
@@ -2938,10 +2969,255 @@ export type ExperimentalHerdrApproveOutput = {
     readonly state: string
     readonly status?: string | undefined
   }>
+  readonly workers: ReadonlyArray<{
+    readonly id: string
+    readonly name?: string | undefined
+    readonly engine: "opencode" | "claude" | "antigravity" | "codex" | "custom"
+    readonly interactive: boolean
+    readonly status: string
+    readonly sessionID?: Session.ID | undefined
+    readonly terminalName?: string | undefined
+  }>
+  readonly artifacts: {
+    readonly plan?: { readonly markdown: string; readonly contentHash: string } | undefined
+    readonly reports: ReadonlyArray<{
+      readonly id: string
+      readonly packageID: string
+      readonly revisionHash: string
+      readonly contentHash: string
+      readonly verdict?: "PASS" | "FAIL" | undefined
+      readonly active: boolean
+      readonly closedAt?: number | undefined
+      readonly markdown: string
+    }>
+    readonly notes: ReadonlyArray<{
+      readonly id: string
+      readonly title: string
+      readonly updatedAt: number
+      readonly contentHash: string
+      readonly markdown: string
+    }>
+  }
 }
 export type ExperimentalHerdrApproveOperation<E = never> = (
   input: ExperimentalHerdrApproveInput,
 ) => Effect.Effect<ExperimentalHerdrApproveOutput, E>
+
+export type ExperimentalHerdrProjectWorkflowsInput = {
+  readonly projectID: Project.ID
+  readonly directory?: string | undefined
+}
+export type ExperimentalHerdrProjectWorkflowsOutput = {
+  readonly items: ReadonlyArray<{
+    readonly sessionID: Session.ID
+    readonly title?: string | undefined
+    readonly directory: string
+    readonly hasPlan: boolean
+    readonly fingerprint?: string | undefined
+    readonly approved: boolean
+    readonly packagesDone: number
+    readonly packagesTotal: number
+    readonly reportCount: number
+    readonly noteCount: number
+    readonly updatedAt: number
+  }>
+}
+export type ExperimentalHerdrProjectWorkflowsOperation<E = never> = (
+  input: ExperimentalHerdrProjectWorkflowsInput,
+) => Effect.Effect<ExperimentalHerdrProjectWorkflowsOutput, E>
+
+export type ExperimentalHerdrSaveNoteInput = {
+  readonly sessionID: Session.ID
+  readonly noteID?: string | undefined
+  readonly title?: string | undefined
+  readonly content?: string | undefined
+  readonly delete?: boolean | undefined
+}
+export type ExperimentalHerdrSaveNoteOutput = {
+  readonly state: {
+    readonly version: 1
+    readonly packages: ReadonlyArray<{
+      readonly id: string
+      readonly title: string
+      readonly status: "todo" | "doing" | "review" | "rework" | "done" | "blocked"
+      readonly retries: number
+      readonly notes?: string | undefined
+      readonly dependsOn: ReadonlyArray<string>
+      readonly objective: string
+      readonly steps: string
+      readonly tools: string
+      readonly files: ReadonlyArray<string>
+      readonly acceptance: string
+      readonly acceptanceCommand?: string | undefined
+      readonly constraints: string
+    }>
+    readonly fingerprint: string
+    readonly approved?:
+      | { readonly fingerprint: string; readonly locks: { readonly [x: string]: string }; readonly approvedAt: number }
+      | undefined
+    readonly agreements: ReadonlyArray<{ readonly worker: string; readonly fingerprint: string; readonly at: number }>
+    readonly objections: ReadonlyArray<{
+      readonly worker: string
+      readonly fingerprint: string
+      readonly reason: string
+      readonly at: number
+    }>
+    readonly active?:
+      | {
+          readonly packageID: string
+          readonly executorReport?: string | undefined
+          readonly reviewerReport?: string | undefined
+          readonly verdict?: "PASS" | "FAIL" | undefined
+          readonly findings: ReadonlyArray<{
+            readonly id: string
+            readonly message: string
+            readonly resolution?: string | undefined
+          }>
+          readonly preReviewSourceHash?: string | undefined
+          readonly check?:
+            | {
+                readonly command: string
+                readonly status: "passed" | "failed" | "manual"
+                readonly exitCode?: number | undefined
+                readonly output: string
+                readonly sourceHash: string
+                readonly error?: string | undefined
+                readonly at: number
+              }
+            | undefined
+          readonly seal?:
+            | {
+                readonly packageID: string
+                readonly packageHash: string
+                readonly sourceHash: string
+                readonly reportHash: string
+                readonly checkHash: string
+                readonly at: number
+              }
+            | undefined
+          readonly closedAt?: number | undefined
+          readonly revisionHash?: string | undefined
+        }
+      | undefined
+    readonly batch?:
+      | {
+          readonly queue: ReadonlyArray<string>
+          readonly autoCommit: boolean
+          readonly status: "running" | "paused" | "completed" | "blocked"
+          readonly replanSignatures: ReadonlyArray<string>
+          readonly pauseReason?: string | undefined
+        }
+      | undefined
+    readonly stageChecks?:
+      | ReadonlyArray<{
+          readonly stage: string
+          readonly check: {
+            readonly command: string
+            readonly status: "passed" | "failed" | "manual"
+            readonly exitCode?: number | undefined
+            readonly output: string
+            readonly sourceHash: string
+            readonly error?: string | undefined
+            readonly at: number
+          }
+        }>
+      | undefined
+    readonly workerEpoch?: number | undefined
+    readonly history?:
+      | ReadonlyArray<{
+          readonly packageID: string
+          readonly executorReport?: string | undefined
+          readonly reviewerReport?: string | undefined
+          readonly verdict?: "PASS" | "FAIL" | undefined
+          readonly findings: ReadonlyArray<{
+            readonly id: string
+            readonly message: string
+            readonly resolution?: string | undefined
+          }>
+          readonly preReviewSourceHash?: string | undefined
+          readonly check?:
+            | {
+                readonly command: string
+                readonly status: "passed" | "failed" | "manual"
+                readonly exitCode?: number | undefined
+                readonly output: string
+                readonly sourceHash: string
+                readonly error?: string | undefined
+                readonly at: number
+              }
+            | undefined
+          readonly seal?:
+            | {
+                readonly packageID: string
+                readonly packageHash: string
+                readonly sourceHash: string
+                readonly reportHash: string
+                readonly checkHash: string
+                readonly at: number
+              }
+            | undefined
+          readonly closedAt?: number | undefined
+          readonly revisionHash?: string | undefined
+        }>
+      | undefined
+    readonly notes?:
+      | ReadonlyArray<{
+          readonly id: string
+          readonly title: string
+          readonly content: string
+          readonly updatedAt: number
+        }>
+      | undefined
+  } | null
+  readonly hasPlan: boolean
+  readonly requiredPeers: ReadonlyArray<string>
+  readonly missingAgreements: ReadonlyArray<string>
+  readonly objections: ReadonlyArray<{
+    readonly worker: string
+    readonly fingerprint: string
+    readonly reason: string
+    readonly at: number
+  }>
+  readonly lockError?: string | undefined
+  readonly terminals: ReadonlyArray<{
+    readonly address: string
+    readonly name: string
+    readonly state: string
+    readonly status?: string | undefined
+  }>
+  readonly workers: ReadonlyArray<{
+    readonly id: string
+    readonly name?: string | undefined
+    readonly engine: "opencode" | "claude" | "antigravity" | "codex" | "custom"
+    readonly interactive: boolean
+    readonly status: string
+    readonly sessionID?: Session.ID | undefined
+    readonly terminalName?: string | undefined
+  }>
+  readonly artifacts: {
+    readonly plan?: { readonly markdown: string; readonly contentHash: string } | undefined
+    readonly reports: ReadonlyArray<{
+      readonly id: string
+      readonly packageID: string
+      readonly revisionHash: string
+      readonly contentHash: string
+      readonly verdict?: "PASS" | "FAIL" | undefined
+      readonly active: boolean
+      readonly closedAt?: number | undefined
+      readonly markdown: string
+    }>
+    readonly notes: ReadonlyArray<{
+      readonly id: string
+      readonly title: string
+      readonly updatedAt: number
+      readonly contentHash: string
+      readonly markdown: string
+    }>
+  }
+}
+export type ExperimentalHerdrSaveNoteOperation<E = never> = (
+  input: ExperimentalHerdrSaveNoteInput,
+) => Effect.Effect<ExperimentalHerdrSaveNoteOutput, E>
 
 export type ExperimentalJobListInput = {
   readonly sessionID?: Session.ID | undefined
@@ -3195,6 +3471,8 @@ export interface ExperimentalApi<E = never> {
   readonly herdr: {
     readonly workflow: ExperimentalHerdrWorkflowOperation<E>
     readonly approve: ExperimentalHerdrApproveOperation<E>
+    readonly projectWorkflows: ExperimentalHerdrProjectWorkflowsOperation<E>
+    readonly saveNote: ExperimentalHerdrSaveNoteOperation<E>
   }
   readonly job: { readonly list: ExperimentalJobListOperation<E>; readonly cancel: ExperimentalJobCancelOperation<E> }
   readonly machine: {

@@ -294,6 +294,10 @@ import type {
   ExperimentalHerdrWorkflowOutput,
   ExperimentalHerdrApproveInput,
   ExperimentalHerdrApproveOutput,
+  ExperimentalHerdrProjectWorkflowsInput,
+  ExperimentalHerdrProjectWorkflowsOutput,
+  ExperimentalHerdrSaveNoteInput,
+  ExperimentalHerdrSaveNoteOutput,
   ExperimentalJobListInput,
   ExperimentalJobListOutput,
   ExperimentalJobCancelInput,
@@ -1911,6 +1915,36 @@ export function make(options: ClientOptions) {
               method: "POST",
               path: `/api/experimental/herdr/workflow/approve`,
               body: { sessionID: input["sessionID"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        projectWorkflows: (input: ExperimentalHerdrProjectWorkflowsInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHerdrProjectWorkflowsOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/herdr/project/workflows`,
+              query: { projectID: input["projectID"], directory: input["directory"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        saveNote: (input: ExperimentalHerdrSaveNoteInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHerdrSaveNoteOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/herdr/workflow/note`,
+              body: {
+                sessionID: input["sessionID"],
+                noteID: input["noteID"],
+                title: input["title"],
+                content: input["content"],
+                delete: input["delete"],
+              },
               successStatus: 200,
               declaredStatuses: [400, 401, 404],
               empty: false,

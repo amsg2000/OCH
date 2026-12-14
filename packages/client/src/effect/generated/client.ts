@@ -290,6 +290,10 @@ import type {
   ExperimentalHerdrWorkflowOutput,
   ExperimentalHerdrApproveInput,
   ExperimentalHerdrApproveOutput,
+  ExperimentalHerdrProjectWorkflowsInput,
+  ExperimentalHerdrProjectWorkflowsOutput,
+  ExperimentalHerdrSaveNoteInput,
+  ExperimentalHerdrSaveNoteOutput,
   ExperimentalJobListInput,
   ExperimentalJobListOutput,
   ExperimentalJobCancelInput,
@@ -1870,6 +1874,28 @@ const EndpointExperimentalHerdrApprove =
       raw["herdr.approve"]({ payload: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
     )
 
+const EndpointExperimentalHerdrProjectWorkflows =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalHerdrProjectWorkflowsInput) =>
+    preserveEffect<ExperimentalHerdrProjectWorkflowsOutput>()(
+      raw["herdr.projectWorkflows"]({ query: { projectID: input["projectID"], directory: input["directory"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const EndpointExperimentalHerdrSaveNote =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalHerdrSaveNoteInput) =>
+    preserveEffect<ExperimentalHerdrSaveNoteOutput>()(
+      raw["herdr.saveNote"]({
+        payload: {
+          sessionID: input["sessionID"],
+          noteID: input["noteID"],
+          title: input["title"],
+          content: input["content"],
+          delete: input["delete"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalJobList = (raw: RawClient["server.experimental"]) => (input?: ExperimentalJobListInput) =>
   preserveEffect<ExperimentalJobListOutput>()(
     raw["job.list"]({
@@ -2086,7 +2112,12 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     update: EndpointExperimentalArtifactsUpdate(raw),
     delete: EndpointExperimentalArtifactsDelete(raw),
   },
-  herdr: { workflow: EndpointExperimentalHerdrWorkflow(raw), approve: EndpointExperimentalHerdrApprove(raw) },
+  herdr: {
+    workflow: EndpointExperimentalHerdrWorkflow(raw),
+    approve: EndpointExperimentalHerdrApprove(raw),
+    projectWorkflows: EndpointExperimentalHerdrProjectWorkflows(raw),
+    saveNote: EndpointExperimentalHerdrSaveNote(raw),
+  },
   job: { list: EndpointExperimentalJobList(raw), cancel: EndpointExperimentalJobCancel(raw) },
   machine: {
     list: EndpointExperimentalMachineList(raw),
