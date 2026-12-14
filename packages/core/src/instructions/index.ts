@@ -25,6 +25,20 @@ export type Unavailable = typeof unavailable
 export const removed = NonValue.Removed()
 export type Removed = typeof removed
 
+// A class, not a tagged value, so `instanceof` discriminates it from every `Schema.Json` a source may read.
+class RefusedValue {
+  constructor(readonly reason: string) {}
+}
+
+/**
+ * The source permanently refuses its value, for example a persona over its byte budget. Unlike `unavailable`, it
+ * blocks admission even when a stored value exists, and its `reason` tells the user how to fix the source.
+ */
+export type Refused = RefusedValue
+export function refused(reason: string): Refused {
+  return new RefusedValue(reason)
+}
+
 /**
  * One composable instruction source over canonical JSON — the same
  * representation that is hashed, stored, and replayed. `make` builds one from
@@ -33,7 +47,7 @@ export type Removed = typeof removed
  */
 export interface Source {
   readonly key: Key
-  readonly read: Effect.Effect<Schema.Json | Unavailable | Removed>
+  readonly read: Effect.Effect<Schema.Json | Unavailable | Removed | Refused>
   readonly initial: (value: Schema.Json) => string | undefined
   readonly changed: (previous: Schema.Json, current: Schema.Json) => string | undefined
   readonly removed: (previous: Schema.Json) => string | undefined
@@ -44,7 +58,7 @@ export declare namespace Source {
   export interface Definition<A> {
     readonly key: Key
     readonly codec: Schema.Codec<A, Schema.Json>
-    readonly read: Effect.Effect<A | Unavailable | Removed>
+    readonly read: Effect.Effect<A | Unavailable | Removed | Refused>
     readonly render: {
       readonly initial: (current: A) => string
       readonly changed: (previous: A, current: A) => string | undefined
@@ -58,7 +72,7 @@ export type List = ReadonlyArray<Source>
 
 export type ReadResult = ReadonlyArray<{
   readonly key: Key
-  readonly value: Schema.Json | Unavailable | Removed
+  readonly value: Schema.Json | Unavailable | Removed | Refused
 }>
 
 export interface Admission {
@@ -68,10 +82,10 @@ export interface Admission {
 
 export class InitializationBlocked extends Schema.TaggedError<InitializationBlocked>()(
   "Instructions.InitializationBlocked",
-  { keys: Schema.Array(Key) },
+  { keys: Schema.Array(Key), reason: Schema.optional(Schema.String) },
 ) {
   override get message() {
-    return `Instruction initialization blocked by unavailable sources: ${this.keys.join(", ")}`
+    return this.reason ?? `Instruction initialization blocked by unavailable sources: ${this.keys.join(", ")}`
   }
 }
 
@@ -98,6 +112,7 @@ export function make<A>(source: Source.Definition<A>): List {
         Effect.map((value) => {
           if (isUnavailable(value)) return unavailable
           if (isRemoved(value)) return removed
+          if (isRefused(value)) return value
           return encode(value)
         }),
       ),
@@ -141,13 +156,24 @@ export function read(value: List): Effect.Effect<ReadResult> {
   )
 }
 
+/**
+ * A refused source blocks admission whether or not a value is stored. An unavailable one blocks only the first
+ * observation; afterwards the stored value stands.
+ */
 export function diff(observed: ReadResult, previous?: Values): Effect.Effect<Admission, InitializationBlocked> {
-  const blocked = previous ? [] : observed.flatMap((entry) => (isUnavailable(entry.value) ? [entry.key] : []))
-  if (blocked.length > 0) return Effect.fail(new InitializationBlocked({ keys: blocked }))
+  const blocked = observed.flatMap((entry) =>
+    isRefused(entry.value) || (!previous && isUnavailable(entry.value)) ? [entry.key] : [],
+  )
+  if (blocked.length > 0) {
+    const reasons = [...new Set(observed.flatMap((entry) => (isRefused(entry.value) ? [entry.value.reason] : [])))]
+    return Effect.fail(
+      new InitializationBlocked({ keys: blocked, ...(reasons.length > 0 ? { reason: reasons.join("\n") } : {}) }),
+    )
+  }
   const delta: Record<string, Hash | Instruction.Removed> = {}
   const blobs: Record<string, Schema.Json> = {}
   for (const entry of observed) {
-    if (isUnavailable(entry.value)) continue
+    if (isUnavailable(entry.value) || isRefused(entry.value)) continue
     if (isRemoved(entry.value)) {
       if (previous && Object.hasOwn(previous, entry.key)) delta[entry.key] = Instruction.removed
       continue
@@ -279,6 +305,10 @@ function isUnavailable(value: unknown): value is Unavailable {
 
 function isRemoved(value: unknown): value is Removed {
   return value === removed
+}
+
+function isRefused(value: unknown): value is Refused {
+  return value instanceof RefusedValue
 }
 
 function requireText(key: Key, kind: string, text: string) {

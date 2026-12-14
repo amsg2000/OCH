@@ -148,10 +148,11 @@ export function make(member: Herdr.Membership, storage?: Storage): Instructions.
     codec: Schema.String,
     read: persona(worker ?? { ...profile, id: "coordinator" }, storage).pipe(
       Effect.map((personal) => [guidance, personal].filter(Boolean).join("\n\n")),
-      // Unavailable blocks the first observation with Instructions.InitializationBlocked before any model call.
+      // Refused blocks every observation with Instructions.InitializationBlocked before any model call, even when
+      // the session already stores a persona: a new activation over budget must not run on the previous one.
       Effect.catchTag("HerdrInstructions.PersonaBudgetError", (error) =>
         Effect.logError(error.message, { agent: error.agent, bytes: error.bytes, limit: error.limit }).pipe(
-          Effect.as(Instructions.unavailable),
+          Effect.as(Instructions.refused(error.message)),
         ),
       ),
     ),

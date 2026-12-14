@@ -1,22 +1,61 @@
 import { describe, expect } from "bun:test"
 import { randomUUID } from "node:crypto"
 import path from "node:path"
-import { Effect, FileSystem, Schema } from "effect"
+import { AssistantMessage, LanguageModel, Usage, type LLMRequest } from "@opencode/ai/effect"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { TestAI } from "@opencode/ai/testing"
+import { eq } from "drizzle-orm"
+import { Effect, FileSystem, Layer, Schema, Stream } from "effect"
 import { Herdr } from "@opencode/schema/herdr"
+import { Money } from "@opencode/schema/money"
+import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
+import { Flag } from "@opencode/core/flag"
+import { Instance } from "@opencode/core/instance/service"
+import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
+import { InstructionBuiltIns } from "@opencode/core/instructions/builtins"
 import { HerdrInstructions } from "@opencode/core/instructions/herdr"
 import { Instructions } from "@opencode/core/instructions/index"
+import { Location } from "@opencode/core/location"
+import { McpInstructions } from "@opencode/core/mcp/instructions"
+import { Plugin } from "@opencode/core/plugin"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
+import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
+import { Project } from "@opencode/core/project"
+import { ProjectTable } from "@opencode/core/project/sql"
+import { ReferenceInstructions } from "@opencode/core/reference/instructions"
+import { AbsolutePath } from "@opencode/core/schema"
+import { SessionContext } from "@opencode/core/session/context"
+import { SessionGenerate } from "@opencode/core/session/generate"
+import { SessionHistory } from "@opencode/core/session/history"
 import { InstructionState } from "@opencode/core/session/instruction-state"
+import { SessionProjector } from "@opencode/core/session/projector"
+import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionSchema } from "@opencode/core/session/schema"
+import { InstructionStateTable, SessionTable } from "@opencode/core/session/sql"
+import { SessionStore } from "@opencode/core/session/store"
+import { SkillInstructions } from "@opencode/core/skill/instructions"
+import { Tool } from "@opencode/core/tool"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Global } from "@opencode/util/global"
+import { tempGlobalLayer } from "./fixture/global"
 import { testEffect } from "./lib/effect"
 
-const it = testEffect(AppNodeBuilder.build(LayerNode.group([Database.node, LayerNodePlatform.filesystem])))
+const it = testEffect(
+  AppNodeBuilder.build(
+    LayerNode.group([Database.node, LayerNodePlatform.filesystem, Bus.node, SessionProjector.node]),
+    [Bus.node.replace(Bus.configured({ persist: true }))],
+  ),
+)
 const decodeText = Schema.decodeUnknownSync(Schema.String)
 const decodeSettings = Schema.decodeUnknownSync(Herdr.Settings)
 const decodeMembership = Schema.decodeUnknownSync(Herdr.Membership)
+const decodeJson = Schema.decodeUnknownSync(Schema.Json)
+const herdrKey = Instructions.Key.make("core/herdr/team")
 
 // Counts manifest reads through the real filesystem, so the cache is observed without mocking it.
 const storage = Effect.gen(function* () {
@@ -68,6 +107,82 @@ const sizedManifest = (title: string, bytes: number) => {
   const line = `${title}: keep the checks short and specific ✓\n`
   return `# ${title}\n${line.repeat(Math.ceil(bytes / Herdr.personaBytes(line)))}`
 }
+
+// Two manifests of about 40 KiB each, imported before skills recorded `bytes`: only reading them shows the overflow.
+const oversizedSkills = (fs: FileSystem.FileSystem, data: string) =>
+  Effect.forEach(
+    [
+      { name: "first", content: sizedManifest("First skill", 40 * 1024) },
+      { name: "second", content: sizedManifest("Second skill", 40 * 1024) },
+    ],
+    (skill) => importSkill(fs, data, skill.content).pipe(Effect.map((imported) => ({ ...skill, ...imported }))),
+  )
+
+// The UTF-8 size of the persona HerdrInstructions.persona assembles from these rules and fully embedded manifests.
+const personaBytes = (
+  rules: string,
+  skills: ReadonlyArray<{ readonly name: string; readonly directory: string; readonly content: string }>,
+) =>
+  new TextEncoder().encode(
+    [
+      `Rules:\n${rules}`,
+      ...skills.map((skill) =>
+        [
+          `Imported skill ${JSON.stringify(skill.name)}`,
+          `Base directory for this skill: ${skill.directory}`,
+          "Resolve the skill's relative paths from this directory.",
+          skill.content,
+        ].join("\n"),
+      ),
+    ].join("\n\n"),
+  ).byteLength
+
+const expectRefused = (error: unknown, agent: string, bytes: number) => {
+  expect(error).toBeInstanceOf(Instructions.InitializationBlocked)
+  if (!(error instanceof Instructions.InitializationBlocked)) return
+  expect(error.keys).toEqual([herdrKey])
+  expect(error.message).toContain("Herdr Settings")
+  expect(error.message).toContain(`"${agent}"`)
+  expect(error.message).toContain(`is ${bytes} bytes of UTF-8 text`)
+  expect(error.message).toContain("65536")
+}
+
+const createSession = (db: Database.Interface["db"], sessionID: SessionSchema.ID) =>
+  Effect.gen(function* () {
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .onConflictDoNothing()
+      .run()
+      .pipe(Effect.orDie)
+    yield* db
+      .insert(SessionTable)
+      .values({
+        id: sessionID,
+        project_id: Project.ID.global,
+        slug: sessionID,
+        directory: "/project",
+        title: "Herdr persona",
+        version: "test",
+      })
+      .run()
+      .pipe(Effect.orDie)
+  })
+
+const storedState = (db: Database.Interface["db"], sessionID: SessionSchema.ID) =>
+  db
+    .select()
+    .from(InstructionStateTable)
+    .where(eq(InstructionStateTable.session_id, sessionID))
+    .get()
+    .pipe(Effect.orDie)
+
+const nonHerdr = Instructions.make({
+  key: Instructions.Key.make("test/context"),
+  codec: Schema.String,
+  read: Effect.succeed("Base context"),
+  render: { initial: String, changed: (_previous, current) => current },
+})
 
 describe("Herdr persona", () => {
   it.live("embeds a manifest larger than 4 KiB in full", () =>
@@ -238,6 +353,7 @@ describe("Herdr persona", () => {
       expect(error.message).toContain('"alpha"')
 
       const sessionID = SessionSchema.ID.make("ses_herdr_persona_oversized")
+      yield* createSession(db, sessionID)
       const blocked = yield* InstructionState.observe(
         db,
         HerdrInstructions.make(member, setup.storage),
@@ -247,6 +363,335 @@ describe("Herdr persona", () => {
       expect(blocked).toBeInstanceOf(Instructions.InitializationBlocked)
       expect(blocked.keys).toEqual([Instructions.Key.make("core/herdr/team")])
       expect(yield* InstructionState.current(db, sessionID)).toBeUndefined()
+
+      // The refusal carries the actionable size, measured on the UTF-8 text the persona would embed.
+      const bytes = personaBytes("Keep the change small.", [
+        { name: "first", directory: first.directory, content: yield* setup.fs.readFileString(first.manifest) },
+        { name: "second", directory: second.directory, content: yield* setup.fs.readFileString(second.manifest) },
+      ])
+      expect(error.bytes).toBe(bytes)
+      expectRefused(blocked, "alpha", bytes)
+      const previewed = yield* SessionHistory.preview(
+        db,
+        sessionID,
+        HerdrInstructions.make(member, setup.storage),
+        "latest",
+      ).pipe(Effect.flip)
+      expectRefused(previewed, "alpha", bytes)
+      expect(yield* InstructionState.current(db, sessionID)).toBeUndefined()
+      expect(yield* storedState(db, sessionID)).toBeUndefined()
+    }),
+  )
+
+  it.live("refuses an oversized persona after a non-Herdr baseline and keeps the stored state", () =>
+    Effect.gen(function* () {
+      const setup = yield* storage
+      const { db } = yield* Database.Service
+      const bus = yield* Bus.Service
+      const sessionID = SessionSchema.ID.make("ses_herdr_persona_after_plain")
+      yield* createSession(db, sessionID)
+      yield* InstructionState.prepare(db, bus, nonHerdr, sessionID)
+      const before = yield* storedState(db, sessionID)
+      const current = yield* InstructionState.current(db, sessionID)
+      expect(current).toEqual({ "test/context": Instructions.hash("Base context") })
+
+      const skills = yield* oversizedSkills(setup.fs, setup.data)
+      const member = decodeMembership(
+        decodeJson(
+          JSON.parse(
+            JSON.stringify({
+              settings: team({
+                alpha: {
+                  rules: "Keep the change small.",
+                  importedSkills: skills.map((skill) => ({ id: skill.id, name: skill.name })),
+                },
+              }),
+              mode: "programming",
+              worker: "alpha",
+              activation: randomUUID(),
+            }),
+          ),
+        ),
+      )
+      const instructions = Instructions.combine([nonHerdr, HerdrInstructions.make(member, setup.storage)])
+      const bytes = personaBytes("Keep the change small.", skills)
+
+      expectRefused(yield* InstructionState.observe(db, instructions, sessionID).pipe(Effect.flip), "alpha", bytes)
+      expectRefused(
+        yield* SessionHistory.preview(db, sessionID, instructions, "latest").pipe(Effect.flip),
+        "alpha",
+        bytes,
+      )
+      expect(yield* InstructionState.current(db, sessionID)).toEqual(current)
+      expect(yield* storedState(db, sessionID)).toEqual(before)
+    }),
+  )
+
+  it.live("refuses a new over-budget activation over a stored persona until a corrected activation", () =>
+    Effect.gen(function* () {
+      const setup = yield* storage
+      const { db } = yield* Database.Service
+      const bus = yield* Bus.Service
+      const sessionID = SessionSchema.ID.make("ses_herdr_persona_reactivated")
+      yield* createSession(db, sessionID)
+      const activate = (alpha: Herdr.Instructions) =>
+        decodeMembership(
+          decodeJson(
+            JSON.parse(
+              JSON.stringify({
+                settings: team({ alpha }),
+                mode: "programming",
+                worker: "alpha",
+                activation: randomUUID(),
+              }),
+            ),
+          ),
+        )
+
+      const valid = activate({ rules: "BASELINE-RULES" })
+      yield* InstructionState.prepare(db, bus, HerdrInstructions.make(valid, setup.storage), sessionID)
+      const before = yield* storedState(db, sessionID)
+      const current = yield* InstructionState.current(db, sessionID)
+      expect(current?.[herdrKey]).toBe(Instructions.hash(yield* read(valid, setup.storage)))
+
+      const skills = yield* oversizedSkills(setup.fs, setup.data)
+      const oversized = HerdrInstructions.make(
+        activate({
+          rules: "Keep the change small.",
+          importedSkills: skills.map((skill) => ({ id: skill.id, name: skill.name })),
+        }),
+        setup.storage,
+      )
+      const bytes = personaBytes("Keep the change small.", skills)
+
+      // The stored persona must not stand in for the refused one.
+      expectRefused(yield* InstructionState.observe(db, oversized, sessionID).pipe(Effect.flip), "alpha", bytes)
+      expectRefused(yield* SessionHistory.preview(db, sessionID, oversized, "latest").pipe(Effect.flip), "alpha", bytes)
+      expect(yield* InstructionState.current(db, sessionID)).toEqual(current)
+      expect(yield* storedState(db, sessionID)).toEqual(before)
+
+      const small = yield* importSkill(setup.fs, setup.data, "# Small skill\nCORRECTED-SKILL")
+      const corrected = activate({ rules: "CORRECTED-RULES", importedSkills: [{ id: small.id, name: "small" }] })
+      const instructions = HerdrInstructions.make(corrected, setup.storage)
+      const text = yield* read(corrected, setup.storage)
+      expect(text).toContain("CORRECTED-RULES")
+      expect(text).toContain("CORRECTED-SKILL")
+
+      const previewed = yield* SessionHistory.preview(db, sessionID, instructions, "latest")
+      expect(previewed.instructionUpdate).toBe(text)
+      const observation = yield* InstructionState.observe(db, instructions, sessionID)
+      expect(observation.delta).toEqual({ [herdrKey]: Instructions.hash(text) })
+      yield* InstructionState.commit(db, bus, instructions, observation)
+      expect(yield* InstructionState.current(db, sessionID)).toEqual({ [herdrKey]: Instructions.hash(text) })
+    }),
+  )
+})
+
+const requests: LLMRequest[] = []
+const model = LanguageModel.make({ id: "herdr-persona-model", provider: "test", route: OpenAIChat.route })
+const herdrFlags = Layer.sync(Flag.Service, () => {
+  const current = () => ({
+    ...Flag.resolve({ entries: [], channel: "local" }),
+    herdr: { enabled: true, source: "config" as const },
+  })
+  return Flag.Service.of({
+    current,
+    changes: () => Stream.never,
+    all: Effect.sync(current),
+    enabled: (key) => Effect.sync(() => current()[key].enabled),
+  })
+})
+const generateIt = testEffect(
+  AppNodeBuilder.build(
+    LayerNode.group([
+      Database.node,
+      LayerNodePlatform.filesystem,
+      Global.node,
+      Bus.node,
+      Project.node,
+      SessionProjector.node,
+      SessionStore.node,
+      Agent.node,
+      InstructionBuiltIns.node,
+      SessionContext.node,
+      PluginHooks.node,
+      aiClient,
+    ]),
+    [
+      Bus.node.replace(Bus.configured({ persist: true })),
+      Global.node.replace(tempGlobalLayer),
+      Flag.node.replace(herdrFlags),
+      aiClient.replace(
+        TestAI.layer({
+          stream: () => Stream.die(new Error("unused")),
+          generate: (request) =>
+            Effect.sync(() => {
+              requests.push(request)
+              return {
+                message: new AssistantMessage({ role: "assistant", content: [{ type: "text", text: "Answer" }] }),
+                usage: new Usage({
+                  inputTokens: 10,
+                  outputTokens: 2,
+                  nonCachedInputTokens: 10,
+                  cacheReadInputTokens: 0,
+                  cacheWriteInputTokens: 0,
+                }),
+                finish: { reason: "stop" as const },
+              }
+            }),
+        }),
+      ),
+      SessionRunnerModel.node.replace(
+        Layer.mock(SessionRunnerModel.Service)({
+          select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
+          resolve: () =>
+            Effect.succeed(
+              SessionRunnerModel.resolved(model, {
+                capabilities: { tools: true, input: ["text"], output: ["text"] },
+                cost: [
+                  {
+                    input: Money.USDPerMillionTokens.make(0),
+                    output: Money.USDPerMillionTokens.make(0),
+                    cache: { read: Money.USDPerMillionTokens.make(0), write: Money.USDPerMillionTokens.make(0) },
+                  },
+                ],
+                limit: { context: 200_000, output: 32_000 },
+              }),
+            ),
+        }),
+      ),
+      InstructionBuiltIns.node.replace(
+        Layer.mock(InstructionBuiltIns.Service, { load: () => Effect.succeed(Instructions.empty) }),
+      ),
+      InstructionDiscovery.node.replace(
+        Layer.mock(InstructionDiscovery.Service, {
+          project: true,
+          global: true,
+          claude: true,
+          load: () => Effect.succeed(Instructions.empty),
+        }),
+      ),
+      SkillInstructions.node.replace(
+        Layer.mock(SkillInstructions.Service, { load: () => Effect.succeed(Instructions.empty) }),
+      ),
+      ReferenceInstructions.node.replace(
+        Layer.mock(ReferenceInstructions.Service, { load: () => Effect.succeed(Instructions.empty) }),
+      ),
+      McpInstructions.node.replace(
+        Layer.mock(McpInstructions.Service, { load: () => Effect.succeed(Instructions.empty) }),
+      ),
+      PluginSupervisor.node.replace(Layer.empty),
+      Tool.node.replace(
+        Layer.mock(Tool.Service, {
+          snapshot: () => Effect.succeed({ definitions: [], execute: () => Effect.die(new Error("unused")) }),
+          transform: () => Effect.die(new Error("unused")),
+        }),
+      ),
+      Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
+    ],
+  ),
+)
+
+describe("Herdr persona generation", () => {
+  generateIt.live("dispatches nothing for an over-budget activation and the corrected persona after reactivation", () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      HerdrInstructions.clearSkillCacheForTest()
+      const { db } = yield* Database.Service
+      const bus = yield* Bus.Service
+      const fs = yield* FileSystem.FileSystem
+      const data = (yield* Global.Service).data
+      const projects = yield* Project.Service
+      const store = yield* SessionStore.Service
+      const agents = yield* Agent.Service
+      const context = yield* SessionContext.Service
+      const instances = Instance.Service.of({
+        provide: () =>
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(SessionContext.Service, context),
+              Layer.mock(Plugin.Service, { awaitActivation: Effect.die(new Error("generation awaited plugins")) }),
+            ) as Layer.Layer<Instance.Services>,
+          ),
+      })
+      yield* agents.transform((editor) =>
+        editor.update(Agent.ID.make("build"), (agent) => {
+          agent.mode = "primary"
+        }),
+      )
+      // The coordinator's membership as a Herdr activation stores it in the session's metadata.
+      const activation = (coordinator: Herdr.Instructions) =>
+        decodeJson(
+          JSON.parse(
+            JSON.stringify({
+              settings: { programming: { ...coordinator, workers: [] } },
+              mode: "programming",
+              activation: randomUUID(),
+            }),
+          ),
+        )
+      const sessionID = SessionSchema.ID.make("ses_herdr_persona_generate")
+      yield* db
+        .insert(SessionTable)
+        .values({
+          id: sessionID,
+          project_id: (yield* projects.resolve(AbsolutePath.make("/project"))).id,
+          slug: "herdr-persona-generate",
+          directory: "/project",
+          title: "Herdr persona generate",
+          version: "test",
+          agent: Agent.ID.make("build"),
+          metadata: { herdr: activation({ rules: "BASELINE-RULES" }) },
+        })
+        .run()
+        .pipe(Effect.orDie)
+      const activate = (coordinator: Herdr.Instructions) =>
+        Effect.gen(function* () {
+          yield* db
+            .update(SessionTable)
+            .set({ metadata: { herdr: activation(coordinator) } })
+            .where(eq(SessionTable.id, sessionID))
+            .run()
+            .pipe(Effect.orDie)
+          const session = yield* store.get(sessionID)
+          if (!session) return yield* Effect.die(new Error("Session fixture missing"))
+          return session
+        })
+      const generate = (session: SessionSchema.Info) =>
+        SessionGenerate.generate({ session, prompt: "Summarize privately", history: true, awaitPlugins: false }).pipe(
+          Effect.provideService(Instance.Service, instances),
+        )
+
+      // The session already has instruction state with a valid Herdr persona.
+      const baseline = yield* context.select(sessionID)
+      yield* InstructionState.prepare(db, bus, baseline.instructions, sessionID)
+      expect((yield* InstructionState.current(db, sessionID))?.[herdrKey]).toBeDefined()
+      const before = yield* storedState(db, sessionID)
+
+      const skills = yield* oversizedSkills(fs, data)
+      const oversized = yield* activate({
+        rules: "Keep the change small.",
+        importedSkills: skills.map((skill) => ({ id: skill.id, name: skill.name })),
+      })
+      expectRefused(
+        yield* generate(oversized).pipe(Effect.flip),
+        "coordinator",
+        personaBytes("Keep the change small.", skills),
+      )
+      expect(requests).toHaveLength(0)
+      expect(yield* storedState(db, sessionID)).toEqual(before)
+
+      const small = yield* importSkill(fs, data, "# Small skill\nCORRECTED-SKILL")
+      const corrected = yield* activate({
+        rules: "CORRECTED-RULES",
+        importedSkills: [{ id: small.id, name: "small" }],
+      })
+      expect((yield* generate(corrected)).text).toBe("Answer")
+      expect(requests).toHaveLength(1)
+      const sent = JSON.stringify({ system: requests[0]?.system, messages: requests[0]?.messages })
+      expect(sent).toContain("CORRECTED-RULES")
+      expect(sent).toContain("CORRECTED-SKILL")
+      expect(sent).not.toContain("First skill")
     }),
   )
 })

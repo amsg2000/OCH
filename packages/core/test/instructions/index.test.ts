@@ -6,7 +6,7 @@ import { it } from "../lib/effect"
 const key = (value: string) => Instructions.Key.make(value)
 const source = (input: {
   key: string
-  value: string | Instructions.Unavailable | Instructions.Removed
+  value: string | Instructions.Unavailable | Instructions.Removed | Instructions.Refused
   initial?: (value: string) => string
   changed?: (previous: string, current: string) => string | undefined
   removed?: (value: string) => string
@@ -150,6 +150,68 @@ describe("Instructions", () => {
       )
 
       expect(admitted).toEqual({ delta: {}, blobs: {} })
+    }),
+  )
+
+  it.effect("blocks a refused source with its reason whether or not a value is stored", () =>
+    Effect.gen(function* () {
+      const reason = "Shorten the persona in Settings."
+      const instructions = Instructions.combine([
+        source({ key: "core/date", value: "2026-07-09" }),
+        source({ key: "core/persona", value: Instructions.refused(reason) }),
+      ])
+      const observed = yield* Instructions.read(instructions)
+
+      const previousStates: ReadonlyArray<Instructions.Values | undefined> = [
+        undefined,
+        { "core/date": Instructions.hash("2026-07-08") },
+        { "core/persona": Instructions.hash("stored persona") },
+      ]
+      for (const previous of previousStates) {
+        const error = yield* Instructions.diff(observed, previous).pipe(Effect.flip)
+        expect(error).toBeInstanceOf(Instructions.InitializationBlocked)
+        expect(error.keys).toEqual([key("core/persona")])
+        expect(error.reason).toBe(reason)
+        expect(error.message).toBe(reason)
+      }
+    }),
+  )
+
+  it.effect("blocks an initial unavailable source with a refused one and keeps every refusal reason", () =>
+    Effect.gen(function* () {
+      const observed = yield* Instructions.read(
+        Instructions.combine([
+          source({ key: "core/first", value: Instructions.refused("First reason") }),
+          source({ key: "core/remote", value: Instructions.unavailable }),
+          source({ key: "core/second", value: Instructions.refused("Second reason") }),
+          source({ key: "core/third", value: Instructions.refused("First reason") }),
+        ]),
+      )
+      const initial = yield* Instructions.diff(observed).pipe(Effect.flip)
+      const stored = yield* Instructions.diff(observed, { "core/remote": Instructions.hash("remote") }).pipe(
+        Effect.flip,
+      )
+
+      expect(initial.keys).toEqual([key("core/first"), key("core/remote"), key("core/second"), key("core/third")])
+      expect(initial.message).toBe("First reason\nSecond reason")
+      // Mid-session the unavailable source keeps its stored value; only the refusals block.
+      expect(stored.keys).toEqual([key("core/first"), key("core/second"), key("core/third")])
+      expect(stored.message).toBe("First reason\nSecond reason")
+    }),
+  )
+
+  it.effect("keeps the unavailable fallback without a refusal reason", () =>
+    Effect.gen(function* () {
+      const observed = yield* Instructions.read(source({ key: "core/remote", value: Instructions.unavailable }))
+      const blocked = yield* Instructions.diff(observed).pipe(Effect.flip)
+
+      expect(blocked).toEqual(new Instructions.InitializationBlocked({ keys: [key("core/remote")] }))
+      expect(blocked.reason).toBeUndefined()
+      expect(blocked.message).toBe("Instruction initialization blocked by unavailable sources: core/remote")
+      expect(yield* Instructions.diff(observed, { "core/remote": Instructions.hash("instructions") })).toEqual({
+        delta: {},
+        blobs: {},
+      })
     }),
   )
 
