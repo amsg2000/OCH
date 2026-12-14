@@ -120,9 +120,18 @@ export function make(profile: string, global: Global.Interface, processes: AppPr
       return terminals.map((item) => item.name)
     })
 
+  const clientEnv = (bin: string) => ({
+    ...env,
+    PATH: [path.dirname(bin), process.env.PATH].filter(Boolean).join(path.delimiter),
+  })
+
   return {
     binary,
     env,
+    // hc 0.1.16 client commands connect to HC_SOCKET first and create the state directory under
+    // XDG_STATE_HOME only when autostarting the core. A file there makes autostart fail with ENOTDIR
+    // before it creates directories or spawns, while commands on a live core still succeed.
+    peerEnv: (bin: string) => ({ ...clientEnv(bin), XDG_STATE_HOME: "/dev/null" }),
     start: lock.withPermit(
       Effect.gen(function* () {
         const bin = binary()
@@ -130,7 +139,7 @@ export function make(profile: string, global: Global.Interface, processes: AppPr
         yield* Effect.tryPromise(() => mkdir(root, { mode: 0o700, recursive: true }))
         yield* privateDirectory
         yield* run(bin, "start")
-        return { ...env, PATH: [path.dirname(bin), process.env.PATH].filter(Boolean).join(path.delimiter) }
+        return clientEnv(bin)
       }),
     ),
     listSession,

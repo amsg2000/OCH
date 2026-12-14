@@ -220,16 +220,32 @@ export function releaseTerminals(names: readonly string[]) {
   names.forEach((name) => terminalLocks.delete(name))
 }
 
-// Starts the managed hc core once and returns its binary and the environment every hc call uses.
-const core = Effect.fnUntraced(function* (global: Global.Interface, processes: AppProcess.Interface) {
+// Finds the managed hc core without starting it. Peer lookups use only this, so they can never autostart the core.
+const resolveCore = (
+  global: Global.Interface,
+  processes: AppProcess.Interface,
+): Effect.Effect<
+  {
+    daemon: NonNullable<ReturnType<typeof HerdrDaemon.make>>
+    hcBin: string
+    peerEnv: Record<string, string>
+  },
+  ToolFailure
+> => {
   const daemon = HerdrDaemon.make(HerdrDaemon.profilePath(global), global, processes)
-  if (!daemon) return yield* new ToolFailure({ message: "Herdr core (hc) is unavailable on this platform" })
+  if (!daemon) return Effect.fail(new ToolFailure({ message: "Herdr core (hc) is unavailable on this platform" }))
   const hcBin = daemon.binary()
-  if (!hcBin) return yield* new ToolFailure({ message: "Install herdr-core (hc) to run persistent Herdr workers" })
-  const hcEnv = yield* daemon.start.pipe(
+  if (!hcBin) return Effect.fail(new ToolFailure({ message: "Install herdr-core (hc) to run persistent Herdr workers" }))
+  return Effect.succeed({ daemon, hcBin, peerEnv: daemon.peerEnv(hcBin) })
+}
+
+// Starts the managed hc core once. Only the coordinator (`runHc`) calls this; peer paths use `resolveCore`.
+const core = Effect.fnUntraced(function* (global: Global.Interface, processes: AppProcess.Interface) {
+  const resolved = yield* resolveCore(global, processes)
+  const hcEnv = yield* resolved.daemon.start.pipe(
     Effect.mapError((error) => new ToolFailure({ message: `Unable to start Herdr core (hc): ${error.message}` })),
   )
-  return { hcBin, hcEnv }
+  return { hcBin: resolved.hcBin, hcEnv, peerEnv: resolved.peerEnv }
 })
 
 /**
@@ -246,8 +262,8 @@ export const ensurePeerSender = Effect.fn("HerdrCli.ensurePeerSender")(function*
   global: Global.Interface
   processes: AppProcess.Interface
 }) {
-  const hc = yield* core(input.global, input.processes)
-  return yield* writePeerSender({ ...input, ...hc })
+  const resolved = yield* resolveCore(input.global, input.processes)
+  return yield* writePeerSender({ ...input, hcBin: resolved.hcBin, hcEnv: resolved.peerEnv })
 })
 
 const writePeerSender = (input: {
@@ -528,7 +544,7 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
     input.peers && input.peers.length > 0
       ? yield* writePeerSender({
           hcBin,
-          hcEnv,
+          hcEnv: started.peerEnv,
           caller: input.worker.id,
           sessionID: input.sessionID,
           activation: input.activation,
@@ -819,10 +835,10 @@ export const sendPeer = Effect.fn("HerdrCli.sendPeer")(function* (input: {
   processes: AppProcess.Interface
   cancel?: Effect.Effect<void>
 }) {
-  const started = yield* core(input.global, input.processes)
+  const resolved = yield* resolveCore(input.global, input.processes)
   const commands = hcCommands({
-    hcBin: started.hcBin,
-    hcEnv: started.hcEnv,
+    hcBin: resolved.hcBin,
+    hcEnv: resolved.peerEnv,
     directory: input.directory,
     processes: input.processes,
     engine: input.worker.engine,

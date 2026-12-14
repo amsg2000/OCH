@@ -3,7 +3,8 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { Deferred, Effect, FileSystem, Fiber, Schedule, Schema } from "effect"
 import { ChildProcess } from "effect/process"
 import { createHash, randomUUID } from "node:crypto"
-import { chmod, rm, stat } from "node:fs/promises"
+import { chmod, lstat, mkdir, rename, rm, stat } from "node:fs/promises"
+import net from "node:net"
 import { homedir } from "node:os"
 import path from "node:path"
 import { Herdr } from "@opencode/schema/herdr"
@@ -158,7 +159,8 @@ const decodeCallerResult = Schema.decodeUnknownSync(
 )
 
 // An interactive fake CLI that records every received line, remembers whether its baseline arrived, and
-// acknowledges a peer task only after that baseline; otherwise it refuses. Acks go to "$0.acks".
+// acknowledges a peer task (any line with PEER_TASK, or exactly WARM_HELPER_MSG or WARM_SEND_PEER) only after that
+// baseline; otherwise it refuses. Acks go to "$0.acks".
 const recipientScript = (marker: string) => String.raw`#!/bin/sh
 printf '\033]7501;state=idle\033\\'
 base=0
@@ -168,7 +170,7 @@ while IFS= read -r line; do
     *BASELINE_${marker}*) base=1 ;;
   esac
   case "$line" in
-    *PEER_TASK*)
+    *PEER_TASK*|WARM_HELPER_MSG|WARM_SEND_PEER)
       printf '\033]7501;state=working\033\\'
       if [ "$base" = 1 ]; then
         printf 'ACK %s\n' "$line" >> "$0.acks"
@@ -841,6 +843,231 @@ done
 
                   yield* daemon.cleanupSession(sessionID)
                 }).pipe(Effect.ensuring(daemon.stop.pipe(Effect.ignore)))
+              }),
+          ),
+        ),
+      ),
+    60_000,
+  )
+
+  it.live(
+    "never starts the managed core from peer lookups on a cold profile or a stale socket",
+    () =>
+      tmpdirScoped().pipe(
+        Effect.flatMap((dir) =>
+          withEnv(
+            { PATH: `${dir.path}${path.delimiter}${path.dirname(hcPath!)}${path.delimiter}${process.env.PATH}` },
+            () =>
+              Effect.gen(function* () {
+                const global = yield* Global.Service
+                const processes = yield* AppProcess.Service
+                const daemon = HerdrDaemon.make(HerdrDaemon.profilePath(global), global, processes)
+                if (!daemon) return yield* Effect.die("Expected HerdrDaemon on POSIX")
+
+                const sessionID = Session.ID.make("ses_herdr_hc_cold_peer")
+                const criticTerminal = HerdrSession.terminalName(sessionID, "critic")
+                yield* writeScript(path.join(dir.path, "agy"), recipientScript("CRITIC"))
+                const architect = { id: "architect", engine: "claude" as const }
+                const critic = { id: "critic", engine: "antigravity" as const, rules: "CRITIC-RULES" }
+                const revision = HerdrInstructions.personaRevision(critic)
+                const refusal =
+                  "Herdr teammate critic (" +
+                  criticTerminal +
+                  ") is not ready/primed yet: its terminal is not running. Ask the coordinator to assign it work or retry once ready."
+                const socketPath = daemon.env.HC_SOCKET
+                const socketDirectory = path.dirname(socketPath)
+                const staleSibling = path.join(socketDirectory, "stale-fixture.sock")
+                const fixture: { server?: net.Server; directory?: string } = {}
+
+                // Probes the socket path without any hc command, which could autostart the core.
+                const socketError = Effect.promise(() =>
+                  lstat(socketPath).then(
+                    () => "EXISTS",
+                    (error: NodeJS.ErrnoException) => error.code ?? error.message,
+                  ),
+                )
+                const isSocket = Effect.promise(() =>
+                  lstat(socketPath).then(
+                    (info) => info.isSocket(),
+                    () => false,
+                  ),
+                )
+                const connectCode = Effect.promise(
+                  () =>
+                    new Promise<string>((resolve) => {
+                      const socket = net.createConnection(socketPath)
+                      socket.once("connect", () => {
+                        socket.destroy()
+                        resolve("CONNECTED")
+                      })
+                      socket.once("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? error.message))
+                    }),
+                )
+                const hc = (args: string[]) =>
+                  processes.run(
+                    ChildProcess.make(hcPath!, args, { env: daemon.env, extendEnv: true, stdin: "ignore" }),
+                    { timeout: "15 seconds", maxOutputBytes: 512 * 1024, maxErrorBytes: 8 * 1024 },
+                  )
+                const terminal = (target: string) =>
+                  hc(["get", "--json", target]).pipe(
+                    Effect.flatMap(AppProcess.requireSuccess),
+                    Effect.map((result) => decodeTerminal(result.stdout.toString("utf8"))),
+                  )
+                const sendPeer = (message: string) =>
+                  HerdrCli.sendPeer({
+                    worker: critic,
+                    terminalName: criticTerminal,
+                    sessionID,
+                    directory: dir.path,
+                    personaRevision: revision,
+                    message,
+                    global,
+                    processes,
+                  })
+                const runHelper = (helper: string, args: string[]) =>
+                  processes
+                    .run(ChildProcess.make(helper, args, { extendEnv: true, stdin: "ignore" }), {
+                      timeout: "60 seconds",
+                      maxOutputBytes: 512 * 1024,
+                      maxErrorBytes: 64 * 1024,
+                    })
+                    .pipe(
+                      Effect.map((result) => ({
+                        exitCode: result.exitCode,
+                        stdout: result.stdout.toString("utf8"),
+                        stderr: result.stderr.toString("utf8"),
+                      })),
+                    )
+                const capture = readText(path.join(dir.path, "agy.capture"))
+                // Strict order, also after a failed assertion: the fixture server, then the managed core while
+                // HC_SOCKET still exists (stop returns early without it), then the fixture files.
+                const cleanup = Effect.promise(
+                  () =>
+                    new Promise<void>((resolve) => {
+                      const server = fixture.server
+                      fixture.server = undefined
+                      if (!server?.listening) return resolve()
+                      server.close(() => resolve())
+                    }),
+                ).pipe(
+                  Effect.andThen(daemon.stop.pipe(Effect.ignore)),
+                  Effect.andThen(
+                    Effect.promise(async () => {
+                      await rm(staleSibling, { force: true })
+                      if (fixture.directory) await rm(fixture.directory, { recursive: true, force: true })
+                    }),
+                  ),
+                )
+
+                return yield* Effect.gen(function* () {
+                  // Cold profile: no socket and no socket directory.
+                  expect(yield* socketError).toBe("ENOENT")
+                  const helper = yield* HerdrCli.ensurePeerSender({
+                    caller: architect.id,
+                    sessionID,
+                    peers: [{ worker: critic, terminalName: criticTerminal, personaRevision: revision }],
+                    global,
+                    processes,
+                  })
+                  expect(yield* socketError).toBe("ENOENT")
+
+                  const coldSend = yield* sendPeer("PEER_TASK_COLD_SEND_PEER").pipe(Effect.flip)
+                  expect(coldSend).toBeInstanceOf(ToolFailure)
+                  expect(coldSend.message).toBe(refusal)
+                  expect(yield* socketError).toBe("ENOENT")
+
+                  const coldHelperSend = yield* runHelper(helper, [critic.id, "COLD_PEER_MSG"])
+                  expect(coldHelperSend.stderr.trim()).toBe(refusal)
+                  expect(coldHelperSend.exitCode).toBe(1)
+                  expect(yield* socketError).toBe("ENOENT")
+
+                  const coldHelperRead = yield* runHelper(helper, ["--read", critic.id])
+                  expect(coldHelperRead.stderr.trim()).toBe(refusal)
+                  expect(coldHelperRead.exitCode).toBe(1)
+                  expect(coldHelperRead.stdout).toBe("")
+                  expect(yield* socketError).toBe("ENOENT")
+                  expect(yield* capture).toBe("")
+
+                  // Stale socket: a socket file that nothing listens on, in the private directory start() expects.
+                  fixture.directory = yield* Effect.promise(() =>
+                    mkdir(socketDirectory, { mode: 0o700, recursive: true }),
+                  )
+                  const server = net.createServer()
+                  fixture.server = server
+                  yield* Effect.promise(
+                    () =>
+                      new Promise<void>((resolve, reject) => {
+                        server.once("error", reject)
+                        server.listen(staleSibling, () => resolve())
+                      }),
+                  )
+                  yield* Effect.promise(() => rename(staleSibling, socketPath))
+                  yield* Effect.promise(() => new Promise<void>((resolve) => server.close(() => resolve())))
+                  fixture.server = undefined
+                  expect(yield* isSocket).toBe(true)
+                  expect(yield* connectCode).toBe("ECONNREFUSED")
+
+                  const staleSend = yield* sendPeer("PEER_TASK_STALE_SEND_PEER").pipe(Effect.flip)
+                  expect(staleSend).toBeInstanceOf(ToolFailure)
+                  expect(staleSend.message).toBe(refusal)
+                  expect(yield* connectCode).toBe("ECONNREFUSED")
+
+                  const staleHelperSend = yield* runHelper(helper, [critic.id, "STALE_PEER_MSG"])
+                  expect(staleHelperSend.stderr.trim()).toBe(refusal)
+                  expect(staleHelperSend.exitCode).toBe(1)
+                  expect(yield* connectCode).toBe("ECONNREFUSED")
+
+                  const staleHelperRead = yield* runHelper(helper, ["--read", critic.id])
+                  expect(staleHelperRead.stderr.trim()).toBe(refusal)
+                  expect(staleHelperRead.exitCode).toBe(1)
+                  expect(staleHelperRead.stdout).toBe("")
+                  expect(yield* connectCode).toBe("ECONNREFUSED")
+                  expect(yield* capture).toBe("")
+                  yield* Effect.promise(() => rm(socketPath, { force: true }))
+
+                  // Warm: only the coordinator starts the core; the same cold-written helper then works.
+                  const primed = yield* HerdrCli.runHc({
+                    worker: critic,
+                    terminalName: criticTerminal,
+                    sessionID,
+                    mode: "planning",
+                    directory: dir.path,
+                    personaRevision: revision,
+                    resolveInitialPrompt: (context) =>
+                      Effect.succeed(["BASELINE_CRITIC", context?.ackInstruction, "TASK_ONE"].join("\n")),
+                    followupPrompt: "TASK_ONE",
+                    global,
+                    processes,
+                  })
+                  expect(primed).toContain("DONE_TASK_ONE")
+                  expect(yield* isSocket).toBe(true)
+                  expect(yield* connectCode).toBe("CONNECTED")
+                  const labels = (yield* terminal(criticTerminal)).labels
+
+                  const beforeHelper = (yield* capture).length
+                  const warmHelperSend = yield* runHelper(helper, [critic.id, "WARM_HELPER_MSG"])
+                  expect(warmHelperSend.exitCode).toBe(0)
+                  expect((yield* capture).slice(beforeHelper)).toBe("WARM_HELPER_MSG\n")
+
+                  const warmHelperRead = yield* runHelper(helper, ["--read", critic.id])
+                  expect(warmHelperRead.exitCode).toBe(0)
+                  expect(warmHelperRead.stdout).toContain("CRITIC_PEER_ACK")
+                  expect(warmHelperRead.stdout.trimStart().startsWith("{")).toBe(false)
+
+                  const beforeSendPeer = (yield* capture).length
+                  const answer = yield* sendPeer("WARM_SEND_PEER")
+                  expect(answer).toContain("CRITIC_PEER_ACK")
+                  expect((yield* capture).slice(beforeSendPeer)).toBe("WARM_SEND_PEER\n")
+                  expect(yield* readText(path.join(dir.path, "agy.acks"))).toBe(
+                    "ACK WARM_HELPER_MSG\nACK WARM_SEND_PEER\n",
+                  )
+                  const after = (yield* terminal(criticTerminal)).labels
+                  expect(after["opencode.primed"]).toBe(labels["opencode.primed"])
+                  expect(after["opencode.peer_ready"]).toBe(labels["opencode.peer_ready"])
+                  expect(after).toEqual(labels)
+
+                  yield* daemon.cleanupSession(sessionID)
+                }).pipe(Effect.ensuring(cleanup))
               }),
           ),
         ),
@@ -2545,11 +2772,14 @@ describe.skipIf(process.platform === "win32")("HerdrCli peer delivery", () => {
           .sendPeer({ message: "PEER_FIRST", cancel: Deferred.await(stopFirst) })
           .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }))
         yield* until(fake.commands.pipe(Effect.map((commands) => commands.includes("send t9"))))
-        // The second message has started the core and is now waiting on the lock the first one holds.
+        // The second message resolves the core without starting it and waits on the lock the first one holds.
         const second = yield* fake
           .sendPeer({ message: "PEER_SECOND", cancel: Deferred.await(stopSecond) })
           .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }))
-        yield* until(fake.serverStarts.pipe(Effect.map((count) => count === 2)))
+        yield* Effect.yieldNow
+        expect(second.pollUnsafe()).toBeUndefined()
+        expect(yield* fake.commands).toEqual(["get opencode-fake-worker", "read t9", "send t9"])
+        expect(yield* fake.serverStarts).toBe(0)
         yield* Deferred.succeed(stopSecond, undefined)
         expect((yield* Fiber.join(second)).message).toBe("Herdr worker was stopped")
         expect(yield* fake.commands).toEqual(["get opencode-fake-worker", "read t9", "send t9"])
