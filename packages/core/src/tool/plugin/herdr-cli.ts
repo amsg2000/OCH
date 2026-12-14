@@ -155,6 +155,23 @@ const hcRun = Schema.decodeUnknownOption(
 
 type Peer = { worker: Herdr.Persona & { engine: Herdr.BuiltInCli }; terminalName: string; personaRevision: string }
 
+// `hc ls --json` lists live terminals; an entry may have no name, so candidates are always identified by address.
+const HcList = Schema.Struct({
+  terminals: Schema.Array(
+    Schema.Struct({
+      address: Schema.String.check(Schema.isMinLength(1)),
+      name: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      state: Schema.String,
+    }),
+  ),
+})
+const hcList = Schema.decodeUnknownOption(Schema.fromJsonString(HcList))
+
+// Only a definitive `not_found` (exit 3) lets migration skip a listed candidate; real hc writes it to stderr.
+const hcNotFound = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ kind: Schema.Literal("not_found") }) })),
+)
+
 const hcRead = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
@@ -488,9 +505,10 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
   /** Identifies the persona without disk reads; the priming label is bound to it. */
   personaRevision: string
   /**
-   * Builds the baseline prompt. Called only while the terminal is unprimed, before anything is retired, launched
-   * or sent. `ackInstruction` asks the worker for a fresh acknowledgement token; `peerSender` is the managed
-   * peer-send helper when the worker has teammates.
+   * Builds the baseline prompt. Called while the terminal is unprimed, or to validate the persona before an earlier
+   * incarnation coexisting with a primed one is retired; always before anything is retired, launched or sent.
+   * `ackInstruction` asks the worker for a fresh acknowledgement token; `peerSender` is the managed peer-send helper
+   * when the worker has teammates.
    */
   resolveInitialPrompt: (context?: {
     ackInstruction: string
@@ -542,6 +560,94 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
   const occupied = () =>
     new ToolFailure({
       message: `hc terminal "${input.terminalName}" is occupied by a terminal that does not belong to Herdr worker ${input.worker.id} in this session. Close it in the Herdr terminal, then retry.`,
+    })
+
+  // Kills and removes one verified earlier incarnation by its address; any failure stops the assignment unsent.
+  const retireTerminal = (address: string) =>
+    Effect.forEach(
+      ["kill", "rm"] as const,
+      (command) =>
+        hc([command, "--json", address], "15 seconds").pipe(
+          Effect.option,
+          Effect.flatMap((result) =>
+            Option.isSome(result) && result.value.exitCode === 0
+              ? Effect.void
+              : Effect.fail(
+                  new ToolFailure({
+                    message: `hc could not retire the earlier terminal "${input.terminalName}" (${address}); nothing was sent.`,
+                  }),
+                ),
+          ),
+        ),
+      { discard: true },
+    )
+
+  const unresolved = (detail: string) =>
+    new ToolFailure({
+      message: `hc could not list existing terminals of Herdr worker ${input.worker.id} (${detail}), so nothing was retired, started or sent.`,
+    })
+
+  // Re-reads one listed candidate by address. Only a definitive not_found is skipped as gone; any other failure
+  // fails closed. A non-live or foreign record is skipped untouched; an owned live one is returned for retirement.
+  const verifyCandidate = (address: string) =>
+    Effect.gen(function* () {
+      const got = yield* hc(["get", "--json", address], "5 seconds").pipe(
+        Effect.mapError((error) => unresolved(`hc get ${address}: ${error.message}`)),
+      )
+      if (
+        got.exitCode === 3 &&
+        [got.stdout, got.stderr].some((output) => Option.isSome(hcNotFound(output.toString("utf8").trim())))
+      )
+        return undefined
+      if (got.exitCode !== 0) return yield* unresolved(`hc get ${address} exited ${got.exitCode}`)
+      const info = Option.getOrUndefined(hcTerminal(got.stdout.toString("utf8").trim()))
+      if (!info || info.address !== address)
+        return yield* unresolved(`hc get ${address} did not report that terminal in a form Herdr can verify`)
+      if (info.state !== "live" || !owned(info)) return undefined
+      return info
+    })
+
+  /**
+   * Finds every live incarnation of this worker under any earlier terminal name or label version: `hc ls` narrows by
+   * the stable ownership labels, the canonical incarnation is excluded by address, and each candidate is verified
+   * against the full ownership tuple. Discovery that cannot be resolved fails closed.
+   */
+  const discoverOwnedAlternates = (canonicalAddress: string | undefined) =>
+    Effect.gen(function* () {
+      const listed = yield* hc(
+        [
+          "ls",
+          "--json",
+          "--label",
+          `opencode.session=${input.sessionID}`,
+          "--label",
+          `opencode.worker=${input.worker.id}`,
+          ...(input.activation !== undefined ? ["--label", `opencode.activation=${input.activation}`] : []),
+          ...(input.epoch !== undefined ? ["--label", `opencode.epoch=${input.epoch}`] : []),
+        ],
+        "5 seconds",
+      ).pipe(Effect.mapError((error) => unresolved(`hc ls: ${error.message}`)))
+      if (listed.exitCode !== 0) return yield* unresolved(`hc ls exited ${listed.exitCode}`)
+      const list = Option.getOrUndefined(hcList(listed.stdout.toString("utf8").trim()))
+      if (!list) return yield* unresolved("hc ls did not report terminals in a form Herdr can verify")
+      const candidates = [...new Set(list.terminals.map((item) => item.address))].filter(
+        (address) => address !== canonicalAddress,
+      )
+      const verified = yield* Effect.forEach(candidates, verifyCandidate)
+      return verified.filter((info) => info !== undefined)
+    })
+
+  // The baseline for an unprimed incarnation, with a fresh acknowledgement token. The two halves are joined only
+  // in the worker's reply, so the token never appears in what is sent.
+  const resolveBaseline = () =>
+    Effect.gen(function* () {
+      const partA = randomBytes(6).toString("hex")
+      const partB = randomBytes(6).toString("hex")
+      const prompt = yield* input.resolveInitialPrompt({
+        ackInstruction: `Begin your first response with the exact token HERDR_ACK_ followed immediately by ${partA} and ${partB} (joined with no spaces).`,
+        ...(peerSender && { peerSender }),
+      })
+      return { prompt, ack: `HERDR_ACK_${partA}${partB}` }
     })
 
   const spawnWorker = (checked: { found: boolean; info: TerminalInfo | undefined }) =>
@@ -614,6 +720,13 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
         checked.info.labels?.[primedLabel] === primedToken(checked.info, input.personaRevision)
       ) {
         const token = primedToken(checked.info, input.personaRevision)
+        const alternates = yield* discoverOwnedAlternates(checked.info.address)
+        // An earlier incarnation coexisting with the primed one is retired only after the persona validates, so an
+        // over-budget persona changes nothing. A clean reuse never resolves the persona.
+        if (alternates.length > 0) {
+          yield* resolveBaseline()
+          yield* Effect.forEach(alternates, (alternate) => retireTerminal(alternate.address), { discard: true })
+        }
         const followup = yield* deliver(checked.info.address, input.followupPrompt)
         if (checked.info.labels?.[peerReadyLabel] !== token && followup.peerConfirmed)
           yield* hc(["label", "--json", checked.info.address, `${peerReadyLabel}=${token}`], "5 seconds").pipe(
@@ -630,15 +743,9 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
           message: `hc reported terminal "${input.terminalName}" in a form Herdr cannot verify, so nothing was sent to it.`,
         })
 
-      // Resolve before retiring, launching or typing anything, so an over-budget persona changes nothing.
-      // The two halves are joined only in the worker's reply, so the token never appears in what is sent.
-      const partA = randomBytes(6).toString("hex")
-      const partB = randomBytes(6).toString("hex")
-      const ack = `HERDR_ACK_${partA}${partB}`
-      const initialPrompt = yield* input.resolveInitialPrompt({
-        ackInstruction: `Begin your first response with the exact token HERDR_ACK_ followed immediately by ${partA} and ${partB} (joined with no spaces).`,
-        ...(peerSender && { peerSender }),
-      })
+      // Resolve before listing, retiring, launching or typing anything, so an over-budget persona changes nothing.
+      const baseline = yield* resolveBaseline()
+      const alternates = yield* discoverOwnedAlternates(checked.info?.address)
 
       // A live owned terminal from before protocol v2 still holds instructions that use raw `hc send`; replace it.
       const legacy =
@@ -649,23 +756,11 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
           (checked.info.labels?.[primedLabel] !== undefined && !checked.info.labels[primedLabel].startsWith("v2:")))
           ? checked.info
           : undefined
-      if (legacy) {
-        const retire = (command: "kill" | "rm") =>
-          hc([command, "--json", legacy.address], "15 seconds").pipe(
-            Effect.option,
-            Effect.flatMap((result) =>
-              Option.isSome(result) && result.value.exitCode === 0
-                ? Effect.void
-                : Effect.fail(
-                    new ToolFailure({
-                      message: `hc could not retire the earlier terminal "${input.terminalName}" (${legacy.address}); nothing was sent.`,
-                    }),
-                  ),
-            ),
-          )
-        yield* retire("kill")
-        yield* retire("rm")
-      }
+      yield* Effect.forEach(
+        [...(legacy ? [legacy] : []), ...alternates],
+        (incarnation) => retireTerminal(incarnation.address),
+        { discard: true },
+      )
       const state = yield* spawnWorker(legacy ? { found: false, info: undefined } : checked)
       if (!state.existing) {
         // Wait briefly for the booting CLI to report idle; continue even if a CLI has no boot status.
@@ -684,7 +779,7 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
           message: `hc terminal "${input.terminalName}" (${state.address}) is no longer the worker's live terminal, so nothing was sent.`,
         })
 
-      const delivered = yield* deliver(incarnation.address, initialPrompt, ack)
+      const delivered = yield* deliver(incarnation.address, baseline.prompt, baseline.ack)
       const unrecorded = (reason: string) =>
         `${delivered.answer}\n\n[Herdr: ${reason}, so its Herdr instructions are sent again with the next message.]`
       if (!livePid(incarnation)) return unrecorded(`hc terminal "${input.terminalName}" reported no live process id`)

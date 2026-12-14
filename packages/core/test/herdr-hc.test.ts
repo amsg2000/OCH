@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Deferred, Effect, FileSystem, Fiber, Schedule, Schema } from "effect"
 import { ChildProcess } from "effect/process"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { chmod, rm, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
@@ -1034,6 +1034,311 @@ done
       ),
     120_000,
   )
+
+  it.live(
+    "retires every owned earlier-name incarnation by address and never touches a terminal it does not own",
+    () =>
+      tmpdirScoped().pipe(
+        Effect.flatMap((dir) =>
+          withEnv(
+            { PATH: `${dir.path}${path.delimiter}${path.dirname(hcPath!)}${path.delimiter}${process.env.PATH}` },
+            () =>
+              Effect.gen(function* () {
+                const global = yield* Global.Service
+                const processes = yield* AppProcess.Service
+                const daemon = HerdrDaemon.make(HerdrDaemon.profilePath(global), global, processes)
+                if (!daemon) return yield* Effect.die("Expected HerdrDaemon on POSIX")
+                const setup = yield* countedStorage
+                const skill = yield* importSkill(setup.fs, setup.data, "review-checklist", "# Review\nCheck it.\n")
+
+                const sessionID = Session.ID.make("ses_herdr_hc_migration")
+                const activation = randomUUID()
+                const reviewer: Herdr.Persona & { engine: "claude" } = {
+                  id: "reviewer",
+                  engine: "claude",
+                  rules: "REVIEWER-RULES",
+                  importedSkills: [skill],
+                }
+                const auditor: Herdr.Persona & { engine: "claude" } = { id: "auditor", engine: "claude" }
+                const scout: Herdr.Persona & { engine: "claude" } = { id: "scout", engine: "claude" }
+                const reviewerTerminal = HerdrSession.terminalName(sessionID, reviewer.id, activation, 3)
+                const auditorTerminal = HerdrSession.terminalName(sessionID, auditor.id, undefined, 0)
+                const scoutTerminal = HerdrSession.terminalName(sessionID, scout.id)
+                // Historical names, written out independently of HerdrSession.terminalName: the archived six-hex N1
+                // name of the F-1 incident and the N0 `opencode-<worker>` name.
+                const n1 = (
+                  createHash("sha256").update([sessionID, activation, 3].join("\0")).digest("hex").slice(0, 6) +
+                  "-" +
+                  reviewer.id
+                ).slice(0, 32)
+                expect(n1).toMatch(/^[0-9a-f]{6}-reviewer$/)
+                expect(n1).not.toBe(reviewerTerminal)
+                yield* writeScript(path.join(dir.path, "claude"), recipientScript("MIGRATION"))
+                // Earlier incarnations and protected siblings run this; nothing may ever be typed into them.
+                const stray = path.join(dir.path, "stray")
+                yield* writeScript(
+                  stray,
+                  `#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' "$line" >> "$0.capture"; done\n`,
+                )
+                const capture = path.join(dir.path, "claude.capture")
+
+                const hc = (args: string[]) =>
+                  processes.run(
+                    ChildProcess.make(hcPath!, args, { env: daemon.env, extendEnv: true, stdin: "ignore" }),
+                    { timeout: "15 seconds", maxOutputBytes: 512 * 1024, maxErrorBytes: 8 * 1024 },
+                  )
+                const terminal = (target: string) =>
+                  hc(["get", "--json", target]).pipe(
+                    Effect.flatMap(AppProcess.requireSuccess),
+                    Effect.flatMap((result) => Effect.try(() => decodeTerminal(result.stdout.toString("utf8")))),
+                    Effect.retry({ times: 20, schedule: Schedule.spaced("100 millis") }),
+                    Effect.orDie,
+                  )
+                const gone = (address: string) => hc(["get", "--json", address]).pipe(Effect.map((r) => r.exitCode))
+                const labelsOf = (owner: { worker: string; session?: string; activation?: string; epoch?: string }) => [
+                  `opencode.session=${owner.session ?? sessionID}`,
+                  `opencode.worker=${owner.worker}`,
+                  ...(owner.activation !== undefined ? [`opencode.activation=${owner.activation}`] : []),
+                  ...(owner.epoch !== undefined ? [`opencode.epoch=${owner.epoch}`] : []),
+                ]
+                // Starts a terminal under `name` carrying `labels` and returns its live address and pid.
+                const seed = (name: string, labels: ReadonlyArray<string>) =>
+                  Effect.gen(function* () {
+                    yield* hc([
+                      "run",
+                      "--bg",
+                      "--json",
+                      "--name",
+                      name,
+                      "--cwd",
+                      dir.path,
+                      ...labels.flatMap((label) => ["--label", label]),
+                      "--",
+                      stray,
+                    ]).pipe(Effect.flatMap(AppProcess.requireSuccess))
+                    return yield* terminal(name)
+                  })
+                const tokenOf = (info: { address: string; pid: number }, worker: Herdr.Persona) =>
+                  `v2:${info.address}:${info.pid}:${HerdrInstructions.personaRevision(worker)}`
+                const resolved = { count: 0 }
+                const baseline =
+                  (worker: Herdr.Persona, task: string) =>
+                  (context?: { ackInstruction: string; peerSender?: string }) =>
+                    Effect.sync(() => resolved.count++).pipe(
+                      Effect.andThen(HerdrCli.persona(worker, setup.storage)),
+                      Effect.map((personal) =>
+                        [`BASELINE_${worker.id.toUpperCase()}`, personal, context?.ackInstruction, task]
+                          .filter(Boolean)
+                          .join("\n"),
+                      ),
+                    )
+                const dispatch = (input: {
+                  worker: Herdr.Persona & { engine: "claude" }
+                  terminalName: string
+                  activation?: string
+                  epoch?: number
+                  task: string
+                  resolveInitialPrompt?: (context?: {
+                    ackInstruction: string
+                    peerSender?: string
+                  }) => Effect.Effect<string, ToolFailure>
+                }) =>
+                  HerdrCli.runHc({
+                    worker: input.worker,
+                    terminalName: input.terminalName,
+                    sessionID,
+                    activation: input.activation,
+                    epoch: input.epoch,
+                    mode: "programming",
+                    directory: dir.path,
+                    personaRevision: HerdrInstructions.personaRevision(input.worker),
+                    resolveInitialPrompt: input.resolveInitialPrompt ?? baseline(input.worker, input.task),
+                    followupPrompt: input.task,
+                    global,
+                    processes,
+                  })
+                // Each protected sibling must stay the same live process.
+                const expectUntouched = (items: ReadonlyArray<{ address: string; pid: number }>) =>
+                  Effect.forEach(
+                    items,
+                    (item) =>
+                      Effect.gen(function* () {
+                        const now = yield* terminal(item.address)
+                        expect(now.address).toBe(item.address)
+                        expect(now.pid).toBe(item.pid)
+                        const raw = yield* hc(["get", "--json", item.address]).pipe(
+                          Effect.flatMap(AppProcess.requireSuccess),
+                        )
+                        expect(raw.stdout.toString("utf8")).toContain('"state":"live"')
+                      }),
+                    { discard: true },
+                  )
+
+                return yield* Effect.gen(function* () {
+                  const reviewerOwner = { worker: reviewer.id, activation, epoch: "3" }
+                  // Owned earlier incarnations of reviewer, one per label version, under historical and other names.
+                  const l0 = yield* seed(n1, labelsOf(reviewerOwner))
+                  const l1 = yield* seed("reviewer-l1", [...labelsOf(reviewerOwner), "opencode.mode=programming"])
+                  const l2 = yield* seed("opencode-reviewer", [
+                    ...labelsOf(reviewerOwner),
+                    `opencode.primed=t1:4242:${HerdrInstructions.personaRevision(reviewer)}`,
+                  ])
+                  const l3 = yield* seed("reviewer-l3", [...labelsOf(reviewerOwner), "opencode.protocol=v2"])
+                  yield* hc([
+                    "label",
+                    "--json",
+                    l3.address,
+                    `opencode.primed=${tokenOf(l3, reviewer)}`,
+                    `opencode.peer_ready=${tokenOf(l3, reviewer)}`,
+                  ]).pipe(Effect.flatMap(AppProcess.requireSuccess))
+                  const owned = [l0, l1, l2, l3]
+                  // Live siblings that differ from reviewer's ownership in exactly one field.
+                  const siblings = yield* Effect.forEach(
+                    [
+                      { name: "sib-session", owner: { ...reviewerOwner, session: "ses_herdr_hc_elsewhere" } },
+                      { name: "sib-worker", owner: { ...reviewerOwner, worker: "reviewer-2" } },
+                      { name: "sib-activation", owner: { ...reviewerOwner, activation: randomUUID() } },
+                      { name: "sib-no-activation", owner: { ...reviewerOwner, activation: undefined } },
+                      { name: "sib-epoch", owner: { ...reviewerOwner, epoch: "4" } },
+                      { name: "sib-no-epoch", owner: { ...reviewerOwner, epoch: undefined } },
+                      { name: "sib-epoch-zero", owner: { ...reviewerOwner, epoch: "0" } },
+                    ],
+                    (item) => seed(item.name, labelsOf(item.owner)),
+                  )
+
+                  // An over-budget persona fails before anything is listed, retired, started or sent.
+                  const oversized = {
+                    ...reviewer,
+                    rules: "R".repeat(30 * 1024),
+                    importedSkills: [
+                      yield* importSkill(setup.fs, setup.data, "huge-checklist", sizedManifest("HUGE", 40 * 1024)),
+                    ],
+                  }
+                  const overBudget = yield* dispatch({
+                    worker: reviewer,
+                    terminalName: reviewerTerminal,
+                    activation,
+                    epoch: 3,
+                    task: "TASK_OVER_BUDGET",
+                    resolveInitialPrompt: () => HerdrCli.persona(oversized, setup.storage),
+                  }).pipe(Effect.flip)
+                  expect(overBudget.message).toContain("Herdr Settings")
+                  yield* expectUntouched([...owned, ...siblings])
+                  expect(yield* gone(reviewerTerminal)).toBe(3)
+
+                  // The coordinator retires every owned incarnation by address and primes only the canonical one.
+                  expect(
+                    yield* dispatch({
+                      worker: reviewer,
+                      terminalName: reviewerTerminal,
+                      activation,
+                      epoch: 3,
+                      task: "TASK_ONE_REVIEWER",
+                    }),
+                  ).toContain("DONE_TASK_ONE_REVIEWER")
+                  expect(resolved.count).toBe(1)
+                  expect(yield* Effect.forEach(owned, (item) => gone(item.address))).toEqual([3, 3, 3, 3])
+                  yield* expectUntouched(siblings)
+                  const canonical = yield* terminal(reviewerTerminal)
+                  expect(owned.map((item) => item.address)).not.toContain(canonical.address)
+                  expect(canonical.labels["opencode.protocol"]).toBe("v2")
+                  expect(canonical.labels["opencode.primed"]).toBe(tokenOf(canonical, reviewer))
+                  expect(canonical.labels["opencode.peer_ready"]).toBe(tokenOf(canonical, reviewer))
+                  const received = yield* readText(capture)
+                  expect(received).toContain("BASELINE_REVIEWER")
+                  expect(yield* readText(`${stray}.capture`)).toBe("")
+
+                  // Dual incarnation: an owned alternate reappears beside the primed canonical terminal. It is
+                  // retired, the canonical incarnation is kept, and only the follow-up is delivered.
+                  const reappeared = yield* seed(n1, labelsOf(reviewerOwner))
+                  expect(
+                    yield* dispatch({
+                      worker: reviewer,
+                      terminalName: reviewerTerminal,
+                      activation,
+                      epoch: 3,
+                      task: "TASK_TWO_REVIEWER",
+                    }),
+                  ).toContain("DONE_TASK_TWO_REVIEWER")
+                  expect(resolved.count).toBe(2)
+                  expect(yield* gone(reappeared.address)).toBe(3)
+                  const kept = yield* terminal(reviewerTerminal)
+                  expect(kept.address).toBe(canonical.address)
+                  expect(kept.pid).toBe(canonical.pid)
+                  expect((yield* readText(capture)).slice(received.length)).toBe("TASK_TWO_REVIEWER\n")
+
+                  // A clean follow-up with no alternate resolves nothing and reads no manifest.
+                  const resolvedBefore = resolved.count
+                  const readsClean = setup.reads.length
+                  expect(
+                    yield* dispatch({
+                      worker: reviewer,
+                      terminalName: reviewerTerminal,
+                      activation,
+                      epoch: 3,
+                      task: "TASK_THREE_REVIEWER",
+                    }),
+                  ).toContain("DONE_TASK_THREE_REVIEWER")
+                  expect(resolved.count).toBe(resolvedBefore)
+                  expect(setup.reads.length).toBe(readsClean)
+                  expect((yield* terminal(reviewerTerminal)).pid).toBe(canonical.pid)
+
+                  // Optional ownership is exact: epoch 0 differs from no epoch, and an extra activation is foreign.
+                  const auditorOld = yield* seed("opencode-auditor", labelsOf({ worker: auditor.id, epoch: "0" }))
+                  const auditorSiblings = yield* Effect.forEach(
+                    [
+                      { name: "aud-no-epoch", owner: { worker: auditor.id } },
+                      { name: "aud-extra-activation", owner: { worker: auditor.id, epoch: "0", activation } },
+                    ],
+                    (item) => seed(item.name, labelsOf(item.owner)),
+                  )
+                  expect(
+                    yield* dispatch({ worker: auditor, terminalName: auditorTerminal, epoch: 0, task: "TASK_AUDITOR" }),
+                  ).toContain("DONE_TASK_AUDITOR")
+                  expect(yield* gone(auditorOld.address)).toBe(3)
+                  yield* expectUntouched(auditorSiblings)
+
+                  const scoutOld = yield* seed("opencode-scout", labelsOf({ worker: scout.id }))
+                  const scoutSiblings = yield* Effect.forEach(
+                    [
+                      { name: "scout-epoch-zero", owner: { worker: scout.id, epoch: "0" } },
+                      { name: "scout-extra-activation", owner: { worker: scout.id, activation } },
+                    ],
+                    (item) => seed(item.name, labelsOf(item.owner)),
+                  )
+                  expect(yield* dispatch({ worker: scout, terminalName: scoutTerminal, task: "TASK_SCOUT" })).toContain(
+                    "DONE_TASK_SCOUT",
+                  )
+                  expect(yield* gone(scoutOld.address)).toBe(3)
+                  yield* expectUntouched([...siblings, ...auditorSiblings, ...scoutSiblings])
+                  expect(yield* readText(`${stray}.capture`)).toBe("")
+
+                  // The session lists only its live, non-retired terminals.
+                  const listed = yield* daemon.listSession(sessionID)
+                  expect(listed.map((item) => item.name).sort()).toEqual(
+                    [
+                      reviewerTerminal,
+                      auditorTerminal,
+                      scoutTerminal,
+                      "sib-worker",
+                      "sib-activation",
+                      "sib-no-activation",
+                      "sib-epoch",
+                      "sib-no-epoch",
+                      "sib-epoch-zero",
+                      "aud-no-epoch",
+                      "aud-extra-activation",
+                      "scout-epoch-zero",
+                      "scout-extra-activation",
+                    ].sort(),
+                  )
+                }).pipe(Effect.ensuring(daemon.stop.pipe(Effect.ignore)))
+              }),
+          ),
+        ),
+      ),
+    120_000,
+  )
 })
 
 describe("HerdrSession.terminalName", () => {
@@ -1382,7 +1687,13 @@ describe.skipIf(process.platform === "win32")("HerdrCli hc priming fail-safes", 
         yield* fake.run({})
         expect(fake.calls.resolved).toBe(0)
         expect(yield* fake.sent).toBe("FAKE_TASK\n")
-        expect(yield* fake.commands).toEqual(["get opencode-fake-worker", "read t9", "send t9", "read t9"])
+        expect(yield* fake.commands).toEqual([
+          "get opencode-fake-worker",
+          `ls opencode.session=${fakeSession} opencode.worker=fake-worker`,
+          "read t9",
+          "send t9",
+          "read t9",
+        ])
       }),
     ),
   )
@@ -1432,11 +1743,12 @@ describe.skipIf(process.platform === "win32")("HerdrCli hc priming fail-safes", 
         yield* fake.run({})
         const commands = yield* fake.commands
         expect(commands[0]).toBe("get opencode-fake-worker")
-        expect(commands[1]).toStartWith("run ")
-        expect(commands[1]).toContain("opencode.protocol=v2")
-        expect(commands[1]).toContain(`opencode.session=${fakeSession}`)
-        expect(commands[1]).toContain("opencode.worker=fake-worker")
-        expect(commands.slice(2)).toEqual([
+        expect(commands[1]).toBe(`ls opencode.session=${fakeSession} opencode.worker=fake-worker`)
+        expect(commands[2]).toStartWith("run ")
+        expect(commands[2]).toContain("opencode.protocol=v2")
+        expect(commands[2]).toContain(`opencode.session=${fakeSession}`)
+        expect(commands[2]).toContain("opencode.worker=fake-worker")
+        expect(commands.slice(3)).toEqual([
           "wait t9",
           "get t9",
           "read t9",
@@ -1812,6 +2124,247 @@ describe.skipIf(process.platform === "win32")("HerdrCli hc priming fail-safes", 
           }),
       )
     }),
+  )
+
+  // Earlier incarnations of fake-worker for activation act_1 and epoch 3, listed by `hc ls` and answered per address.
+  const migrationOwner = { "opencode.activation": "act_1", "opencode.epoch": "3" }
+  const listing = (...addresses: string[]) =>
+    JSON.stringify({ terminals: addresses.map((address) => ({ address, name: null, state: "live" })) })
+  const migrationLs = `ls opencode.session=${fakeSession} opencode.worker=fake-worker opencode.activation=act_1 opencode.epoch=3`
+  const ownedAt = (address: string, extra: Record<string, string> = {}, pid = 4000) =>
+    liveTerminal(
+      { "opencode.session": fakeSession, "opencode.worker": "fake-worker", ...migrationOwner, ...extra },
+      pid,
+      address,
+    )
+
+  it.live("retires every owned earlier incarnation by address before launching, whatever its label version", () =>
+    withFakeHc(
+      {
+        "get.run": liveTerminal(ownedLabels(migrationOwner), 5151, "t9"),
+        send: admitted,
+        ls: listing("t1", "t2", "t3", "t4", "t1", "t5", "t6", "t7", "t8", "t11"),
+        // L0: ownership labels only. L1: no protocol. L2: an unprefixed v1 priming label. L3: v2 primed and ready.
+        "get.t1": ownedAt("t1"),
+        "get.t2": ownedAt("t2", { "opencode.mode": "programming" }),
+        "get.t3": ownedAt("t3", { "opencode.primed": "t3:4000:REV" }),
+        "get.t4": ownedAt("t4", {
+          "opencode.protocol": "v2",
+          "opencode.primed": "v2:t4:4000:REV",
+          "opencode.peer_ready": "v2:t4:4000:REV",
+        }),
+        // t5 has gone (default not_found); the rest are not this worker's incarnation or not live.
+        "get.t6": ownedAt("t6", { "opencode.activation": "act_2" }),
+        "get.t7": liveTerminal(
+          { "opencode.session": fakeSession, "opencode.worker": "fake-worker", "opencode.activation": "act_1" },
+          4000,
+          "t7",
+        ),
+        "get.t8": ownedAt("t8", { "opencode.epoch": "0" }),
+        "get.t11": JSON.stringify({
+          address: "t11",
+          state: "finished",
+          pid: null,
+          labels: ownedLabels(migrationOwner),
+        }),
+      },
+      (fake) =>
+        Effect.gen(function* () {
+          yield* fake.run({ activation: "act_1", epoch: 3 })
+          const commands = yield* fake.commands
+          expect(commands.slice(0, 2)).toEqual(["get opencode-fake-worker", migrationLs])
+          expect(commands.filter((command) => command.startsWith("get t"))).toEqual(
+            ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t11", "t9"].map((address) => `get ${address}`),
+          )
+          const changes = mutating(commands)
+          expect(changes.slice(0, 8)).toEqual([
+            "kill t1",
+            "rm t1",
+            "kill t2",
+            "rm t2",
+            "kill t3",
+            "rm t3",
+            "kill t4",
+            "rm t4",
+          ])
+          expect(changes[8]).toStartWith("run ")
+          expect(changes[8]).toContain("opencode.activation=act_1 opencode.epoch=3")
+          expect(changes.slice(9)).toEqual([
+            "wait t9",
+            "send t9",
+            `label --json t9 opencode.primed=v2:t9:5151:${fake.revision} opencode.peer_ready=v2:t9:5151:${fake.revision}`,
+          ])
+          expect(commands.filter((command) => /^(kill|rm) /.test(command) && !/ t[1-4]$/.test(command))).toEqual([])
+        }),
+    ),
+  )
+
+  const unlisted: ReadonlyArray<{ name: string; files: Record<string, string> }> = [
+    { name: "a non-zero exit", files: { ls: listing(), "ls.exit": "1" } },
+    { name: "malformed JSON", files: { ls: "terminals: t1" } },
+    { name: "JSON without terminals", files: { ls: "{}" } },
+  ]
+  unlisted.forEach((item) =>
+    it.live(`fails closed when hc ls returns ${item.name}`, () =>
+      Effect.gen(function* () {
+        // Unspawned, and a primed canonical terminal: neither path continues past unresolved discovery.
+        yield* withFakeHc({ ...item.files, "get.run": liveTerminal(), send: admitted }, (fake) =>
+          Effect.gen(function* () {
+            const failure = yield* fake.run({}).pipe(Effect.flip)
+            expect(failure).toBeInstanceOf(ToolFailure)
+            expect(failure.message).toContain("could not list existing terminals")
+            expect(mutating(yield* fake.commands)).toEqual([])
+            expect(yield* fake.sent).toBe("")
+          }),
+        )
+        yield* withFakeHc({ ...item.files, send: admitted }, (fake) =>
+          Effect.gen(function* () {
+            const token = `v2:t9:4242:${fake.revision}`
+            yield* fake.setGet(liveTerminal(ownedLabels({ "opencode.primed": token, "opencode.peer_ready": token })))
+            const failure = yield* fake.run({}).pipe(Effect.flip)
+            expect(failure.message).toContain("could not list existing terminals")
+            expect(fake.calls.resolved).toBe(0)
+            expect(mutating(yield* fake.commands)).toEqual([])
+          }),
+        )
+      }),
+    ),
+  )
+
+  const unverifiable: ReadonlyArray<{ name: string; files: Record<string, string>; detail?: string }> = [
+    { name: "a non-zero exit", files: { "get.t1": ownedAt("t1"), "get.t1.exit": "1" } },
+    // An exit configured without a response must not be masked as a vanished terminal.
+    { name: "a non-zero exit with no output", files: { "get.t1.exit": "1" }, detail: "hc get t1 exited 1" },
+    {
+      name: "a non-zero exit configured for every lookup",
+      files: { "get.exit": "2" },
+      detail: "hc get t1 exited 2",
+    },
+    {
+      name: "exit 3 without a not_found error",
+      files: { "get.t1": JSON.stringify({ error: { kind: "unavailable" } }), "get.t1.exit": "3" },
+    },
+    { name: "malformed JSON", files: { "get.t1": "live" } },
+    { name: "another terminal's address", files: { "get.t1": ownedAt("t2") } },
+  ]
+  unverifiable.forEach((item) =>
+    it.live(`fails closed when a listed candidate's hc get returns ${item.name}`, () =>
+      withFakeHc(
+        { ...item.files, ls: listing("t1"), "get.run": liveTerminal(ownedLabels(migrationOwner)), send: admitted },
+        (fake) =>
+          Effect.gen(function* () {
+            const failure = yield* fake.run({ activation: "act_1", epoch: 3 }).pipe(Effect.flip)
+            expect(failure).toBeInstanceOf(ToolFailure)
+            expect(failure.message).toContain("could not list existing terminals")
+            if (item.detail) expect(failure.message).toContain(item.detail)
+            expect((yield* fake.commands).slice(-1)).toEqual(["get t1"])
+            expect(mutating(yield* fake.commands)).toEqual([])
+            expect(yield* fake.sent).toBe("")
+          }),
+      ),
+    ),
+  )
+
+  it.live("skips a listed candidate whose hc get exits 3 with not_found and continues", () =>
+    withFakeHc(
+      {
+        ls: listing("t1"),
+        "get.t1": JSON.stringify({ error: { kind: "not_found", message: "no terminal" } }),
+        "get.t1.exit": "3",
+        "get.run": liveTerminal(ownedLabels(migrationOwner)),
+        send: admitted,
+      },
+      (fake) =>
+        Effect.gen(function* () {
+          yield* fake.run({ activation: "act_1", epoch: 3 })
+          const changes = mutating(yield* fake.commands)
+          expect(changes[0]).toStartWith("run ")
+          expect(changes.filter((command) => /^(kill|rm) /.test(command))).toEqual([])
+        }),
+    ),
+  )
+
+  const unretired = [
+    { name: "kill", file: "kill.t1.exit", changes: ["kill t1"] },
+    { name: "rm", file: "rm.t1.exit", changes: ["kill t1", "rm t1"] },
+  ]
+  unretired.forEach((item) =>
+    it.live(`fails closed when an owned earlier incarnation's hc ${item.name} fails`, () =>
+      withFakeHc(
+        {
+          ls: listing("t1"),
+          "get.t1": ownedAt("t1"),
+          [item.file]: "1",
+          "get.run": liveTerminal(ownedLabels(migrationOwner)),
+          send: admitted,
+        },
+        (fake) =>
+          Effect.gen(function* () {
+            const failure = yield* fake.run({ activation: "act_1", epoch: 3 }).pipe(Effect.flip)
+            expect(failure.message).toContain("could not retire the earlier terminal")
+            expect(failure.message).toContain("(t1)")
+            expect(mutating(yield* fake.commands)).toEqual(item.changes)
+            expect(yield* fake.sent).toBe("")
+            expect(yield* fake.labels).toBe("")
+          }),
+      ),
+    ),
+  )
+
+  it.live("validates the persona, retires an alternate beside a primed terminal, and sends only the follow-up", () =>
+    withFakeHc({ send: admitted, ls: listing("t9", "t1"), "get.t1": ownedAt("t1") }, (fake) =>
+      Effect.gen(function* () {
+        const token = `v2:t9:4242:${fake.revision}`
+        yield* fake.setGet(
+          liveTerminal(ownedLabels({ ...migrationOwner, "opencode.primed": token, "opencode.peer_ready": token })),
+        )
+        const overBudget = yield* fake
+          .run({
+            activation: "act_1",
+            epoch: 3,
+            resolveInitialPrompt: () => Effect.fail(new ToolFailure({ message: "OVER_BUDGET" })),
+          })
+          .pipe(Effect.flip)
+        expect(overBudget.message).toBe("OVER_BUDGET")
+        expect(yield* fake.commands).toEqual(["get opencode-fake-worker", migrationLs, "get t1"])
+        expect(yield* fake.sent).toBe("")
+
+        yield* fake.run({ activation: "act_1", epoch: 3 })
+        expect(fake.calls.resolved).toBe(2)
+        expect(mutating(yield* fake.commands)).toEqual(["kill t1", "rm t1", "send t9"])
+        expect(yield* fake.sent).toBe("FAKE_TASK\n")
+
+        // Once the alternate is gone, a clean follow-up resolves nothing.
+        yield* fake.write("ls", listing("t9"))
+        yield* fake.run({ activation: "act_1", epoch: 3 })
+        expect(fake.calls.resolved).toBe(2)
+        expect(mutating(yield* fake.commands)).toEqual(["kill t1", "rm t1", "send t9", "send t9"])
+        expect(yield* fake.sent).toBe("FAKE_TASK\nFAKE_TASK\n")
+      }),
+    ),
+  )
+
+  it.live("retries a same-name v2 baseline in place while retiring a separate owned alternate", () =>
+    withFakeHc(
+      {
+        get: liveTerminal(ownedLabels(migrationOwner)),
+        ls: listing("t9", "t1"),
+        "get.t1": ownedAt("t1", { "opencode.primed": "t1:4000:REV" }),
+        send: admitted,
+      },
+      (fake) =>
+        Effect.gen(function* () {
+          yield* fake.run({ activation: "act_1", epoch: 3 })
+          expect(fake.calls.resolved).toBe(1)
+          expect(mutating(yield* fake.commands)).toEqual([
+            "kill t1",
+            "rm t1",
+            "send t9",
+            `label --json t9 opencode.primed=v2:t9:4242:${fake.revision} opencode.peer_ready=v2:t9:4242:${fake.revision}`,
+          ])
+          expect(yield* fake.sent).toContain("FAKE_BASELINE")
+        }),
+    ),
   )
 })
 

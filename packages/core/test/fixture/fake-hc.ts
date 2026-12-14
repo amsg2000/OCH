@@ -3,10 +3,14 @@ import { chmod } from "node:fs/promises"
 import path from "node:path"
 
 // A scripted hc that records each command, so outcomes the real core rarely produces can be driven exactly.
-// `get` answers every lookup (by name or address) with the "get" file, so a replacement is simulated by changing
-// it; a successful `label` also updates that file, as the real core would. `read` answers JSON with `--json` and
-// plain text otherwise, and appends its full arguments to "read.args". A "send.hold" file keeps `send` running
-// until it is killed, so a test can cancel a send in flight; each `server` call is counted in "server".
+// `get` answers a lookup with the "get.<target>" file, otherwise (by name or address) with the "get" file, so a
+// replacement is simulated by changing it; it exits with "get.<target>.exit", otherwise "get.exit", chosen
+// independently of the response, and only a lookup with neither file nor exit configured gets exit-3 not_found;
+// a successful `label` also updates that file, as the real core would. `ls` logs its label filters and answers the
+// "ls" file (default: no terminals); `kill` and `rm` take a per-target exit from "<cmd>.<target>.exit". `read`
+// answers JSON with `--json` and plain text otherwise, and appends its full arguments to "read.args". A "send.hold"
+// file keeps `send` running until it is killed, so a test can cancel a send in flight; each `server` call is counted
+// in "server".
 export const fakeHc = String.raw`import fs from "node:fs"
 import path from "node:path"
 
@@ -17,17 +21,27 @@ const code = (name) => Number(text(name + ".exit") ?? 0)
 const [cmd, ...args] = process.argv.slice(2)
 const out = (value) => process.stdout.write(value)
 
+if (cmd === "ls") {
+  log("ls " + args.filter((arg, index) => args[index - 1] === "--label").join(" "))
+  out(text("ls") ?? JSON.stringify({ terminals: [] }) + "\n")
+  process.exit(code("ls"))
+}
+
 if (cmd === "server") {
   fs.appendFileSync(at("server"), args.join(" ") + "\n")
   out("{}\n")
 } else if (cmd === "get") {
   log("get " + args.at(-1))
-  const current = text("get")
-  if (current === undefined) {
+  // The response and the exit code are chosen independently, per target first; only a lookup with neither
+  // configured gets the default exit-3 not_found response.
+  const current = text("get." + args.at(-1)) ?? text("get")
+  const exit = text("get." + args.at(-1) + ".exit") ?? text("get.exit")
+  if (current === undefined && exit === undefined) {
     out(JSON.stringify({ error: { kind: "not_found", message: "no terminal" } }) + "\n")
     process.exit(3)
   }
-  out(current)
+  out(current ?? "")
+  process.exit(Number(exit ?? 0))
 } else if (cmd === "run") {
   log("run " + args.filter((arg, index) => args[index - 1] === "--label").join(" "))
   if (text("get.run") !== undefined) fs.copyFileSync(at("get.run"), at("get"))
@@ -82,13 +96,14 @@ if (cmd === "server") {
 } else {
   log(cmd + " " + args.at(-1))
   out("{}\n")
-  process.exit(code(cmd))
+  process.exit(Number(text(cmd + "." + args.at(-1) + ".exit") ?? code(cmd)))
 }
 `
 
 // A stateful scripted hc for several named terminals at once. "terminals.json" maps each terminal name to its
 // current incarnation; `run` creates a new address and pid, `label` updates the labels of the addressed incarnation,
-// and `send` records the payload and adds a distinctive "<WORKER>_SCREEN_DELTA_<n>" line to that terminal's screen.
+// `send` records the payload and adds a distinctive "<WORKER>_SCREEN_DELTA_<n>" line to that terminal's screen, and
+// `ls` lists the live terminals (all with `--all`) carrying every `--label K=V` it was given.
 // Every command is logged to "log.jsonl" with its full arguments, the target it named (a terminal name or address,
 // recorded even when the lookup misses) and the terminal name it resolved to.
 export const statefulFakeHc = String.raw`import fs from "node:fs"
@@ -110,6 +125,19 @@ const missing = () => {
   process.exit(3)
 }
 const admitted = { started: true, status: "idle", wait: { ended: true, reason: "status", status: "idle" } }
+
+if (cmd === "ls") {
+  const wanted = args
+    .filter((arg, index) => args[index - 1] === "--label")
+    .map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)])
+  log(wanted.map((pair) => pair.join("=")).join(" "), undefined)
+  const matching = Object.entries(state.terminals).filter(
+    ([, item]) =>
+      (args.includes("--all") || item.state === "live") && wanted.every(([key, value]) => item.labels[key] === value),
+  )
+  out(JSON.stringify({ terminals: matching.map(([name, item]) => ({ address: item.address, name, state: item.state })) }) + "\n")
+  process.exit(0)
+}
 
 if (cmd === "run") {
   const name = args[args.indexOf("--name") + 1]
