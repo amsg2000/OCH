@@ -3219,6 +3219,22 @@ export type ExperimentalHerdrSaveNoteOperation<E = never> = (
   input: ExperimentalHerdrSaveNoteInput,
 ) => Effect.Effect<ExperimentalHerdrSaveNoteOutput, E>
 
+export type ExperimentalHerdrWorkerMessageInput = {
+  readonly sessionID: Session.ID
+  readonly worker: string
+  readonly childSessionID: Session.ID
+  readonly messageID: SessionMessage.ID
+  readonly text: string
+}
+export type ExperimentalHerdrWorkerMessageOutput = {
+  readonly delivered: boolean
+  readonly duplicate: boolean
+  readonly childSessionID: Session.ID
+}
+export type ExperimentalHerdrWorkerMessageOperation<E = never> = (
+  input: ExperimentalHerdrWorkerMessageInput,
+) => Effect.Effect<ExperimentalHerdrWorkerMessageOutput, E>
+
 export type ExperimentalJobListInput = {
   readonly sessionID?: Session.ID | undefined
   readonly kind?: Job.Kind | undefined
@@ -3473,6 +3489,7 @@ export interface ExperimentalApi<E = never> {
     readonly approve: ExperimentalHerdrApproveOperation<E>
     readonly projectWorkflows: ExperimentalHerdrProjectWorkflowsOperation<E>
     readonly saveNote: ExperimentalHerdrSaveNoteOperation<E>
+    readonly workerMessage: ExperimentalHerdrWorkerMessageOperation<E>
   }
   readonly job: { readonly list: ExperimentalJobListOperation<E>; readonly cancel: ExperimentalJobCancelOperation<E> }
   readonly machine: {

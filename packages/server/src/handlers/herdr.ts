@@ -1,19 +1,23 @@
 import { HerdrWorkflowEngine } from "@opencode/core/herdr/workflow"
+import { Job } from "@opencode/core/job"
 import { KV } from "@opencode/core/kv"
 import { HerdrDaemon } from "@opencode/core/persistent-pty/herdr"
 import { Session } from "@opencode/core/session"
 import { HerdrSession } from "@opencode/core/session/herdr"
 import { HerdrCli } from "@opencode/core/tool/plugin/herdr-cli"
-import { InvalidRequestError } from "@opencode/protocol/errors"
+import { ConflictError, InvalidRequestError } from "@opencode/protocol/errors"
 import type {
   ProjectWorkflowItem,
   RenderedReport,
+  WorkerMessageResponse,
   WorkerStatus,
   WorkflowArtifacts,
   WorkflowResponse,
 } from "@opencode/protocol/groups/herdr"
+import type { Herdr } from "@opencode/schema/herdr"
 import type { HerdrWorkflow } from "@opencode/schema/herdr-workflow"
 import { Project } from "@opencode/schema/project"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import { Global } from "@opencode/util/global"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppProcess } from "@opencode/util/process"
@@ -37,6 +41,41 @@ export const makeHerdr = Effect.gen(function* () {
     : yield* AppProcess.Service.pipe(Effect.provide(LayerNode.compile(AppProcess.node)))
   const daemon = Option.isSome(global)
     ? HerdrDaemon.make(HerdrDaemon.profilePath(global.value), global.value, processes)
+    : undefined
+  // The route graph exposes Job and Session but not SessionExecution or SubagentJob, so worker replies start the
+  // child's subagent job the way SubagentJob.start does, resuming through Session. Handlers that never start a
+  // worker run without Job.
+  const jobs = yield* Effect.serviceOption(Job.Service)
+  // Jobs outlive the request that started them: fork with the server's context, not the request's.
+  const context = yield* Effect.context<never>()
+  const subagents = Option.isSome(jobs)
+    ? {
+        start: (recovery: Extract<Job.Recovery, { kind: "subagent" }>) =>
+          jobs.value
+            .start({
+              id: recovery.childSessionID,
+              type: "subagent",
+              title: recovery.description,
+              recovery,
+              background: true,
+              run: sessions.resume(recovery.childSessionID).pipe(
+                // Only an explicit caller cancel releases the child's claim. A server shutdown
+                // interrupts this job but must leave the child resumable on the next start.
+                Effect.onInterrupt(() =>
+                  jobs.value
+                    .isCancelled(recovery.childSessionID)
+                    .pipe(
+                      Effect.flatMap((cancelled) =>
+                        cancelled ? sessions.interrupt(recovery.childSessionID) : Effect.void,
+                      ),
+                    ),
+                ),
+                Effect.as(""),
+              ),
+            })
+            .pipe(Effect.setContext(context)),
+        get: (id: Session.ID) => jobs.value.get(id),
+      }
     : undefined
 
   const resolve = Effect.fn("HerdrHandler.resolve")(function* (sessionID: Session.ID) {
@@ -131,6 +170,52 @@ export const makeHerdr = Effect.gen(function* () {
       ),
     )
 
+  // The exact live native worker the reply targets: an ID from an older activation or worker epoch is stale even
+  // when a replacement child for the same role is already live.
+  const liveWorker = Effect.fn("HerdrHandler.liveWorker")(function* (input: {
+    readonly sessionID: Session.ID
+    readonly worker: Herdr.Worker
+    readonly childSessionID: Session.ID
+  }) {
+    const coordinator = yield* sessions
+      .get(input.sessionID)
+      .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+    const team = HerdrSession.membership(coordinator)
+    if (!team || team.worker)
+      return yield* new InvalidRequestError({ message: "The session is not an active Herdr coordinator." })
+    const persona = HerdrSession.profile(team).workers.find((item) => item.id === input.worker)
+    if (!persona)
+      return yield* new InvalidRequestError({ message: `The ${input.worker} is not a worker of this Herdr team.` })
+    if (persona.engine !== "opencode")
+      return yield* new InvalidRequestError({
+        message: `The ${input.worker} runs in a CLI terminal; reply to it there.`,
+      })
+    const epoch = (yield* HerdrWorkflowEngine.load(kv, coordinator.id))?.workerEpoch
+    const childID = HerdrSession.workerID(coordinator.id, input.worker, team.activation, epoch)
+    if (input.childSessionID !== childID)
+      return yield* new InvalidRequestError({
+        message: `The ${input.worker} session is no longer the live worker of this coordinator.`,
+      })
+    const child = yield* sessions.get(childID).pipe(
+      Effect.catchTag("Session.NotFoundError", () =>
+        Effect.fail(
+          new InvalidRequestError({
+            message: `The ${input.worker} has not started. Ask the coordinator to assign them a task.`,
+          }),
+        ),
+      ),
+    )
+    const member = HerdrSession.membership(child)
+    if (
+      child.parentID !== coordinator.id ||
+      member?.worker !== input.worker ||
+      member.activation !== team.activation ||
+      (member.epoch ?? 0) !== (epoch ?? 0)
+    )
+      return yield* new InvalidRequestError({ message: `The ${input.worker} session is unavailable.` })
+    return { coordinator, child, description: `Herdr ${persona.name?.trim() || input.worker}` }
+  })
+
   return {
     workflow: Effect.fn("HerdrHandler.workflow")(function* (sessionID: Session.ID) {
       const resolved = yield* resolve(sessionID)
@@ -181,6 +266,64 @@ export const makeHerdr = Effect.gen(function* () {
         }),
       )
       return yield* respond(resolved.coordinator, resolved.requiredPeers, state)
+    }),
+    workerMessage: Effect.fn("HerdrHandler.workerMessage")(function* (input: {
+      readonly sessionID: Session.ID
+      readonly worker: Herdr.Worker
+      readonly childSessionID: Session.ID
+      readonly messageID: SessionMessage.ID
+      readonly text: string
+    }) {
+      const target = yield* liveWorker(input)
+      const childID = target.child.id
+      const conflict = new ConflictError({
+        message: `Message ID conflicts with an existing durable record: ${input.messageID}`,
+        resource: input.messageID,
+      })
+      // A reply the worker already received is done: starting its job again would only run an empty turn.
+      const delivered = yield* sessions.message({ sessionID: childID, messageID: input.messageID })
+      if (delivered && delivered.type !== "synthetic") return yield* conflict
+      if (delivered)
+        return { delivered: true, duplicate: true, childSessionID: childID } satisfies WorkerMessageResponse
+      if (!subagents) return yield* Effect.die("Herdr worker replies require the Job service")
+      const unavailable = () =>
+        Effect.fail(new InvalidRequestError({ message: `The ${input.worker} session is unavailable.` }))
+      // A still-pending admission from an interrupted handoff is replayed: SessionInbox returns the first admission
+      // and the job start below reattaches the worker without losing it.
+      const inbox = yield* sessions.inbox(childID).pipe(Effect.catchTag("Session.NotFoundError", unavailable))
+      const pending = inbox.some((item) => item.id === input.messageID)
+      yield* Effect.gen(function* () {
+        const running = (yield* sessions.active).has(childID) || (yield* subagents.get(childID))?.status === "running"
+        yield* sessions
+          .synthetic({
+            id: input.messageID,
+            sessionID: childID,
+            text: input.text,
+            description: "User reply to Herdr worker",
+            metadata: {
+              herdr: {
+                from: "user",
+                to: input.worker,
+                origin: "user-reply",
+                coordinatorSessionID: target.coordinator.id,
+              },
+            },
+            resume: running,
+          })
+          .pipe(
+            Effect.catchTag("Session.NotFoundError", unavailable),
+            Effect.catchTag("Session.SyntheticConflictError", () => Effect.fail(conflict)),
+          )
+        // Starts an idle worker or joins its running job; either way the result returns to the coordinator.
+        yield* subagents.start({
+          kind: "subagent",
+          parentSessionID: target.coordinator.id,
+          childSessionID: childID,
+          agent: input.worker,
+          description: target.description,
+        })
+      }).pipe(Effect.uninterruptible)
+      return { delivered: true, duplicate: pending, childSessionID: childID } satisfies WorkerMessageResponse
     }),
     projectWorkflows: Effect.fn("HerdrHandler.projectWorkflows")(function* (input: {
       readonly projectID: Project.ID

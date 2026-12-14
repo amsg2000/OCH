@@ -294,6 +294,8 @@ import type {
   ExperimentalHerdrProjectWorkflowsOutput,
   ExperimentalHerdrSaveNoteInput,
   ExperimentalHerdrSaveNoteOutput,
+  ExperimentalHerdrWorkerMessageInput,
+  ExperimentalHerdrWorkerMessageOutput,
   ExperimentalJobListInput,
   ExperimentalJobListOutput,
   ExperimentalJobCancelInput,
@@ -1896,6 +1898,20 @@ const EndpointExperimentalHerdrSaveNote =
       }).pipe(Effect.mapError(mapClientError)),
     )
 
+const EndpointExperimentalHerdrWorkerMessage =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalHerdrWorkerMessageInput) =>
+    preserveEffect<ExperimentalHerdrWorkerMessageOutput>()(
+      raw["herdr.workerMessage"]({
+        payload: {
+          sessionID: input["sessionID"],
+          worker: input["worker"],
+          childSessionID: input["childSessionID"],
+          messageID: input["messageID"],
+          text: input["text"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalJobList = (raw: RawClient["server.experimental"]) => (input?: ExperimentalJobListInput) =>
   preserveEffect<ExperimentalJobListOutput>()(
     raw["job.list"]({
@@ -2117,6 +2133,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     approve: EndpointExperimentalHerdrApprove(raw),
     projectWorkflows: EndpointExperimentalHerdrProjectWorkflows(raw),
     saveNote: EndpointExperimentalHerdrSaveNote(raw),
+    workerMessage: EndpointExperimentalHerdrWorkerMessage(raw),
   },
   job: { list: EndpointExperimentalJobList(raw), cancel: EndpointExperimentalJobCancel(raw) },
   machine: {

@@ -298,6 +298,8 @@ import type {
   ExperimentalHerdrProjectWorkflowsOutput,
   ExperimentalHerdrSaveNoteInput,
   ExperimentalHerdrSaveNoteOutput,
+  ExperimentalHerdrWorkerMessageInput,
+  ExperimentalHerdrWorkerMessageOutput,
   ExperimentalJobListInput,
   ExperimentalJobListOutput,
   ExperimentalJobCancelInput,
@@ -1947,6 +1949,24 @@ export function make(options: ClientOptions) {
               },
               successStatus: 200,
               declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        workerMessage: (input: ExperimentalHerdrWorkerMessageInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHerdrWorkerMessageOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/herdr/worker/message`,
+              body: {
+                sessionID: input["sessionID"],
+                worker: input["worker"],
+                childSessionID: input["childSessionID"],
+                messageID: input["messageID"],
+                text: input["text"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 409],
               empty: false,
             },
             requestOptions,

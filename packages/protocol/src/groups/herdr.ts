@@ -2,9 +2,10 @@ import { Herdr } from "@opencode/schema/herdr"
 import { HerdrWorkflow } from "@opencode/schema/herdr-workflow"
 import { Project } from "@opencode/schema/project"
 import { Session } from "@opencode/schema/session"
+import { SessionMessage } from "@opencode/schema/session-message"
 import { Schema } from "effect"
 import { HttpApiEndpoint, OpenApi } from "effect/http-api"
-import { InvalidRequestError, SessionNotFoundError } from "../errors.js"
+import { ConflictError, InvalidRequestError, SessionNotFoundError } from "../errors.js"
 
 export const LiveTerminal = Schema.Struct({
   address: Schema.String,
@@ -93,6 +94,13 @@ export const ProjectWorkflowsResponse = Schema.Struct({
 }).annotate({ identifier: "Herdr.ProjectWorkflowsResponse" })
 export type ProjectWorkflowsResponse = typeof ProjectWorkflowsResponse.Type
 
+export const WorkerMessageResponse = Schema.Struct({
+  delivered: Schema.Boolean,
+  duplicate: Schema.Boolean,
+  childSessionID: Session.ID,
+}).annotate({ identifier: "Herdr.WorkerMessageResponse" })
+export type WorkerMessageResponse = typeof WorkerMessageResponse.Type
+
 /** Lives in the `server.experimental` group (see `groups/experimental.ts`). */
 export const HerdrEndpoints = [
   HttpApiEndpoint.get("herdr.workflow", "/api/experimental/herdr/workflow", {
@@ -150,6 +158,25 @@ export const HerdrEndpoints = [
       summary: "Save or delete a Herdr note",
       description:
         "Create, update, or delete a note in the Herdr workflow of a session. Notes are stored in OpenCode and may exist before any plan. Experimental: may change without compatibility guarantees.",
+      transform: (operation) => ({ ...operation, tags: ["experimental"] }),
+    }),
+  ),
+  HttpApiEndpoint.post("herdr.workerMessage", "/api/experimental/herdr/worker/message", {
+    payload: Schema.Struct({
+      sessionID: Session.ID,
+      worker: Herdr.Worker,
+      childSessionID: Session.ID,
+      messageID: SessionMessage.ID,
+      text: Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(8000)),
+    }),
+    success: WorkerMessageResponse,
+    error: [InvalidRequestError, SessionNotFoundError, ConflictError],
+  }).annotateMerge(
+    OpenApi.annotations({
+      identifier: "experimental.herdr.workerMessage",
+      summary: "Reply to a Herdr worker",
+      description:
+        "Send a user reply to the live native OpenCode worker session of a Herdr coordinator and wake it so its result returns to the coordinator. The child session ID must name the worker at the current team activation and worker epoch. Retrying a message ID is idempotent. Experimental: may change without compatibility guarantees.",
       transform: (operation) => ({ ...operation, tags: ["experimental"] }),
     }),
   ),

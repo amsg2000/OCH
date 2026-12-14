@@ -516,6 +516,8 @@ export type HerdrProjectWorkflowItem = {
   updatedAt: number
 }
 
+export type HerdrWorkerMessageResponse = { delivered: boolean; duplicate: boolean; childSessionID: SessionID }
+
 export type SessionForkBoundary =
   | { type: "before"; messageID: SessionMessageID }
   | { type: "through"; messageID: SessionMessageID }
@@ -5332,6 +5334,16 @@ export type ExperimentalHerdrSaveNoteInput = {
 }
 
 export type ExperimentalHerdrSaveNoteOutput = HerdrWorkflowResponse
+
+export type ExperimentalHerdrWorkerMessageInput = {
+  readonly sessionID: string
+  readonly worker: string
+  readonly childSessionID: string
+  readonly messageID: string
+  readonly text: string
+}
+
+export type ExperimentalHerdrWorkerMessageOutput = HerdrWorkerMessageResponse
 
 export type ExperimentalJobListInput = {
   readonly sessionID?: string | undefined
