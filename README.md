@@ -1,114 +1,70 @@
-<p align="center">
-  <a href="https://opencode.ai">
-    <picture>
-      <source srcset=".github/assets/logo-ornate-dark.svg" media="(prefers-color-scheme: dark)">
-      <source srcset=".github/assets/logo-ornate-light.svg" media="(prefers-color-scheme: light)">
-      <img src=".github/assets/logo-ornate-light.svg" alt="OpenCode logo">
-    </picture>
-  </a>
-</p>
-<p align="center">The open source AI coding agent.</p>
-<p align="center">
-  <a href="https://opencode.ai/discord"><img alt="Discord" src="https://img.shields.io/discord/1391832426048651334?style=flat-square&label=discord" /></a>
-  <a href="https://www.npmjs.com/package/@opencode/cli"><img alt="npm" src="https://img.shields.io/npm/v/@opencode/cli?style=flat-square" /></a>
-  <a href="https://github.com/anomalyco/opencode/actions/workflows/release.yml"><img alt="Build status" src="https://img.shields.io/github/actions/workflow/status/anomalyco/opencode/release.yml?style=flat-square&branch=dev" /></a>
-</p>
+<h1 align="center">OCH</h1>
+<p align="center">A desktop app for running teams of coding agents, built on OpenCode.</p>
+<p align="center">English | <a href="README.ar.md">العربية</a></p>
 
-<p align="center">
-  <a href="README.md">English</a> |
-  <a href="README.zh.md">简体中文</a> |
-  <a href="README.zht.md">繁體中文</a> |
-  <a href="README.ko.md">한국어</a> |
-  <a href="README.de.md">Deutsch</a> |
-  <a href="README.es.md">Español</a> |
-  <a href="README.fr.md">Français</a> |
-  <a href="README.it.md">Italiano</a> |
-  <a href="README.da.md">Dansk</a> |
-  <a href="README.ja.md">日本語</a> |
-  <a href="README.pl.md">Polski</a> |
-  <a href="README.ru.md">Русский</a> |
-  <a href="README.bs.md">Bosanski</a> |
-  <a href="README.ar.md">العربية</a> |
-  <a href="README.no.md">Norsk</a> |
-  <a href="README.br.md">Português (Brasil)</a> |
-  <a href="README.th.md">ไทย</a> |
-  <a href="README.tr.md">Türkçe</a> |
-  <a href="README.uk.md">Українська</a> |
-  <a href="README.bn.md">বাংলা</a> |
-  <a href="README.gr.md">Ελληνικά</a> |
-  <a href="README.vi.md">Tiếng Việt</a>
-</p>
+> [!IMPORTANT]
+> OCH is an unofficial, personal project based on [OpenCode](https://github.com/anomalyco/opencode). It is not built by the OpenCode team or the Herdr team, and it is not affiliated with or endorsed by either of them. Please don't report OCH problems to them.
 
-[![OpenCode Terminal UI](services/site/public/v1/docs/assets/lander/screenshot.png)](https://opencode.ai)
+## What it is
 
----
+OpenCode is an open source AI coding agent. OCH starts from its desktop app (version 2.4.4) and adds **Herdr teams**: one coordinator talks to you, several workers do the work, and a plan you approve keeps them on track. Workers that use a command-line tool run in [herdr-core](https://github.com/herdrdev/herdr-core), which keeps their terminals alive in the background.
 
-### Installation
+## What I added
 
-```bash
-# YOLO
-curl -fsSL https://opencode.ai/v2/install | bash
+**Agent teams**
 
-# Package managers
-npm i -g @opencode/cli@latest      # or bun/pnpm/yarn
-brew install anomalyco/tap/opencode-v2 # macOS and Linux (recommended, always up to date)
-brew install opencode              # macOS and Linux (official brew formula, updated less)
-sudo pacman -S opencode            # Arch Linux (Stable)
-paru -S opencode-beta              # Arch Linux (Latest from AUR)
-mise use -g opencode               # Any OS
-nix run github:anomalyco/opencode  # Nix
-```
+- Planning and Programming teams, plus custom teams of your own, each with its own rules, skills and models.
+- Workers that run on OpenCode models or on the command-line tools you already use: Claude Code, Antigravity, Codex, or another CLI you add.
+- Workers that message each other directly instead of passing everything through the coordinator.
+- An optional Auto mode for Claude workers. It is off by default.
 
-> [!TIP]
-> Remove versions older than 0.1.x before installing.
+**A plan with checks**
 
-### Desktop App (BETA)
+- Work is split into small packages. No package starts until the team agrees on the plan and you approve it.
+- Each package needs a report from the worker who did it and a review. It can also have an acceptance command that must pass.
+- A package that fails three times is blocked instead of being retried forever.
 
-OpenCode is also available as a desktop application. Download it from [opencode.ai/download](https://opencode.ai/download).
+**Plans and reports inside the app**
 
-| Platform              | Download                           |
-| --------------------- | ---------------------------------- |
-| macOS (Apple Silicon) | `opencode-desktop-mac-arm64.dmg`   |
-| macOS (Intel)         | `opencode-desktop-mac-x64.dmg`     |
-| Windows               | `opencode-desktop-win-x64.exe`     |
-| Linux                 | `.deb`, `.rpm`, or `.AppImage`     |
+- The plan and its reports open beside the conversation and stay up to date while the team works.
+- Files on the Home page collects each project's plans, reports and notes.
+- You can import an existing plan and its reports from a project folder.
+- You can export any of these files, or translate them with a model you choose.
+
+**The desktop app**
+
+- An Agents pane that shows the live workers and their terminals.
+- Its own name, data folder and background service, so it runs apart from a regular OpenCode install.
+- English and Arabic text for the Herdr screens.
+
+Everything else, including the agent itself, the editor, the model providers and the terminal interface, is the work of OpenCode and its contributors.
+
+## Status
+
+- This is a personal build. I use it on macOS with Apple Silicon and have not tested it on other systems.
+- There are no ready-made downloads. Local builds are not signed with an Apple certificate, so macOS may ask for Keychain access again after each update.
+- Translation with OpenCode's free models depends on their usage limits and may be refused. You can pick another model in the Herdr settings.
+
+## Build it
+
+You need macOS, [Bun](https://bun.sh) 1.4.4, Node.js, and [herdr-core](https://github.com/herdrdev/herdr-core) installed at `~/.local/bin/hc`. Set `OPENCODE_HC_BINARY` if it is somewhere else.
 
 ```bash
-# macOS (Homebrew)
-brew install --cask opencode-desktop
+bun install
+
+export OPENCODE_CHANNEL=herdr-rc
+export OPENCODE_VERSION="2.4.4-herdr.rc.$(date +%s)"
+
+(cd packages/cli && bun run build --single)
+(cd packages/desktop && bun run build && bun run pack)
 ```
 
-#### Installation Directory
+The app is written to `packages/desktop/dist/mac-arm64/OCH.app`. To use Claude Code, Antigravity or Codex as workers, install and sign in to those tools first.
 
-The install script installs OpenCode to `$HOME/.opencode/bin`.
+## Credits and licenses
 
-### Agents
+- **[OpenCode](https://github.com/anomalyco/opencode)** is the base of this project. Copyright (c) 2025 opencode, [MIT License](LICENSE). Its license and full commit history are kept in this repository. For the original project, see [opencode.ai](https://opencode.ai).
+- **[herdr-core](https://github.com/herdrdev/herdr-core)** runs the command-line workers' terminals and is bundled in the built app. [Apache License 2.0](packages/desktop/resources/herdr-core-license.txt).
+- The changes in this repository are available under the same [MIT License](LICENSE).
 
-OpenCode includes two built-in agents you can switch between with the `Tab` key.
-
-- **build** - Default, full-access agent for development work
-- **plan** - Read-only agent for analysis and code exploration
-  - Denies file edits by default
-  - Asks permission before running bash commands
-  - Ideal for exploring unfamiliar codebases or planning changes
-
-Also included is a **general** subagent for complex searches and multistep tasks.
-This is used internally and can be invoked using `@general` in messages.
-
-Learn more about [agents](https://opencode.ai/docs/agents).
-
-### Documentation
-
-For more info on how to configure OpenCode, [**head over to our docs**](https://opencode.ai/docs).
-
-### Contributing
-
-If you're interested in contributing to OpenCode, please read our [contributing docs](./CONTRIBUTING.md) before submitting a pull request.
-
-### Building on OpenCode
-
-If you are working on a project that's related to OpenCode and is using "opencode" as part of its name, for example "opencode-dashboard" or "opencode-mobile", please add a note to your README to clarify that it is not built by the OpenCode team and is not affiliated with us in any way.
-
----
-
-**Join our community** [Discord](https://discord.gg/opencode) | [X.com](https://x.com/opencode)
+OpenCode, Herdr, Claude, Antigravity, Codex and other product names and logos belong to their owners. They are used here only to say what OCH works with.
