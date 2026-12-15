@@ -17,6 +17,7 @@ import {
   type JSX,
 } from "solid-js"
 import { createStore } from "solid-js/store"
+import { HerdrArtifactViewer, type HerdrArtifactTarget } from "@/herdr/artifact-viewer"
 import { resolveProjectDirectory } from "@/herdr/project-route"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
@@ -46,6 +47,8 @@ type Load<T> =
 
 // As long as the request queue waits for response headers. The queue does not limit the body, so this covers both.
 const NOTE_SAVE_TIMEOUT_MS = 60_000
+
+const fileAction = "rounded-[4px] text-start enabled:hover:text-v2-text-text-base enabled:hover:underline"
 
 const card = "flex min-w-0 flex-col gap-3 rounded-lg border border-v2-border-border-base p-3"
 
@@ -121,7 +124,7 @@ function ProjectScreen(props: { scope: ProjectScope }) {
             }
           >
             <ProjectSessions scope={props.scope} directory={directory()} />
-            <ProjectFiles scope={props.scope} />
+            <ProjectFiles scope={props.scope} directory={directory()} />
           </Show>
         </div>
       </div>
@@ -198,7 +201,7 @@ function ProjectSessions(props: { scope: ProjectScope; directory: string | undef
   )
 }
 
-function ProjectFiles(props: { scope: ProjectScope }) {
+function ProjectFiles(props: { scope: ProjectScope; directory: string | undefined }) {
   const sdk = useServerSDK()
   const language = useLanguage()
 
@@ -224,7 +227,7 @@ function ProjectFiles(props: { scope: ProjectScope }) {
             each={items()}
             fallback={<p class="text-v2-text-text-muted">{language.t("herdr.project.files.empty")}</p>}
           >
-            {(item) => <CoordinatorFiles item={item} />}
+            {(item) => <CoordinatorFiles item={item} projectDirectory={props.directory ?? item.directory} />}
           </For>
         )}
       </LoadView>
@@ -232,13 +235,15 @@ function ProjectFiles(props: { scope: ProjectScope }) {
   )
 }
 
-function CoordinatorFiles(props: { item: HerdrProjectWorkflowItem }) {
+function CoordinatorFiles(props: { item: HerdrProjectWorkflowItem; projectDirectory: string }) {
   const server = useServer()
   const sdk = useServerSDK()
   const language = useLanguage()
   // The open editor and the note it edits; a new note has none.
   const [editor, setEditor] = createSignal<{ readonly note?: Note }>()
   const [problems, setProblems] = createSignal<readonly SaveProblem[]>([])
+  // The viewer keeps the response it was opened on.
+  const [viewing, setViewing] = createSignal<{ workflow: HerdrWorkflowResponse; target: HerdrArtifactTarget }>()
 
   const openEditor = (note?: Note) => {
     setProblems([])
@@ -248,6 +253,18 @@ function CoordinatorFiles(props: { item: HerdrProjectWorkflowItem }) {
   const workflow = createLoad((signal) =>
     sdk.api.experimental.herdr.workflow({ sessionID: props.item.sessionID }, { signal }),
   )
+
+  const loaded = () => {
+    const state = workflow.state()
+
+    return state.status === "ready" ? state.value : undefined
+  }
+
+  const view = (target: HerdrArtifactTarget) => {
+    const current = loaded()
+
+    if (current) setViewing({ workflow: current, target })
+  }
 
   // A response carries every note saved before it, so saves run one at a time, also when Cancel closed the editor of an
   // earlier one: sent together, a late response would replace the list with an older one.
@@ -289,7 +306,14 @@ function CoordinatorFiles(props: { item: HerdrProjectWorkflowItem }) {
       </h3>
       <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-v2-text-text-muted">
         <Show when={props.item.hasPlan}>
-          <span data-slot="herdr-project-plan" class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-slot="herdr-project-plan"
+            data-action="herdr-view-plan"
+            class={`flex flex-wrap items-center gap-2 ${fileAction}`}
+            disabled={!loaded()?.hasPlan || !loaded()?.artifacts.plan}
+            onClick={() => view({ kind: "plan" })}
+          >
             <span class="text-v2-text-text-base">{language.t("herdr.project.plan")}</span>
             <span>{language.t(props.item.approved ? "herdr.workflow.locked" : "herdr.workflow.draft")}</span>
             <span>
@@ -298,11 +322,18 @@ function CoordinatorFiles(props: { item: HerdrProjectWorkflowItem }) {
                 total: props.item.packagesTotal,
               })}
             </span>
-          </span>
+          </button>
         </Show>
-        <span data-slot="herdr-project-reports">
+        <button
+          type="button"
+          data-slot="herdr-project-reports"
+          data-action="herdr-view-reports"
+          class={fileAction}
+          disabled={!loaded()?.artifacts.reports.length}
+          onClick={() => view({ kind: "report" })}
+        >
           {language.plural("herdr.project.reports", props.item.reportCount)}
-        </span>
+        </button>
       </div>
       <LoadView load={workflow} failed={language.t("herdr.project.notes.failed")}>
         {(current) => (
@@ -322,9 +353,17 @@ function CoordinatorFiles(props: { item: HerdrProjectWorkflowItem }) {
               {(note) => (
                 <div data-slot="herdr-project-note" class="flex min-w-0 items-start justify-between gap-2">
                   <div class="min-w-0 flex-1">
-                    <div dir="auto" class="break-words">
+                    <button
+                      type="button"
+                      dir="auto"
+                      data-action="herdr-view-note"
+                      aria-label={language.t("herdr.viewer.openNamed", { title: note.title })}
+                      class={`block max-w-full break-words ${fileAction}`}
+                      disabled={!current().artifacts.notes.some((item) => item.id === note.id)}
+                      onClick={() => view({ kind: "note", id: note.id })}
+                    >
                       {note.title}
-                    </div>
+                    </button>
                     <div dir="auto" class="whitespace-pre-wrap break-words text-v2-text-text-muted">
                       {note.content}
                     </div>
@@ -368,6 +407,16 @@ function CoordinatorFiles(props: { item: HerdrProjectWorkflowItem }) {
           </div>
         )}
       </LoadView>
+      <Show when={viewing()} keyed>
+        {(open) => (
+          <HerdrArtifactViewer
+            workflow={open.workflow}
+            target={open.target}
+            projectDirectory={props.projectDirectory}
+            onClose={() => setViewing(undefined)}
+          />
+        )}
+      </Show>
     </article>
   )
 }
