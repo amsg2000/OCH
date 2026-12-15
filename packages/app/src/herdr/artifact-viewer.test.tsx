@@ -1,9 +1,16 @@
-import type { HerdrWorkflowResponse, SessionInfo } from "@opencode/client/promise"
+import type {
+  ExperimentalHerdrTranslateInput,
+  HerdrTranslateResponse,
+  HerdrWorkflowResponse,
+  SessionInfo,
+} from "@opencode/client/promise"
+import { OpenCode } from "@opencode/client/promise"
 import { createMemoryHistory, MemoryRouter } from "@solidjs/router"
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
 import { createRequire } from "node:module"
-import { createComponent, createRoot, createSignal, type Component } from "solid-js"
+import { createComponent, createContext, createRoot, createSignal, Show, useContext, type Component } from "solid-js"
 import { render } from "solid-js/web"
+import { createRequestQueue } from "@/runtime/server/request-queue"
 import { projectHref } from "./project-route"
 
 // Bun does not compile Solid JSX. Compile the real components with the same presets as Vite.
@@ -42,9 +49,15 @@ const calls = {
   toasts: new Array<ToastInput>(),
   commands: new Array<string>(),
   pluginErrors: new Array<string>(),
+  translate: new Array<{ input: ExperimentalHerdrTranslateInput; signal: AbortSignal | undefined }>(),
 }
 
 let workflow: HerdrWorkflowResponse
+
+const model = { providerID: "opencode", id: "free-model" }
+
+/** How the server answers a translation. It ignores the abort signal, like a response already on its way. */
+let answer: (input: ExperimentalHerdrTranslateInput) => Promise<HerdrTranslateResponse>
 
 const directory = "/repos/git"
 
@@ -59,6 +72,9 @@ const session: SessionInfo = {
   metadata: { herdr: { settings: {}, mode: "programming" } },
 }
 
+// The Project page lists two coordinators, neither of them the session of the workflow bar.
+const coordinators = ["ses_page_first", "ses_page_second"]
+
 const server = {
   key: "local",
   ctx: {
@@ -69,22 +85,25 @@ const server = {
         experimental: {
           herdr: {
             projectWorkflows: async () => ({
-              items: [
-                {
-                  sessionID: session.id,
-                  title: session.title,
-                  directory,
-                  hasPlan: workflow.hasPlan,
-                  approved: false,
-                  packagesDone: 0,
-                  packagesTotal: 2,
-                  reportCount: 2,
-                  noteCount: 1,
-                  updatedAt: 1,
-                },
-              ],
+              items: coordinators.map((sessionID) => ({
+                sessionID,
+                title: sessionID,
+                directory,
+                hasPlan: workflow.hasPlan,
+                approved: false,
+                packagesDone: 0,
+                packagesTotal: 2,
+                reportCount: 2,
+                noteCount: 1,
+                updatedAt: 1,
+              })),
             }),
             workflow: async () => workflow,
+            translate: (input: ExperimentalHerdrTranslateInput, options?: { readonly signal?: AbortSignal }) => {
+              calls.translate.push({ input, signal: options?.signal })
+
+              return answer(input)
+            },
           },
         },
       },
@@ -92,9 +111,14 @@ const server = {
   },
 }
 
+const ServerContext = createContext(server)
+
 // The server connection, the tab strip, the command list and the toast region need a connected app runtime. The
 // dialog stack, the viewer, the Project page and the workflow bar are the real ones.
-mock.module("@/runtime/server/current", () => ({ useServer: () => server, useData: () => undefined }))
+mock.module("@/runtime/server/current", () => ({
+  useServer: () => useContext(ServerContext),
+  useData: () => undefined,
+}))
 
 const tabs = await import("@/shell/tabs/tabs")
 
@@ -169,9 +193,9 @@ mock.module("@/runtime/plugin/host", () => ({
   }),
 }))
 
-const { DialogProvider } = await import("@opencode/ui/context/dialog")
+const { DialogProvider, useDialog } = await import("@opencode/ui/context/dialog")
 
-const { LanguageProvider } = await import("@/runtime/i18n/language")
+const { LanguageProvider, loadLocaleDict } = await import("@/runtime/i18n/language")
 
 const { PlatformProvider } = await import("@/runtime/platform/platform")
 
@@ -256,6 +280,8 @@ const notesOnly: HerdrWorkflowResponse = {
   artifacts: { reports: [], notes: full.artifacts.notes },
 }
 
+const translated = (targetLanguage: string) => `# ${targetLanguage}\n\nخطة`
+
 const disposers: (() => void)[] = []
 
 beforeEach(() => {
@@ -264,6 +290,8 @@ beforeEach(() => {
   calls.toasts.length = 0
   calls.commands.length = 0
   calls.pluginErrors.length = 0
+  calls.translate.length = 0
+  answer = async (input) => ({ translated: translated(input.targetLanguage), model })
   setNarrow(false)
   workflow = withNotes
 })
@@ -274,7 +302,7 @@ afterEach(() => {
 })
 
 /** `save` answers the native dialog; without it the platform has none, as on the web. */
-function mount(content: Component, save?: () => Promise<boolean>) {
+function mount(content: Component, save?: () => Promise<boolean>, locale: "en" | "ar" = "en") {
   const saveFile = async (options: SaveOptions, text: string) => {
     calls.saveFile.push({ options, content: text })
 
@@ -295,7 +323,7 @@ function mount(content: Component, save?: () => Promise<boolean>) {
           },
           get children() {
             return createComponent(LanguageProvider, {
-              locale: "en",
+              locale,
               get children() {
                 return createComponent(SettingsProvider, {
                   get children() {
@@ -323,8 +351,23 @@ const openPage = (save?: () => Promise<boolean>) => {
 
 const openPanel = (save?: () => Promise<boolean>) => mount(() => createComponent(HerdrWorkflowPanel, { session }), save)
 
-const openViewer = async (source: HerdrWorkflowResponse, save?: () => Promise<boolean>, root = directory) => {
-  mount(() => createComponent(HerdrArtifactViewer, { workflow: source, projectDirectory: root, onClose() {} }), save)
+const openViewer = async (
+  source: HerdrWorkflowResponse,
+  save?: () => Promise<boolean>,
+  root = directory,
+  locale: "en" | "ar" = "en",
+) => {
+  mount(
+    () =>
+      createComponent(HerdrArtifactViewer, {
+        sessionID: "ses_viewer",
+        workflow: source,
+        projectDirectory: root,
+        onClose() {},
+      }),
+    save,
+    locale,
+  )
   await until(() => markdown() !== undefined)
 }
 
@@ -357,10 +400,65 @@ async function until(check: () => boolean) {
 // Every fake answers in microtasks, so one macrotask later an answer has fully arrived.
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
-const openFrom = async (action: string) => {
-  await until(() => buttons(action).length > 0)
-  click(action)
+const openFrom = async (action: string, index = 0) => {
+  await until(() => buttons(action).length > index)
+  click(action, index)
   await until(() => markdown() !== undefined)
+}
+
+const slot = (name: string) => document.querySelector(`[data-slot="${name}"]`)?.textContent ?? undefined
+
+const translateError = () => document.querySelector('[data-slot="herdr-translate-error"][role="alert"]')?.textContent
+
+const translateButton = () => document.querySelector<HTMLButtonElement>('[data-action="herdr-translate"]')
+
+const translating = () => translateButton()?.querySelector('[data-component="loader-v2"]') != null
+
+const languageSelect = () =>
+  document.querySelector<HTMLElement>('[data-action="herdr-translate-target"] [data-component="select-v2"]')
+
+/** Moves the closed language list to its next entry, as the arrow key does. */
+const nextLanguage = () => {
+  const trigger = languageSelect()
+
+  if (!trigger) throw new Error("The language list is missing")
+  trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }))
+}
+
+const translate = async () => {
+  click("herdr-translate")
+  await until(() => slot("herdr-translate-model") !== undefined)
+}
+
+/** Keeps every translation waiting until the test answers it. */
+const holdTranslations = () => {
+  const held = new Array<PromiseWithResolvers<HerdrTranslateResponse>>()
+
+  answer = () => {
+    const next = Promise.withResolvers<HerdrTranslateResponse>()
+    held.push(next)
+
+    return next.promise
+  }
+
+  return held
+}
+
+/** The rejection the real client makes of the server's error response. */
+const rejectTranslation = (message: string) => {
+  const client = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: Object.assign(
+      async () =>
+        new Response(`{"_tag":"InvalidRequestError","message":${JSON.stringify(message)}}`, {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        }),
+      { preconnect: () => {} },
+    ),
+  })
+
+  answer = (input) => client.experimental.herdr.translate(input)
 }
 
 describe("Herdr artifact viewer", () => {
@@ -553,5 +651,313 @@ describe("Herdr workflow bar", () => {
     expect(buttons("herdr-viewer-plan")).toHaveLength(0)
     expect(document.body.textContent).not.toContain("Herdr Plan")
     expect(document.body.textContent).not.toContain("Waiting for")
+  })
+})
+
+// The first two languages of the list, under the names the server gets: never the app's own keys "zh" and "zht".
+const chinese = "简体中文"
+
+const traditional = "繁體中文"
+
+describe("Herdr translation", () => {
+  const references = [
+    { kind: "plan", contentHash: "p" },
+    { kind: "report", reportID: "1.1.1.1#2", contentHash: "r2" },
+    { kind: "note", noteID: "N-1", contentHash: "n" },
+  ] as const
+
+  test.each([
+    ["the workflow bar", session.id, openPanel, "herdr-workflow-view", 0],
+    ["the second coordinator of the Project page", "ses_page_second", openPage, "herdr-view-plan", 1],
+  ] as const)("%s translates its own coordinator's exact files", async (_name, sessionID, open, action, index) => {
+    open()
+    await openFrom(action, index)
+    nextLanguage()
+    await translate()
+
+    // The second round of the first package: neither the newest report nor the first.
+    click("herdr-viewer-report", 1)
+    expect(markdown()).toBe(files.passed)
+    await translate()
+
+    click("herdr-viewer-note")
+    expect(markdown()).toBe(files.note)
+    await translate()
+
+    expect(calls.translate.map((call) => call.input)).toEqual(
+      references.map((artifact) => ({ sessionID, artifact, targetLanguage: chinese })),
+    )
+  })
+
+  test("over another dialog, it still translates on the server of the page that opened it", async () => {
+    const requests = new Array<string>()
+
+    const translateElsewhere = async (input: ExperimentalHerdrTranslateInput) => {
+      requests.push(input.sessionID)
+
+      return { translated: translated(input.targetLanguage), model }
+    }
+
+    const remote = {
+      ...server,
+      ctx: {
+        ...server.ctx,
+        sdk: {
+          api: {
+            ...server.ctx.sdk.api,
+            experimental: {
+              herdr: { ...server.ctx.sdk.api.experimental.herdr, translate: translateElsewhere },
+            },
+          },
+        },
+      },
+    }
+
+    const [open, setOpen] = createSignal(false)
+
+    mount(() => {
+      void useDialog().show(() => document.createTextNode("The dialog below"))
+
+      return createComponent(ServerContext.Provider, {
+        value: remote,
+        get children() {
+          return createComponent(Show, {
+            keyed: true,
+            get when() {
+              return open()
+            },
+            get children() {
+              return createComponent(HerdrArtifactViewer, {
+                sessionID: "ses_remote",
+                workflow: full,
+                projectDirectory: directory,
+                onClose() {},
+              })
+            },
+          })
+        },
+      })
+    })
+    await until(() => document.body.textContent?.includes("The dialog below") === true)
+    setOpen(true)
+    await until(() => markdown() !== undefined)
+    nextLanguage()
+    await translate()
+
+    expect(requests).toEqual(["ses_remote"])
+    expect(calls.translate).toEqual([])
+  })
+
+  test("an English app picks no language, and translates to the one the reader picks, also in the next file", async () => {
+    await openViewer(full)
+
+    expect(languageSelect()?.textContent).toBe("Choose a language")
+    expect(languageSelect()?.getAttribute("aria-label")).toBe("Translate to")
+    expect(translateButton()?.disabled).toBe(true)
+
+    nextLanguage()
+    expect(languageSelect()?.textContent).toBe(chinese)
+    await translate()
+
+    nextLanguage()
+    expect(languageSelect()?.textContent).toBe(traditional)
+    expect(markdown()).toBe(files.plan)
+    await translate()
+
+    click("herdr-viewer-note")
+    expect(languageSelect()?.textContent).toBe(traditional)
+    await translate()
+
+    expect(calls.translate.map((call) => [call.input.artifact.kind, call.input.targetLanguage])).toEqual([
+      ["plan", chinese],
+      ["plan", traditional],
+      ["note", traditional],
+    ])
+  })
+
+  test("an Arabic app starts with Arabic picked", async () => {
+    await loadLocaleDict("ar")
+    await openViewer(full, undefined, directory, "ar")
+
+    expect(languageSelect()?.textContent).toBe("العربية")
+    expect(translateButton()?.disabled).toBe(false)
+    expect(translateButton()?.textContent).toBe("ترجمة")
+
+    await translate()
+    expect(calls.translate.map((call) => call.input.targetLanguage)).toEqual(["العربية"])
+  })
+
+  test("shows the translation and its model, exports the English original, and switches back to it", async () => {
+    await openViewer(full, async () => true)
+    nextLanguage()
+    await translate()
+
+    expect(markdown()).toBe(translated(chinese))
+    expect(slot("herdr-translate-model")).toBe("Translated with opencode/free-model")
+
+    click("herdr-export")
+    await until(() => calls.toasts.length > 0)
+    expect(markdown()).toBe(translated(chinese))
+    expect(calls.saveFile.map((call) => call.content)).toEqual([files.plan])
+
+    expect(buttons("herdr-translate-view")[0]?.textContent).toBe("Show original English")
+    click("herdr-translate-view")
+    expect(markdown()).toBe(files.plan)
+    expect(slot("herdr-translate-model")).toBeUndefined()
+
+    expect(buttons("herdr-translate-view")[0]?.textContent).toBe("Show translation")
+    click("herdr-translate-view")
+    expect(markdown()).toBe(translated(chinese))
+    expect(calls.translate).toHaveLength(1)
+  })
+
+  test("a second click while it translates sends nothing", async () => {
+    const held = holdTranslations()
+    await openViewer(full)
+    nextLanguage()
+    click("herdr-translate")
+
+    expect(translating()).toBe(true)
+    expect(translateButton()?.disabled).toBe(true)
+    expect(markdown()).toBe(files.plan)
+    translateButton()?.click()
+    expect(calls.translate).toHaveLength(1)
+
+    held[0]?.resolve({ translated: "done", model })
+    await until(() => markdown() === "done")
+    expect(translating()).toBe(false)
+  })
+
+  test.each([
+    ["a stale revision", "The Herdr plan changed since it was read. Reload it and translate again."],
+    ["no free model", "No free OpenCode model is available for translation."],
+  ])("%s shows the server's reason over the original, and the next try works", async (_name, message) => {
+    rejectTranslation(message)
+    await openViewer(full)
+    nextLanguage()
+    click("herdr-translate")
+    await until(() => translateError() !== undefined)
+
+    expect(translateError()).toBe(message)
+    expect(markdown()).toBe(files.plan)
+    expect(slot("herdr-translate-model")).toBeUndefined()
+
+    answer = async () => ({ translated: "done", model })
+    await translate()
+    expect(markdown()).toBe("done")
+    expect(translateError()).toBeUndefined()
+  })
+
+  test("a server that never answers in time shows the localized timeout, and the next try works", async () => {
+    // The app's real request queue, with a shorter wait for the response headers.
+    const queue = createRequestQueue({
+      fetch: Object.assign(
+        (resource: RequestInfo | URL) =>
+          new Promise<Response>((_, reject) => {
+            if (!(resource instanceof Request)) return reject(new Error("The queue sends a Request"))
+
+            resource.signal.addEventListener("abort", () => reject(resource.signal.reason), { once: true })
+          }),
+        { preconnect: () => {} },
+      ),
+      headersTimeoutMs: 10,
+    })
+
+    disposers.push(queue.dispose)
+
+    const client = OpenCode.make({ baseUrl: "http://opencode.local", fetch: queue.fetch })
+
+    answer = (input) => client.experimental.herdr.translate(input)
+    await loadLocaleDict("ar")
+    await openViewer(full, undefined, directory, "ar")
+    click("herdr-translate")
+    await until(() => translateError() !== undefined)
+
+    expect(translateError()).toBe("استغرقت الترجمة وقتًا طويلًا. حاول مرة أخرى.")
+    expect(markdown()).toBe(files.plan)
+    expect(translateButton()?.disabled).toBe(false)
+
+    answer = async () => ({ translated: "done", model })
+    await translate()
+    expect(markdown()).toBe("done")
+    expect(translateError()).toBeUndefined()
+  })
+
+  const late = [
+    [
+      "success",
+      (call: PromiseWithResolvers<HerdrTranslateResponse> | undefined) => call?.resolve({ translated: "late", model }),
+    ],
+    [
+      "rejection",
+      (call: PromiseWithResolvers<HerdrTranslateResponse> | undefined) => call?.reject(new Error("late failure")),
+    ],
+  ] as const
+
+  test.each(late)("a late %s of the previous file never reaches the next one", async (_name, finish) => {
+    const held = holdTranslations()
+    await openViewer(full)
+    nextLanguage()
+    click("herdr-translate")
+    expect(calls.translate[0]?.signal?.aborted).toBe(false)
+
+    click("herdr-viewer-note")
+    expect(calls.translate[0]?.signal?.aborted).toBe(true)
+    expect(translating()).toBe(false)
+
+    click("herdr-translate")
+    finish(held[0])
+    await settle()
+    expect(calls.translate[1]?.signal?.aborted).toBe(false)
+    expect(translating()).toBe(true)
+    expect(markdown()).toBe(files.note)
+    expect(translateError()).toBeUndefined()
+
+    held[1]?.resolve({ translated: "second", model })
+    await until(() => markdown() === "second")
+  })
+
+  test.each(late)("a late %s in the previous language never replaces the one shown", async (_name, finish) => {
+    const held = holdTranslations()
+    await openViewer(full)
+    nextLanguage()
+    click("herdr-translate")
+
+    nextLanguage()
+    expect(calls.translate[0]?.signal?.aborted).toBe(true)
+
+    click("herdr-translate")
+    held[1]?.resolve({ translated: "second", model })
+    await until(() => markdown() === "second")
+
+    finish(held[0])
+    await settle()
+    expect(markdown()).toBe("second")
+    expect(translateError()).toBeUndefined()
+    expect(calls.translate.map((call) => call.input.targetLanguage)).toEqual([chinese, traditional])
+  })
+
+  test.each(late)("closing the viewer aborts, and a late %s never shows in the next one", async (_name, finish) => {
+    const held = holdTranslations()
+    openPanel()
+    await openFrom("herdr-workflow-view")
+    nextLanguage()
+    click("herdr-translate")
+
+    document.querySelector<HTMLElement>('[data-slot="dialog-close-button"]')?.click()
+    await until(() => markdown() === undefined)
+    expect(calls.translate[0]?.signal?.aborted).toBe(true)
+
+    await openFrom("herdr-workflow-view")
+    nextLanguage()
+    click("herdr-translate")
+    finish(held[0])
+    await settle()
+    expect(translating()).toBe(true)
+    expect(markdown()).toBe(files.plan)
+    expect(translateError()).toBeUndefined()
+
+    held[1]?.resolve({ translated: "second", model })
+    await until(() => markdown() === "second")
   })
 })

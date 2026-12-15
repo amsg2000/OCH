@@ -410,6 +410,7 @@ function CoordinatorFiles(props: { item: HerdrProjectWorkflowItem; projectDirect
       <Show when={viewing()} keyed>
         {(open) => (
           <HerdrArtifactViewer
+            sessionID={props.item.sessionID}
             workflow={open.workflow}
             target={open.target}
             projectDirectory={props.projectDirectory}

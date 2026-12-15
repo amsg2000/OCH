@@ -1,13 +1,30 @@
-import type { HerdrRenderedReport, HerdrWorkflowResponse } from "@opencode/client/promise"
+import {
+  ClientError,
+  type HerdrRenderedReport,
+  type HerdrTranslateResponse,
+  type HerdrWorkflowResponse,
+} from "@opencode/client/promise"
 import { Badge } from "@opencode/ui/badge"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
+import { Loader } from "@opencode/ui/loader"
+import { Select } from "@opencode/ui/select"
 import { uuid } from "@opencode/util/uuid"
-import { createMemo, For, onCleanup, onMount, Show, type JSX } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, onMount, Show, untrack, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
-import { useLanguage } from "@/runtime/i18n/language"
+import {
+  createArtifactTranslationState,
+  selectArtifactTranslationView,
+  transitionArtifactTranslation,
+  type ArtifactReference,
+  type ArtifactTranslationEffect,
+  type ArtifactTranslationEvent,
+} from "@/herdr/artifact-translation-machine"
+import { useLanguage, type Locale } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
+import type { ServerApi } from "@/runtime/server/api"
+import { useServerSDK } from "@/runtime/server/client"
 import { errorMessage } from "@/shell/layout/helpers"
 import { showToast } from "@/shell/notifications/toast"
 
@@ -18,16 +35,20 @@ export type HerdrArtifactTarget = { readonly kind: "plan" | "report" | "note"; r
 
 type Artifact = {
   readonly key: string
-  readonly kind: HerdrArtifactTarget["kind"]
-  readonly id?: string
   readonly title: string
   readonly fileName: string
   /** The server's canonical bytes: shown and exported as they are. */
   readonly markdown: string
+  /** Names this revision, so a translation never reads a newer one. */
+  readonly contentHash: string
   readonly report?: HerdrRenderedReport
-}
+} & ({ readonly kind: "plan"; readonly id?: undefined } | { readonly kind: "report" | "note"; readonly id: string })
+
+type TranslateRequest = ServerApi["experimental"]["herdr"]["translate"]
 
 type ViewerProps = {
+  /** The coordinator the workflow belongs to. */
+  sessionID: string
   workflow: ArtifactSource
   projectDirectory: string
   target?: HerdrArtifactTarget
@@ -39,6 +60,9 @@ type ViewerProps = {
  */
 export function HerdrArtifactViewer(props: ViewerProps & { onClose: () => void }) {
   const dialog = useDialog()
+  // Read here, not in the dialog: over another dialog, the content renders under that dialog's owner, not this one.
+  const server = useServerSDK()
+  const translate: TranslateRequest = (input, options) => server.api.experimental.herdr.translate(input, options)
   const id = uuid()
   // The dialog opens a moment later. One whose owner is gone by then must not open.
   const opening = new AbortController()
@@ -46,7 +70,13 @@ export function HerdrArtifactViewer(props: ViewerProps & { onClose: () => void }
   onMount(() => {
     void dialog.show(
       () => (
-        <ArtifactDialog workflow={props.workflow} projectDirectory={props.projectDirectory} target={props.target} />
+        <ArtifactDialog
+          sessionID={props.sessionID}
+          workflow={props.workflow}
+          projectDirectory={props.projectDirectory}
+          target={props.target}
+          translate={translate}
+        />
       ),
       () => props.onClose(),
       id,
@@ -62,13 +92,19 @@ export function HerdrArtifactViewer(props: ViewerProps & { onClose: () => void }
   return null
 }
 
-function ArtifactDialog(props: ViewerProps) {
+function ArtifactDialog(props: ViewerProps & { translate: TranslateRequest }) {
   const language = useLanguage()
   const platform = usePlatform()
   const artifacts = createMemo(() => listArtifacts(props.workflow))
 
-  const [state, setState] = createStore<{ selected: string | undefined; exporting: boolean }>({
+  const [state, setState] = createStore<{
+    selected: string | undefined
+    /** The language to translate into. The reader's choice stays while they move between files. */
+    target: Locale | undefined
+    exporting: boolean
+  }>({
     selected: findTarget(artifacts(), props.target)?.key,
+    target: untrack(() => (language.locale() === "en" ? undefined : language.locale())),
     exporting: false,
   })
 
@@ -77,6 +113,39 @@ function ArtifactDialog(props: ViewerProps) {
   const reports = () => artifacts().filter((item) => item.kind === "report")
   const notes = () => artifacts().filter((item) => item.kind === "note")
 
+  const translation = createArtifactTranslation((input, signal) =>
+    props.translate({ sessionID: props.sessionID, ...input }, { signal }),
+  )
+
+  // The stored files are English, so English is never a target.
+  const targets = createMemo(() =>
+    language.locales.flatMap((locale) => (locale === "en" ? [] : [{ value: locale, label: language.label(locale) }])),
+  )
+
+  const select = (artifact: Artifact) => {
+    translation.dispatch({ type: "artifact.changed", artifactKey: artifact.key })
+    setState("selected", artifact.key)
+  }
+
+  const setTarget = (target: Locale) => {
+    translation.dispatch({ type: "language.changed", targetLanguage: language.label(target) })
+    setState("target", target)
+  }
+
+  const translateSelected = () => {
+    const artifact = selected()
+
+    if (!artifact || !state.target) return
+
+    translation.dispatch({
+      type: "translate.requested",
+      artifactKey: artifact.key,
+      artifact: artifactReference(artifact),
+      targetLanguage: language.label(state.target),
+    })
+  }
+
+  // Always the stored English text, also while its translation is on the screen.
   const exportSelected = async () => {
     const artifact = selected()
 
@@ -108,7 +177,7 @@ function ArtifactDialog(props: ViewerProps) {
       data-action={`herdr-viewer-${item.kind}`}
       aria-current={selected() === item ? "true" : undefined}
       class="flex min-h-7 w-full min-w-0 shrink-0 items-center gap-2 rounded-[6px] px-1.5 py-1 text-start text-v2-text-text-muted hover:bg-v2-background-bg-layer-01 hover:text-v2-text-text-base aria-[current]:bg-v2-background-bg-layer-02 aria-[current]:text-v2-text-text-base"
-      onClick={() => setState("selected", item.key)}
+      onClick={() => select(item)}
     >
       {label}
     </button>
@@ -161,36 +230,110 @@ function ArtifactDialog(props: ViewerProps) {
             fallback={<p class="text-v2-text-text-muted">{language.t("herdr.viewer.empty")}</p>}
           >
             {(artifact) => (
-              // The report's header scrolls with its text: pinned, its long hash would fill a short window.
-              <section data-scrollable class="min-h-16 min-w-0 flex-1 overflow-y-auto sm:min-h-0">
-                <Show when={artifact.report}>
-                  {(report) => (
-                    <div data-slot="herdr-viewer-report" class="mb-2 flex min-w-0 flex-wrap items-center gap-2">
-                      <bdi class="font-medium">{report().packageID}</bdi>
-                      <ReportStatus report={report()} />
-                      <Show when={report().revisionHash}>
-                        {(hash) => (
-                          <span class="min-w-0 break-all text-v2-text-text-muted">
-                            {language.t("herdr.viewer.revision", { hash: hash() })}
-                          </span>
-                        )}
-                      </Show>
-                    </div>
+              // In a short window a long error shrinks to one line and scrolls, so the text keeps at least two.
+              <div class="flex min-h-16 min-w-0 flex-1 flex-col gap-1 sm:min-h-0">
+                <Show when={translation.view().failure}>
+                  {(failure) => (
+                    <p
+                      role="alert"
+                      dir="auto"
+                      data-slot="herdr-translate-error"
+                      data-scrollable
+                      class="max-h-20 min-h-5 shrink overflow-y-auto break-words text-v2-state-fg-danger"
+                    >
+                      {failure().reason === "timeout"
+                        ? language.t("herdr.translate.timeout")
+                        : failure().message || language.t("herdr.translate.failed")}
+                    </p>
                   )}
                 </Show>
-                <pre
-                  dir="auto"
-                  data-slot="herdr-viewer-markdown"
-                  class="m-0 select-text whitespace-pre-wrap break-words font-mono"
-                >
-                  {artifact.markdown}
-                </pre>
-              </section>
+                {/* The report's header scrolls with its text: pinned, its long hash would fill a short window. */}
+                <section data-scrollable class="min-h-10 flex-1 overflow-y-auto">
+                  <Show when={artifact.report}>
+                    {(report) => (
+                      <div data-slot="herdr-viewer-report" class="mb-2 flex min-w-0 flex-wrap items-center gap-2">
+                        <bdi class="font-medium">{report().packageID}</bdi>
+                        <ReportStatus report={report()} />
+                        <Show when={report().revisionHash}>
+                          {(hash) => (
+                            <span class="min-w-0 break-all text-v2-text-text-muted">
+                              {language.t("herdr.viewer.revision", { hash: hash() })}
+                            </span>
+                          )}
+                        </Show>
+                      </div>
+                    )}
+                  </Show>
+                  <Show when={translation.view().text !== undefined && translation.view().translation}>
+                    {(translated) => (
+                      <p data-slot="herdr-translate-model" class="mb-2 break-words text-v2-text-text-muted">
+                        {language.t("herdr.translate.model", {
+                          model: `${translated().model.providerID}/${translated().model.id}`,
+                        })}
+                      </p>
+                    )}
+                  </Show>
+                  <pre
+                    dir="auto"
+                    data-slot="herdr-viewer-markdown"
+                    class="m-0 select-text whitespace-pre-wrap break-words font-mono"
+                  >
+                    {translation.view().text ?? artifact.markdown}
+                  </pre>
+                </section>
+              </div>
             )}
           </Show>
         </div>
       </DialogBody>
       <DialogFooter>
+        <Show when={selected()}>
+          <div class="me-auto flex min-w-0 flex-wrap items-center gap-2">
+            <Select
+              data-action="herdr-translate-target"
+              aria-label={language.t("herdr.translate.target")}
+              placeholder={language.t("herdr.translate.placeholder")}
+              options={targets()}
+              current={targets().find((option) => option.value === state.target)}
+              value={(option) => option.value}
+              label={(option) => option.label}
+              placement="top-start"
+              gutter={6}
+              onSelect={(option) => option && setTarget(option.value)}
+            />
+            <Button
+              data-action="herdr-translate"
+              aria-live="polite"
+              disabled={!state.target || translation.view().translating}
+              onClick={translateSelected}
+            >
+              <Show when={translation.view().translating} fallback={language.t("herdr.translate.action")}>
+                <Loader class="size-4 shrink-0" />
+                {language.t("herdr.translate.translating")}
+              </Show>
+            </Button>
+            <Show when={translation.view().translation}>
+              {(translated) => (
+                <Button
+                  data-action="herdr-translate-view"
+                  variant="ghost"
+                  onClick={() =>
+                    translation.dispatch({
+                      type: "view.changed",
+                      showing: translated().showing === "translation" ? "original" : "translation",
+                    })
+                  }
+                >
+                  {language.t(
+                    translated().showing === "translation"
+                      ? "herdr.translate.showOriginal"
+                      : "herdr.translate.showTranslation",
+                  )}
+                </Button>
+              )}
+            </Show>
+          </div>
+        </Show>
         {/* Only the desktop app has a native save dialog. */}
         <Show when={platform.saveFile}>
           <Button
@@ -204,6 +347,75 @@ function ArtifactDialog(props: ViewerProps) {
         </Show>
       </DialogFooter>
     </Dialog>
+  )
+}
+
+/** Runs the translation machine's effects: the request, its abort and its timeout. Nothing it returns is stored. */
+function createArtifactTranslation(
+  translate: (
+    input: { readonly artifact: ArtifactReference; readonly targetLanguage: string },
+    signal: AbortSignal,
+  ) => Promise<HerdrTranslateResponse>,
+) {
+  const [machine, setMachine] = createSignal(createArtifactTranslationState())
+  let controller: AbortController | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const dispatch = (event: ArtifactTranslationEvent) => {
+    const previous = untrack(machine)
+    const next = transitionArtifactTranslation(previous, event)
+
+    if (next.state !== previous) setMachine(next.state)
+    next.effects.forEach(run)
+  }
+
+  const run = (effect: ArtifactTranslationEffect) => {
+    if (effect.type === "translate") {
+      const request = new AbortController()
+      controller = request
+
+      void Promise.try(() =>
+        translate({ artifact: effect.artifact, targetLanguage: effect.targetLanguage }, request.signal),
+      ).then(
+        (result) =>
+          dispatch({
+            type: "translate.succeeded",
+            attempt: effect.attempt,
+            text: result.translated,
+            model: result.model,
+          }),
+        (error: Error) =>
+          dispatch(
+            isTransportTimeout(error)
+              ? { type: "translate.timed-out", attempt: effect.attempt }
+              : { type: "translate.failed", attempt: effect.attempt, message: errorMessage(error, "") },
+          ),
+      )
+
+      return
+    }
+
+    if (effect.type === "abort") return controller?.abort()
+
+    clearTimeout(timer)
+
+    if (effect.type === "timer.stop") return
+
+    timer = setTimeout(() => dispatch({ type: "translate.timed-out", attempt: effect.attempt }), effect.timeoutMs)
+  }
+
+  onCleanup(() => dispatch({ type: "disposed" }))
+
+  return { dispatch, view: createMemo(() => selectArtifactTranslationView(machine())) }
+}
+
+/** The app's request queue gives up on a server that sends no response headers, well before the translation's timer. */
+function isTransportTimeout(error: Error) {
+  return (
+    error instanceof ClientError &&
+    error.reason === "Transport" &&
+    error.cause instanceof Error &&
+    error.cause.name === "TimeoutError"
   )
 }
 
@@ -227,7 +439,16 @@ function listArtifacts(workflow: ArtifactSource): Artifact[] {
 
   return [
     ...(plan
-      ? [{ key: "plan", kind: "plan" as const, title: "Plan", fileName: "Plan.md", markdown: plan.markdown }]
+      ? [
+          {
+            key: "plan",
+            kind: "plan" as const,
+            title: "Plan",
+            fileName: "Plan.md",
+            markdown: plan.markdown,
+            contentHash: plan.contentHash,
+          },
+        ]
       : []),
     ...workflow.artifacts.reports.map((report) => ({
       key: `report:${report.id}`,
@@ -236,6 +457,7 @@ function listArtifacts(workflow: ArtifactSource): Artifact[] {
       title: report.packageID,
       fileName: markdownFileName(`Report-${report.id}`),
       markdown: report.markdown,
+      contentHash: report.contentHash,
       report,
     })),
     ...workflow.artifacts.notes.map((note) => ({
@@ -245,8 +467,19 @@ function listArtifacts(workflow: ArtifactSource): Artifact[] {
       title: note.title,
       fileName: markdownFileName(note.title),
       markdown: note.markdown,
+      contentHash: note.contentHash,
     })),
   ]
+}
+
+function artifactReference(artifact: Artifact): ArtifactReference {
+  if (artifact.kind === "plan") return { kind: "plan", contentHash: artifact.contentHash }
+
+  if (artifact.kind === "report") {
+    return { kind: "report", reportID: artifact.id, contentHash: artifact.contentHash }
+  }
+
+  return { kind: "note", noteID: artifact.id, contentHash: artifact.contentHash }
 }
 
 function findTarget(artifacts: readonly Artifact[], target: HerdrArtifactTarget | undefined) {

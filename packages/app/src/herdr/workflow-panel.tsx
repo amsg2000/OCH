@@ -40,7 +40,7 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined; wo
   const [expanded, setExpanded] = createSignal(false)
   const [approving, setApproving] = createSignal(false)
   // The viewer keeps the response it was opened on, so a refresh never changes the text being read or exported.
-  const [viewing, setViewing] = createSignal<{ workflow: WorkflowView; projectDirectory: string }>()
+  const [viewing, setViewing] = createSignal<{ sessionID: string; workflow: WorkflowView; projectDirectory: string }>()
 
   // The Agents pane on a narrow screen. `shown` outlasts `open` by the closing motion; then the pane stops loading.
   const [drawer, setDrawer] = createStore({ loaded: false, open: false, shown: false })
@@ -145,6 +145,7 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined; wo
     const directory = session.location.directory
 
     setViewing({
+      sessionID: session.id,
       workflow: current,
       projectDirectory: resolveProjectDirectory(session.projectID, directory, projects.list()) ?? directory,
     })
@@ -313,6 +314,7 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined; wo
       <Show when={viewing()} keyed>
         {(open) => (
           <HerdrArtifactViewer
+            sessionID={open.sessionID}
             workflow={open.workflow}
             projectDirectory={open.projectDirectory}
             onClose={() => setViewing(undefined)}
