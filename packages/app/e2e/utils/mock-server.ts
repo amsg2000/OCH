@@ -25,6 +25,27 @@ import { installSseTransport } from "./sse-transport"
 
 type Resolvable<T> = T | (() => T)
 
+// A reply the user sent to a native Herdr worker.
+export type MockHerdrWorkerMessage = {
+  sessionID: string
+  worker: string
+  childSessionID: string
+  messageID: string
+  text: string
+}
+
+// What `/api/experimental/herdr/workflow` answers for a coordinator with no plan and no team yet.
+export const emptyHerdrWorkflow = () => ({
+  state: null,
+  hasPlan: false,
+  requiredPeers: [],
+  missingAgreements: [],
+  objections: [],
+  terminals: [],
+  workers: [],
+  artifacts: { reports: [], notes: [] },
+})
+
 // A hook's replacement response.
 export type MockAnswer = { status: number; body: unknown }
 
@@ -111,11 +132,21 @@ export interface MockServerConfig {
   sessionPermissions?: Record<string, unknown[]>
   // Returning true fails the next `/api/permission/request` listing with a 500.
   permissionListFailures?: () => boolean
+  // Returning true fails this listing of a session's own permissions or forms (`/api/session/:id/permission` and
+  // `/api/session/:id/form`) with a 500.
+  sessionRequestListFailures?: (input: { sessionID: string; list: "permission" | "form" }) => boolean
   // Without it, permission replies answer 501 MockUnsupported.
   onPermissionReply?: (input: { sessionID: string; permissionID: string; body: unknown }) => void
   forms?: unknown[] | (() => unknown[])
   // Records form replies. The mock keeps listing a replied form unless `forms` stops returning it.
   onFormReply?: (input: { sessionID: string; formID: string; body: unknown }) => void
+  // Answers GET /api/experimental/herdr/workflow for a coordinator session. Returns the answer, such as
+  // `{ status: 200, body: snapshot }` or a 503; the hook may hold the request. Without it, or when it returns nothing,
+  // the workflow is empty: no plan, workers or terminals.
+  herdrWorkflow?: (input: { sessionID: string }) => void | MockAnswer | Promise<void | MockAnswer>
+  // Runs on POST /api/experimental/herdr/worker/message with the reply; returning `{ error }` rejects it with a 400 and
+  // that message, otherwise it is delivered. Without it, replies answer 501 MockUnsupported.
+  onHerdrWorkerMessage?: (input: MockHerdrWorkerMessage) => void | { error: string }
   // Web search providers (`GET /api/websearch/provider`), none by default.
   websearchProviders?: Resolvable<unknown[]>
   // MCP servers. A list serves every workspace; a function receives the requested directory.
@@ -790,6 +821,16 @@ function mockHandlers(
           return HttpServerResponse.jsonUnsafe({ data: created })
         }),
       )
+      // Raw, so the scenario's answer can replace the status and body, or hold the request.
+      .handleRaw("herdrWorkflow", (ctx) =>
+        Effect.gen(function* () {
+          const answer = yield* Effect.promise(async () => config.herdrWorkflow?.({ sessionID: ctx.query.sessionID }))
+
+          if (answer) return HttpServerResponse.jsonUnsafe(answer.body, { status: answer.status })
+
+          return HttpServerResponse.jsonUnsafe(emptyHerdrWorkflow())
+        }),
+      )
       .handleRaw("sessionFork", (ctx) =>
         Effect.gen(function* () {
           const input = yield* Effect.orDie(ctx.request.json)
@@ -932,7 +973,7 @@ function mockHandlers(
 
             return {
               location: location(config, directory),
-              data: Predicate.isFunction(config.commands) ? config.commands(directory) : config.commands ?? [],
+              data: Predicate.isFunction(config.commands) ? config.commands(directory) : (config.commands ?? []),
             }
           }),
         skill: () => Effect.sync(() => ({ location: location(config), data: resolve(config.skills ?? []) })),
@@ -981,14 +1022,19 @@ function mockHandlers(
           })),
         // No scenario runs background jobs (Code Mode scripts or subagent work), so none is running.
         jobList: () => Effect.succeed({ data: [] }),
-        herdrWorkflow: () =>
-          Effect.succeed({
-            state: null,
-            requiredPeers: [],
-            missingAgreements: [],
-            objections: [],
-            terminals: [],
-          }),
+        herdrWorkerMessage: (ctx) => {
+          const deliver = config.onHerdrWorkerMessage
+
+          if (!deliver) return unsupported("deliver Herdr worker replies", "onHerdrWorkerMessage")
+
+          return Effect.suspend(() => {
+            const rejected = deliver({ ...ctx.payload })
+
+            if (rejected) return Effect.fail(new MockBadRequest({ message: rejected.error }))
+
+            return Effect.succeed({ delivered: true, duplicate: false, childSessionID: ctx.payload.childSessionID })
+          })
+        },
         herdrApprove: () =>
           Effect.succeed({
             state: null,
@@ -1009,8 +1055,15 @@ function mockHandlers(
             const list = config.automations ?? []
             const index = list.findIndex((item) => item.id === ctx.params.automationID)
 
-            if (index === -1) return Effect.fail(new MockNotFound({ message: `Automation not found: ${ctx.params.automationID}` }))
-            const updated: AutomationInfo = { ...list[index]!, status: "paused", time: { ...list[index]!.time, updated: Date.now() } }
+            if (index === -1)
+              return Effect.fail(new MockNotFound({ message: `Automation not found: ${ctx.params.automationID}` }))
+
+            const updated: AutomationInfo = {
+              ...list[index]!,
+              status: "paused",
+              time: { ...list[index]!.time, updated: Date.now() },
+            }
+
             list[index] = updated
 
             return Effect.succeed({ data: updated })
@@ -1020,8 +1073,15 @@ function mockHandlers(
             const list = config.automations ?? []
             const index = list.findIndex((item) => item.id === ctx.params.automationID)
 
-            if (index === -1) return Effect.fail(new MockNotFound({ message: `Automation not found: ${ctx.params.automationID}` }))
-            const updated: AutomationInfo = { ...list[index]!, status: "active", time: { ...list[index]!.time, updated: Date.now() } }
+            if (index === -1)
+              return Effect.fail(new MockNotFound({ message: `Automation not found: ${ctx.params.automationID}` }))
+
+            const updated: AutomationInfo = {
+              ...list[index]!,
+              status: "active",
+              time: { ...list[index]!.time, updated: Date.now() },
+            }
+
             list[index] = updated
 
             return Effect.succeed({ data: updated })
@@ -1031,7 +1091,8 @@ function mockHandlers(
             const list = config.automations ?? []
             const index = list.findIndex((item) => item.id === ctx.params.automationID)
 
-            if (index === -1) return Effect.fail(new MockNotFound({ message: `Automation not found: ${ctx.params.automationID}` }))
+            if (index === -1)
+              return Effect.fail(new MockNotFound({ message: `Automation not found: ${ctx.params.automationID}` }))
 
             const item = list[index]!
 
@@ -1052,7 +1113,8 @@ function mockHandlers(
             const list = config.automations ?? []
             const index = list.findIndex((item) => item.id === ctx.params.automationID)
 
-            if (index === -1) return Effect.fail(new MockNotFound({ message: `Automation not found: ${ctx.params.automationID}` }))
+            if (index === -1)
+              return Effect.fail(new MockNotFound({ message: `Automation not found: ${ctx.params.automationID}` }))
             list.splice(index, 1)
 
             return noContent
@@ -1411,11 +1473,15 @@ function mockHandlers(
             ])
           }).pipe(Effect.andThen(noContent)),
         sessionForm: (ctx) =>
-          Effect.succeed({
-            data: resolve(config.forms ?? []).filter(
-              (form) => Predicate.isObject(form) && form.sessionID === ctx.params.sessionID,
-            ),
-          }),
+          Effect.suspend(() =>
+            config.sessionRequestListFailures?.({ sessionID: ctx.params.sessionID, list: "form" })
+              ? Effect.fail(new MockInternal({ message: "Form list failed" }))
+              : Effect.succeed({
+                  data: resolve(config.forms ?? []).filter(
+                    (form) => Predicate.isObject(form) && form.sessionID === ctx.params.sessionID,
+                  ),
+                }),
+          ),
         sessionFormReply: (ctx) =>
           Effect.sync(() =>
             config.onFormReply?.({ sessionID: ctx.params.sessionID, formID: ctx.params.formID, body: ctx.payload }),
@@ -1486,11 +1552,15 @@ function mockHandlers(
         sessionSwitchModel: () => noContent,
         // Only the session's own list; location requests (`permissions`) come from `/api/permission/request`.
         sessionPermission: (ctx) =>
-          Effect.sync(() => ({
-            data: currentPermissions(config.sessionPermissions?.[ctx.params.sessionID] ?? []).filter(
-              (permission) => permission.sessionID === ctx.params.sessionID,
-            ),
-          })),
+          Effect.suspend(() =>
+            config.sessionRequestListFailures?.({ sessionID: ctx.params.sessionID, list: "permission" })
+              ? Effect.fail(new MockInternal({ message: "Permission list failed" }))
+              : Effect.succeed({
+                  data: currentPermissions(config.sessionPermissions?.[ctx.params.sessionID] ?? []).filter(
+                    (permission) => permission.sessionID === ctx.params.sessionID,
+                  ),
+                }),
+          ),
         // Like the server, a reply publishes `permission.replied`, and later reads no longer list the request.
         sessionPermissionReply: (ctx) => {
           const reply = config.onPermissionReply

@@ -410,6 +410,19 @@ const Group = HttpApiGroup.make("mock")
     }),
   )
   .add(
+    HttpApiEndpoint.post("herdrWorkerMessage", "/api/experimental/herdr/worker/message", {
+      payload: Schema.Struct({
+        sessionID: Schema.String,
+        worker: Schema.String,
+        childSessionID: Schema.String,
+        messageID: Schema.String,
+        text: Schema.String,
+      }),
+      success: Json,
+      error: [MockBadRequest.pipe(HttpApiSchema.status(400)), Unsupported],
+    }),
+  )
+  .add(
     HttpApiEndpoint.post("herdrApprove", "/api/experimental/herdr/workflow/approve", {
       payload: Schema.Struct({ sessionID: Schema.String }),
       success: Json,
@@ -469,6 +482,7 @@ const Group = HttpApiGroup.make("mock")
     HttpApiEndpoint.get("sessionForm", "/api/session/:sessionID/form", {
       params: SessionParams,
       success: Json,
+      error: MockInternal.pipe(HttpApiSchema.status(500)),
     }),
   )
   .add(
@@ -563,6 +577,7 @@ const Group = HttpApiGroup.make("mock")
     HttpApiEndpoint.get("sessionPermission", "/api/session/:sessionID/permission", {
       params: SessionParams,
       success: Json,
+      error: MockInternal.pipe(HttpApiSchema.status(500)),
     }),
   )
   .add(
