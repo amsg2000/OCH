@@ -1,5 +1,6 @@
 import { Herdr } from "@opencode/schema/herdr"
 import { Model } from "@opencode/schema/model"
+import { Money } from "@opencode/schema/money"
 import { Provider } from "@opencode/schema/provider"
 import { Button } from "@opencode/ui/button"
 import { Collapsible } from "@opencode/ui/collapsible"
@@ -18,7 +19,10 @@ import { SettingsServerSwitcher } from "./servers/switcher"
 import { HerdrCatalog, herdrField, useCliLabels } from "./herdr-catalog"
 import { defaultCliCatalog } from "./herdr-catalog-data"
 
-const key = (model: Model.Ref) => `${encodeURIComponent(model.providerID)}/${encodeURIComponent(model.id)}`
+const key = (model: { providerID: string; id: string }) =>
+  `${encodeURIComponent(model.providerID)}/${encodeURIComponent(model.id)}`
+
+type ModelGroup = { id: string; name: string; entries: { ref: Model.Ref; label: string }[] }
 
 export default function SettingsHerdr(props: { directory?: string }) {
   const language = useLanguage()
@@ -62,7 +66,7 @@ export default function SettingsHerdr(props: { directory?: string }) {
     ),
   )
 
-  const models = createMemo(() =>
+  const models = createMemo<ModelGroup[]>(() =>
     providers.connected().flatMap((provider) => {
       const entries = Object.values(provider.models)
         .filter((model) => model.capabilities.toolcall)
@@ -74,9 +78,58 @@ export default function SettingsHerdr(props: { directory?: string }) {
           label: model.name,
         }))
 
-      return entries.length ? [{ name: provider.name, entries }] : []
+      return entries.length ? [{ id: provider.id, name: provider.name, entries }] : []
     }),
   )
+
+  // Models known to be free. Reads the server's price lists because the provider catalog keeps one price tier and
+  // reports an unknown price as zero, which would make partly paid and unpriced models look free.
+  const free = createMemo(() => {
+    const list = data.location.model.list(props.directory ? { directory: props.directory } : undefined) ?? []
+
+    const price = (value: number) => Money.USDPerMillionTokens.make(value)
+
+    return new Set(
+      list.flatMap((model) => {
+        const cost = model.cost.map((tier) => ({
+          input: price(tier.input),
+          output: price(tier.output),
+          cache: { read: price(tier.cache.read), write: price(tier.cache.write) },
+        }))
+
+        return Model.isFree({ cost }) ? [key(model)] : []
+      }),
+    )
+  })
+
+  const coordinatorModels = createMemo(() =>
+    models().flatMap((group) => {
+      if (!Model.isOpenCodeProvider(group.id)) return []
+
+      // A native option holds only text, so the badge is part of its label.
+      const entries = group.entries.map((entry) =>
+        free().has(key(entry.ref))
+          ? { ...entry, label: `${entry.label} · ${language.t("herdr.coordinator.freeBadge")}` }
+          : entry,
+      )
+
+      return [{ ...group, entries }]
+    }),
+  )
+
+  const coordinatorWarning = () => {
+    const coordinator = Herdr.coordinator(saved())
+
+    if (!coordinator) return undefined
+
+    if (!Model.isOpenCodeProvider(coordinator.providerID)) return language.t("herdr.coordinator.foreignWarning")
+
+    // Any price not known to be free may cost money. That includes a catalog that is loading or failed to load: a failed
+    // request leaves the list undefined, the same as a pending one.
+    if (free().has(key(coordinator))) return undefined
+
+    return language.t("herdr.coordinator.paidWarning")
+  }
 
   const change = (update: (profile: Herdr.Profile) => Herdr.Profile) =>
     settings.herdr.set(server.key, custom()?.id ?? mode(), update)
@@ -113,12 +166,13 @@ export default function SettingsHerdr(props: { directory?: string }) {
   const ModelField = (input: {
     label: string
     inherited: string
+    models: ModelGroup[]
     value?: Model.Ref
     change: (value: Model.Ref | undefined) => void
   }) => {
     // The stored selection remains in the list while the catalog is loading or its provider is unavailable.
     const catalog = createMemo(
-      () => new Map(models().flatMap((group) => group.entries.map((entry) => [key(entry.ref), entry.ref]))),
+      () => new Map(input.models.flatMap((group) => group.entries.map((entry) => [key(entry.ref), entry.ref]))),
     )
 
     const value = () => (input.value ? key(input.value) : "")
@@ -139,7 +193,7 @@ export default function SettingsHerdr(props: { directory?: string }) {
             </option>
           )}
         </Show>
-        <For each={models()}>
+        <For each={input.models}>
           {(group) => (
             <optgroup label={group.name}>
               <For each={group.entries}>
@@ -177,11 +231,23 @@ export default function SettingsHerdr(props: { directory?: string }) {
           <SettingsList>
             <SettingsRow
               title={language.t("herdr.coordinator")}
-              description={language.t("herdr.coordinator.description")}
+              description={
+                <>
+                  <p>{language.t("herdr.coordinator.description")}</p>
+                  <Show when={coordinatorWarning()}>
+                    {(warning) => (
+                      <p role="status" class="pt-1 text-v2-state-fg-warning">
+                        {warning()}
+                      </p>
+                    )}
+                  </Show>
+                </>
+              }
             >
               <ModelField
                 label={language.t("herdr.coordinator")}
                 inherited={language.t("herdr.model.session")}
+                models={coordinatorModels()}
                 value={Herdr.coordinator(saved())}
                 change={(coordinator) => settings.herdr.setCoordinator(server.key, coordinator)}
               />
@@ -427,6 +493,7 @@ export default function SettingsHerdr(props: { directory?: string }) {
                                       <ModelField
                                         label={language.t("herdr.worker.model")}
                                         inherited={language.t("herdr.model.coordinator")}
+                                        models={models()}
                                         value={persona().model}
                                         change={(model) => changeWorker(id, { model })}
                                       />
