@@ -27,6 +27,57 @@ const peerReadyLabel = "opencode.peer_ready"
 const protocolLabel = "opencode.protocol"
 const responseLimit = 8_000
 
+const decodeUserDirs = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)))
+
+/**
+ * The user's own XDG folders, undefined where unset. Desktop keeps its data in a private profile and the managed core
+ * has its own state folder; a CLI must see neither, or it stores its updates and settings inside OpenCode's folders.
+ */
+const userDirs = (): Record<string, string | undefined> => {
+  const own = Option.getOrElse(decodeUserDirs(process.env[Herdr.userDirsEnv]), () => process.env)
+  return Object.fromEntries(Herdr.profileDirs.map((name) => [name, own[name]]))
+}
+
+// Atomic replacement: concurrent writers of the same file each rename a complete private copy into place.
+const writePrivate = async (file: string, text: string) => {
+  const temp = `${file}.${randomUUID()}.tmp`
+  await writeFile(temp, text, { mode: 0o700 })
+  await chmod(temp, 0o700)
+  await rename(temp, file)
+}
+
+/**
+ * hc terminals inherit the managed core's environment, so a worker starts through a script that restores the user's
+ * folders. It keeps the CLI's file name, which is how hc recognizes the agent.
+ */
+const writeLauncher = (bin: string, global: Global.Interface) => {
+  const script = [
+    "#!/bin/sh",
+    ...Object.entries(userDirs()).map(([name, value]) =>
+      value === undefined ? `unset ${name}` : `export ${name}=${shellQuote(value)}`,
+    ),
+    `exec ${shellQuote(bin)} "$@"`,
+    "",
+  ].join("\n")
+  const directory = path.join(
+    HerdrDaemon.profilePath(global),
+    "herdr-launch",
+    createHash("sha256").update(script).digest("hex").slice(0, 16),
+  )
+  const launcher = path.join(directory, path.basename(bin))
+  return Effect.tryPromise({
+    try: async () => {
+      await mkdir(directory, { recursive: true, mode: 0o700 })
+      await writePrivate(launcher, script)
+      return launcher
+    },
+    catch: (error) =>
+      new ToolFailure({
+        message: `Unable to write the Herdr worker launcher: ${error instanceof Error ? error.message : String(error)}`,
+      }),
+  })
+}
+
 const lockFor = (name: string) => {
   const existing = terminalLocks.get(name)
   if (existing) return existing
@@ -153,6 +204,14 @@ const hcRun = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ address: Schema.String.check(Schema.isMinLength(1)) })),
 )
 
+// hc refuses to type into a program that waits on its own dialog, since the text would answer it.
+const hcBlocked = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ kind: Schema.Literal("blocked") }) })),
+)
+const hcQuestion = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ status: Schema.Struct({ msg: Schema.String }) })),
+)
+
 type Peer = { worker: Herdr.Persona & { engine: Herdr.BuiltInCli }; terminalName: string; personaRevision: string }
 
 // `hc ls --json` lists live terminals; an entry may have no name, so candidates are always identified by address.
@@ -235,7 +294,8 @@ const resolveCore = (
   const daemon = HerdrDaemon.make(HerdrDaemon.profilePath(global), global, processes)
   if (!daemon) return Effect.fail(new ToolFailure({ message: "Herdr core (hc) is unavailable on this platform" }))
   const hcBin = daemon.binary()
-  if (!hcBin) return Effect.fail(new ToolFailure({ message: "Install herdr-core (hc) to run persistent Herdr workers" }))
+  if (!hcBin)
+    return Effect.fail(new ToolFailure({ message: "Install herdr-core (hc) to run persistent Herdr workers" }))
   return Effect.succeed({ daemon, hcBin, peerEnv: daemon.peerEnv(hcBin) })
 }
 
@@ -303,19 +363,12 @@ const writePeerSender = (input: {
   const directory = path.join(HerdrDaemon.profilePath(input.global), "herdr-peer")
   const script = path.join(directory, `${hash}-send.mjs`)
   const wrapper = path.join(directory, `${hash}-send`)
-  // Atomic replacement: concurrent writers of the same key each rename a complete private file into place.
-  const write = async (file: string, text: string) => {
-    const temp = `${file}.${randomUUID()}.tmp`
-    await writeFile(temp, text, { mode: 0o700 })
-    await chmod(temp, 0o700)
-    await rename(temp, file)
-  }
   return Effect.tryPromise({
     try: async () => {
       await mkdir(directory, { recursive: true, mode: 0o700 })
       await chmod(directory, 0o700)
-      await write(script, peerSenderScript(input.hcBin, input.hcEnv, peers))
-      await write(
+      await writePrivate(script, peerSenderScript(input.hcBin, input.hcEnv, peers))
+      await writePrivate(
         wrapper,
         `#!/bin/sh\nexec env BUN_BE_BUN=1 ${shellQuote(process.execPath)} ${shellQuote(script)} "$@"\n`,
       )
@@ -467,6 +520,18 @@ const hcCommands = (input: {
           )
         : sendRun
 
+      if (
+        sent.exitCode !== 0 &&
+        [sent.stdout, sent.stderr].some((output) => Option.isSome(hcBlocked(output.toString("utf8").trim())))
+      ) {
+        const question = yield* hc(["get", "--json", target], "5 seconds").pipe(
+          Effect.map((result) => Option.getOrUndefined(hcQuestion(result.stdout.toString("utf8").trim()))?.status.msg),
+          Effect.orElseSucceed(() => undefined),
+        )
+        return yield* new ToolFailure({
+          message: `The worker in terminal "${input.terminalName}" is waiting for the user's answer${question ? ` to "${question}"` : ""}, so nothing was sent. Ask the user to open Agents, choose Attach terminal for this worker and answer it there. Then send the message again.`,
+        })
+      }
       if (sent.exitCode !== 0) {
         const detail = sent.stderr.toString("utf8").trim() || sent.stdout.toString("utf8").trim()
         return yield* new ToolFailure({
@@ -507,7 +572,7 @@ const hcCommands = (input: {
       return { answer, exited, peerConfirmed }
     })
 
-  return { hc, inspect, deliver }
+  return { hc, inspect, screen, deliver }
 }
 
 export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
@@ -572,6 +637,19 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
   const hc = commands.hc
   const inspect = commands.inspect
   const deliver = commands.deliver
+
+  // agy replaces a model or effort it does not accept with its default one and only prints a warning, so the work
+  // would silently go to another model and quota. The terminal is retired, so corrected settings start a new one.
+  const requireRequestedModel = (address: string) =>
+    Effect.gen(function* () {
+      if (input.worker.engine !== "antigravity") return
+      const warning = (yield* commands.screen(address)).replace(/\s+/g, " ").match(/Using "([^"]+)" instead\./)
+      if (!warning) return
+      yield* retireTerminal(address)
+      return yield* new ToolFailure({
+        message: `Antigravity does not accept the model settings of Herdr worker ${input.worker.id} (${modelArgs(input.worker).join(" ")}) and would use ${warning[1]} instead, so nothing was sent. Ask the user to choose another model or effort for this worker in Herdr settings.`,
+      })
+    })
 
   const occupied = () =>
     new ToolFailure({
@@ -693,6 +771,7 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
         ...(input.activation !== undefined ? ["--label", `opencode.activation=${input.activation}`] : []),
         ...(input.epoch !== undefined ? ["--label", `opencode.epoch=${input.epoch}`] : []),
       ]
+      const launcher = yield* writeLauncher(bin, input.global)
       const launched = yield* hc(
         [
           "run",
@@ -704,7 +783,7 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
           input.directory,
           ...labels,
           "--",
-          bin,
+          launcher,
           ...interactiveArgs(input.worker, input.mode),
         ],
         "15 seconds",
@@ -795,6 +874,7 @@ export const runHc = Effect.fn("HerdrCli.runHc")(function* (input: {
           message: `hc terminal "${input.terminalName}" (${state.address}) is no longer the worker's live terminal, so nothing was sent.`,
         })
 
+      yield* requireRequestedModel(incarnation.address)
       const delivered = yield* deliver(incarnation.address, baseline.prompt, baseline.ack)
       const unrecorded = (reason: string) =>
         `${delivered.answer}\n\n[Herdr: ${reason}, so its Herdr instructions are sent again with the next message.]`
@@ -875,20 +955,30 @@ export const sendPeer = Effect.fn("HerdrCli.sendPeer")(function* (input: {
 
 function interactiveArgs(worker: Herdr.Persona & { engine: Herdr.BuiltInCli }, mode: Herdr.Mode) {
   const planning = mode === "planning"
+  if (worker.engine === "claude") return ["--permission-mode", claudeMode(worker, planning), ...modelArgs(worker)]
+  if (worker.engine === "antigravity") return ["--mode", planning ? "plan" : "auto", ...modelArgs(worker)]
+  return ["--ask-for-approval", "never", "--sandbox", planning ? "read-only" : "workspace-write", ...modelArgs(worker)]
+}
+
+// Planning stays read-only whatever the user chose.
+function claudeMode(worker: Herdr.Persona, planning: boolean) {
+  if (planning) return "plan"
+  return worker.autoApprove ? "auto" : "acceptEdits"
+}
+
+function modelArgs(worker: Herdr.Persona) {
   const model = worker.cliModel?.trim()
-  const modelArgs = model ? [`--model=${model}`] : []
   const effort = worker.effort
-  const effortArgs = effort ? [`--effort=${effort}`] : []
-  if (worker.engine === "claude")
-    return ["--permission-mode", planning ? "plan" : "acceptEdits", ...modelArgs, ...effortArgs]
-  if (worker.engine === "antigravity") return ["--mode", planning ? "plan" : "auto", ...modelArgs, ...effortArgs]
+  // An agy model ID can end in an effort of its own; agy drops the model when that one differs from `--effort`.
+  const name =
+    worker.engine === "antigravity" && effort ? model?.replace(/-(none|low|medium|high|xhigh|max)$/, "") : model
   return [
-    "--ask-for-approval",
-    "never",
-    "--sandbox",
-    planning ? "read-only" : "workspace-write",
-    ...modelArgs,
-    ...(effort ? ["-c", `model_reasoning_effort=${effort}`] : []),
+    ...(name ? [`--model=${name}`] : []),
+    ...(effort
+      ? worker.engine === "codex"
+        ? ["-c", `model_reasoning_effort=${effort}`]
+        : [`--effort=${effort}`]
+      : []),
   ]
 }
 
@@ -901,19 +991,38 @@ function cleanTerminalOutput(text: string) {
     .trim()
 }
 
+/**
+ * What the worker printed between two reads of its screen. A CLI keeps its input box and status lines below the
+ * conversation, so new output appears above the last lines of `before`, not after them.
+ */
 function diffScreen(before: string, after: string) {
-  if (!before) return after.trim()
-  if (after.startsWith(before)) return after.slice(before.length).trim()
-  const anchor = before
-    .split("\n")
-    .filter((line) => line.trim())
-    .slice(-2)
-    .join("\n")
-  if (anchor) {
-    const idx = after.lastIndexOf(anchor)
-    if (idx >= 0) return after.slice(idx + anchor.length).trim()
-  }
-  return after.trim()
+  const screenLines = (text: string) =>
+    text
+      .trimEnd()
+      .split("\n")
+      .map((line) => line.trimEnd())
+  const old = screenLines(before)
+  const now = screenLines(after)
+
+  // Reads are bounded, so the oldest lines may have scrolled out: align `now` with the longest run it continues.
+  const kept = old.reduce(
+    (best, _, start) => {
+      const end = old.slice(start).findIndex((line, index) => line !== now[index])
+      const length = end < 0 ? old.length - start : end
+      return length > best.length ? { start, length } : best
+    },
+    { start: 0, length: 0 },
+  )
+
+  const fresh = now.slice(kept.length)
+  const replaced = old.slice(kept.start + kept.length).toReversed()
+  const changed = fresh.toReversed().findIndex((line, index) => line !== replaced[index])
+  return changed < 0
+    ? ""
+    : fresh
+        .slice(0, fresh.length - changed)
+        .join("\n")
+        .trim()
 }
 
 function statusNote(terminal: string, reason?: string, status?: string | null) {
@@ -944,9 +1053,6 @@ export const run = Effect.fn("HerdrCli.run")(function* (input: {
     })
   const mode = input.mode === "planning"
   const model = input.worker.cliModel?.trim()
-  const modelArgs = model ? [`--model=${model}`] : []
-  const effort = input.worker.effort
-  const effortArgs = effort ? [`--effort=${effort}`] : []
   const customArgs = engine === "custom" ? (input.cli?.args ?? "").split(/\r?\n/).filter((arg) => arg.trim()) : []
   if (!model && customArgs.some((arg) => arg.includes("{model}")))
     return yield* new ToolFailure({ message: "Choose a worker model for this CLI tool's {model} argument" })
@@ -959,9 +1065,8 @@ export const run = Effect.fn("HerdrCli.run")(function* (input: {
       "--permission-prompts",
       "none",
       "--permission-mode",
-      mode ? "plan" : "acceptEdits",
-      ...modelArgs,
-      ...effortArgs,
+      claudeMode(input.worker, mode),
+      ...modelArgs(input.worker),
     ],
     antigravity: [
       "--input-format",
@@ -971,8 +1076,7 @@ export const run = Effect.fn("HerdrCli.run")(function* (input: {
       "--disable-slash-commands",
       "--mode",
       mode ? "plan" : "auto",
-      ...modelArgs,
-      ...effortArgs,
+      ...modelArgs(input.worker),
     ],
     codex: [
       "--no-daemon",
@@ -984,8 +1088,7 @@ export const run = Effect.fn("HerdrCli.run")(function* (input: {
       "--sandbox",
       mode ? "read-only" : "workspace-write",
       "--skip-git-repo-check",
-      ...modelArgs,
-      ...(effort ? ["-c", `model_reasoning_effort=${effort}`] : []),
+      ...modelArgs(input.worker),
       "-",
     ],
     custom: customArgs.map((arg) => (arg === "{prompt}" ? input.prompt : arg.replaceAll("{model}", () => model ?? ""))),
@@ -995,6 +1098,7 @@ export const run = Effect.fn("HerdrCli.run")(function* (input: {
       input.processes.run(
         ChildProcess.make(bin, args[engine], {
           cwd: input.directory,
+          env: userDirs(),
           extendEnv: true,
         }),
         {

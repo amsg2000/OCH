@@ -146,6 +146,13 @@ export function isRequestInflight(state: RequestQueueState, id: number) {
   return state.status !== "disposed" && state.inflight.some((entry) => entry.id === id)
 }
 
+// Creating a worktree runs its setup script, and an import or a translation may wait for several model answers.
+const setupRequestPaths = [
+  "/api/worktree",
+  "/api/experimental/herdr/project/import",
+  "/api/experimental/herdr/workflow/translate",
+]
+
 /**
  * The event stream bypasses the queue. Writes go first. Session lists and the first transcript page unblock
  * navigation, so they go ahead of location reads. Older pages and filtered indexes keep background priority.
@@ -168,7 +175,7 @@ export function classifyRequest(method: string, url: URL, prefix = ""): RequestC
   return {
     bypass: false,
     slow: slowRequestPaths.some((path) => pathname === path || pathname.startsWith(`${path}/`)),
-    setup: method === "POST" && pathname === "/api/worktree",
+    setup: method === "POST" && setupRequestPaths.includes(pathname),
     priority: method !== "GET" ? 2 : pathname === "/api/session" || initialMessages ? 1 : 0,
   }
 }

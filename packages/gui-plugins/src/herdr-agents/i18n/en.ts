@@ -1,6 +1,8 @@
 export default {
   "tab.title": "Agents",
   "command.toggle": "Toggle Herdr agents",
+  "files.title": "Herdr files",
+  "files.toggle": "Toggle Herdr files",
   "command.category": "Herdr",
   "header.open": "Herdr agents",
   loading: "Loading the team…",

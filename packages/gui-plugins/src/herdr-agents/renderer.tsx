@@ -14,9 +14,9 @@ import {
   type Plugin,
   type SessionRef,
 } from "@opencode/plugin/gui"
-import { BuiltinSlot } from "@opencode/plugin/gui/builtin"
+import { builtinContext, BuiltinSlot } from "@opencode/plugin/gui/builtin"
 import type HerdrAgents from "./index"
-import { herdrAgentsToggleCommand } from "./index"
+import { herdrAgentsToggleCommand, herdrFilesToggleCommand } from "./index"
 import {
   choose,
   commitCustom,
@@ -107,6 +107,8 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
   const terminal = ctx.use(TerminalAttach)
   const layout = ctx.layout
   const tabKey = `${ctx.id}:panel`
+  const filesKey = `${ctx.id}:files`
+  const Files = builtinContext(ctx).herdr.Files
 
   const team = (session: SessionRef) => coordinator(session.server.data.session.get(session.id))
 
@@ -122,14 +124,14 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
     return !!session && visible(session)
   })
 
-  const toggle = (session: MountedSession) => {
-    if (!layout.narrow() && layout.state(tabKey, session) === "visible") {
-      layout.hide(tabKey, session)
+  const toggle = (key: string, session: MountedSession) => {
+    if (!layout.narrow() && layout.state(key, session) === "visible") {
+      layout.hide(key, session)
 
       return
     }
 
-    layout.open(tabKey, session, layout.narrow() ? undefined : { tab: "select" })
+    layout.open(key, session, layout.narrow() ? undefined : { tab: "select" })
   }
 
   const load = (session: SessionRef) => (signal: AbortSignal) =>
@@ -214,6 +216,20 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
     ),
   }
 
+  const filesTab: PanelTab = {
+    id: "files",
+    get title() {
+      return ctx.t("files.title")
+    },
+    closable: "hover",
+    label: () => (
+      <div class="flex items-center gap-2">
+        <Icon name="file-document" class="text-v2-icon-icon-muted" />
+        <div>{ctx.t("files.title")}</div>
+      </div>
+    ),
+  }
+
   ctx.add(
     Command,
     (): Command => ({
@@ -225,7 +241,24 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
       run() {
         const session = ctx.sessions.current()
 
-        if (session && visible(session)) toggle(session)
+        if (session && visible(session)) toggle(tabKey, session)
+      },
+    }),
+  )
+
+  // The files show only in the side region, which a narrow screen does not have.
+  ctx.add(
+    Command,
+    (): Command => ({
+      ...herdrFilesToggleCommand,
+      title: ctx.t("files.toggle"),
+      group: ctx.t("command.category"),
+      section: "session",
+      enabled: enabled() && !layout.narrow(),
+      run() {
+        const session = ctx.sessions.current()
+
+        if (session && visible(session)) toggle(filesKey, session)
       },
     }),
   )
@@ -241,7 +274,7 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
           variant="ghost"
           aria-label={ctx.t("header.open")}
           title={ctx.t("header.open")}
-          onClick={() => toggle(input.session)}
+          onClick={() => toggle(tabKey, input.session)}
         />
       </Show>
     ),
@@ -264,6 +297,34 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
         layout.open(tabKey, session, layout.narrow() ? undefined : { tab: "select" })
       },
     }
+  })
+
+  ctx.add(MenuItem, (): MenuItem | undefined => {
+    const session = ctx.sessions.current()
+
+    if (!session || !visible(session) || layout.narrow()) return
+
+    return {
+      menu: "session.panel",
+      id: "files",
+      title: ctx.t("files.title"),
+      icon: "file-document",
+      keybind: "herdr-agents.files",
+      order: 41,
+      opened: layout.state(filesKey, session) !== "closed",
+      run: () => layout.open(filesKey, session, { tab: "select" }),
+    }
+  })
+
+  ctx.add(Panel, {
+    id: "files",
+    region: "side",
+    list: (input) => (visible(input.session) && input.open.includes("files") ? [filesTab] : []),
+    render: (props) => (
+      <Show when={visible(props.session)}>
+        <Files session={props.session} />
+      </Show>
+    ),
   })
 
   ctx.add(Panel, {

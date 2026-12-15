@@ -46,7 +46,7 @@ export const layer = Layer.effect(
       },
     })
 
-    // The service outlives the app unless the user turned that off. A relaunch or an update handoff keeps it either
+    // The service stops with the app unless the user chose to keep it running. A relaunch or an update handoff keeps it either
     // way: the next app adopts it, or replaces it when its version differs.
     const remove = yield* shutdown.add({
       stop: Effect.suspend(() =>
@@ -62,6 +62,9 @@ export const layer = Layer.effect(
     return Service.of({ connection: machine.connection, reconnect: machine.reconnect })
   }),
 )
+
+/** Leaves time to kill a service that hangs before the lifecycle's own shutdown limit ends the app without it. */
+const STOP_GRACE_MS = 3_500
 
 // A compatible service the entry module already found is adopted at once; the machine still verifies it with
 // `ensure("initial")` (which also completes a terminal handoff), off the renderer's path.
@@ -125,9 +128,9 @@ const stop = Effect.fn("BackgroundService.stop")(function* () {
   if (reuse) return
   const client = yield* Effect.promise(() => import("@opencode/client/service"))
   yield* Effect.logInfo("stopping v2 background service on quit")
-  yield* Effect.tryPromise(() => client.Service.stop({ file: serviceFile(path, false), pty: "clear" })).pipe(
-    Effect.catch((error) => Effect.logError("failed to stop v2 background service on quit", { error })),
-  )
+  yield* Effect.tryPromise(() =>
+    client.Service.stop({ file: serviceFile(path, false), pty: "clear", grace: STOP_GRACE_MS }),
+  ).pipe(Effect.catch((error) => Effect.logError("failed to stop v2 background service on quit", { error })))
 })
 
 const prepare = Effect.fn("BackgroundService.prepare")(function* (mode: BackgroundServiceMachine.ConnectMode) {

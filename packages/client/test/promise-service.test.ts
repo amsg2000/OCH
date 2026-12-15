@@ -306,6 +306,21 @@ test("signals the registered service process", async () => {
   expect(await Bun.file(registration).exists()).toBe(false)
 })
 
+test("stop kills a process that outlives the grace period", async () => {
+  await using fixture = await serviceFixture()
+  const registration = fixture.registration
+  const existing = fixture.spawn("lingering", "60000")
+  await fixture.waitForFile()
+  const original = await Bun.file(registration).json()
+
+  // Not accelerated: the grace period alone decides when the process is killed.
+  await Service.stop({ file: registration, grace: 200 })
+
+  expect(() => process.kill(original.pid, 0)).toThrow()
+  expect(await Bun.file(registration).exists()).toBe(false)
+  await existing.exited
+})
+
 test("stop escalates when the registration disappears before the process exits", async () => {
   await using fixture = await serviceFixture()
   const registration = fixture.registration

@@ -4,10 +4,12 @@ import { enableCompileCache } from "node:module"
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { app } from "electron"
+import { Herdr } from "@opencode/schema/herdr"
 import { debugBuild, memoryLogInterval } from "@opencode/gui-plugins/debug/options"
 import { APP_ID, APP_NAME, APP_USER_MODEL_ID, CHANNEL, HERDR_PROFILE } from "../constants"
 import { debuggingSwitches } from "../diagnostics/options"
 import { applySmoothScrolling } from "../native/smooth-scrolling"
+import { rememberUserDirs } from "./user-dirs"
 
 const testOnboarding = process.env.OPENCODE_TEST_ONBOARDING === "1"
 
@@ -93,6 +95,8 @@ function createProfileRoot() {
     mkdirSync(path.join(root, dir), { recursive: true })
 
   if (testOnboarding) process.env.OPENCODE_DB = ":memory:"
+
+  process.env[Herdr.userDirsEnv] = rememberUserDirs(process.env)
 
   process.env.XDG_DATA_HOME = path.join(root, "data")
   process.env.XDG_CONFIG_HOME = path.join(root, "config")

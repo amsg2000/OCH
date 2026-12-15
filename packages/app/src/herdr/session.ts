@@ -87,3 +87,14 @@ export function herdrMembership(
     ...(planning && { planning: { profile: planning, ...(planningCatalog && { catalog: planningCatalog }) } }),
   }
 }
+
+/** The folder a session's exported files start in: its project's root, else its own folder. */
+export function herdrProjectDirectory(
+  session: Pick<SessionInfo, "projectID" | "location">,
+  projects: readonly { readonly id?: string; readonly worktree: string }[],
+) {
+  // Every folder without its own project shares the "global" row, so that row never names this session's folder.
+  const project = session.projectID === "global" ? undefined : projects.find((item) => item.id === session.projectID)
+
+  return project?.worktree ?? session.location.directory
+}

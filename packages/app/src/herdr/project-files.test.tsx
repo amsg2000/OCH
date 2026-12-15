@@ -3,26 +3,11 @@ import type {
   ExperimentalHerdrSaveNoteInput,
   HerdrProjectWorkflowItem,
   HerdrWorkflowResponse,
-  SessionInfo,
-  SessionListInput,
 } from "@opencode/client/promise"
-import { OpenCode } from "@opencode/client/promise"
-import { createData } from "@opencode/client/solid"
-import { createMemoryHistory, MemoryRouter } from "@solidjs/router"
 import { afterEach, beforeEach, describe, expect, mock, test, vi } from "bun:test"
 import { createRequire } from "node:module"
-import {
-  createComponent,
-  createContext,
-  createRoot,
-  createSignal,
-  For,
-  useContext,
-  type Component,
-  type JSX,
-} from "solid-js"
+import { createComponent, createContext, createSignal, Show, useContext, type Component } from "solid-js"
 import { render } from "solid-js/web"
-import { projectHref } from "./project-route"
 
 // Bun does not compile Solid JSX. Compile the real components with the same presets as Vite.
 const require = createRequire(import.meta.url)
@@ -50,33 +35,13 @@ Bun.plugin({
 
 const ServerContext = createContext<FakeServer>()
 
-const drafts: { server: string; directory: string }[] = []
-
-// The server connection and the tab strip need a connected app runtime. The router, the route parser, language,
-// platform and settings are the real ones.
+// The server connection needs a connected app runtime. Language, platform and settings are the real ones.
 mock.module("@/runtime/server/current", () => ({
   useServer: () => useContext(ServerContext),
   useData: () => undefined,
 }))
 
-const homeServers = new Map<string, ReturnType<typeof createFlagServer>>()
-
-mock.module("@/runtime/server/runtime", () => ({
-  useGlobal: () => ({ serverCtx: (key: string) => homeServers.get(key)?.ctx }),
-}))
-
-const tabs = await import("@/shell/tabs/tabs")
-
-mock.module("@/shell/tabs/tabs", () => ({
-  ...tabs,
-  useTabs: () => ({
-    newDraft: async (draft: { server: string; directory: string }) => {
-      drafts.push(draft)
-    },
-  }),
-}))
-
-const { LanguageProvider, useLanguage } = await import("@/runtime/i18n/language")
+const { LanguageProvider } = await import("@/runtime/i18n/language")
 
 const { PlatformProvider } = await import("@/runtime/platform/platform")
 
@@ -84,13 +49,7 @@ const { SettingsProvider } = await import("@/settings/model")
 
 const { ServerConnection } = await import("@/runtime/server/registry")
 
-const { useCurrentRoute } = await import("@/shell/state/layout")
-
-const { HomeProjectsView } = await import("@/home/projects/view")
-
-const { HomeProjects } = await import("@/home/projects/region")
-
-const { HerdrProjectPage } = await import("./project-page")
+const { HerdrProjectFiles } = await import("./project-files")
 
 type Note = { id: string; title: string; content: string; updatedAt: number }
 
@@ -137,24 +96,19 @@ const distant: ScopeFixture = {
   coordinator: team("distant"),
 }
 
-const href = (server: FakeServer, scope: ScopeFixture) => projectHref(server.key, scope.projectID, scope.directory)
-
 const disposers: (() => void)[] = []
 
 beforeEach(() => {
   localStorage.clear()
-  drafts.length = 0
 })
 
 afterEach(() => {
   disposers.splice(0).forEach((dispose) => dispose())
-  homeServers.clear()
   document.body.replaceChildren()
 })
 
 function createFakeServer(key: typeof local, scopes: ScopeFixture[]) {
   const calls = {
-    list: new Array<SessionListInput>(),
     projectWorkflows: new Array<ExperimentalHerdrProjectWorkflowsInput>(),
     workflow: new Array<string>(),
     saveNote: new Array<ExperimentalHerdrSaveNoteInput>(),
@@ -177,16 +131,6 @@ function createFakeServer(key: typeof local, scopes: ScopeFixture[]) {
 
     return scope
   }
-
-  const session = (scope: ScopeFixture, page: number): SessionInfo => ({
-    id: `ses_${scope.marker}_${page}`,
-    title: `${scope.marker} session ${page}`,
-    projectID: scope.projectID,
-    cost: 0,
-    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-    time: { created: 1, updated: 1 },
-    location: { directory: scope.directory },
-  })
 
   const item = (
     scope: ScopeFixture,
@@ -223,31 +167,6 @@ function createFakeServer(key: typeof local, scopes: ScopeFixture[]) {
   })
 
   const api = {
-    session: {
-      list: async (input: SessionListInput) => {
-        calls.list.push(input)
-
-        if (input.cursor) {
-          return {
-            data: [
-              session(
-                find((scope) => `${scope.marker}:2` === input.cursor),
-                2,
-              ),
-            ],
-            cursor: {},
-          }
-        }
-
-        const scope = find((item) =>
-          input.project ? item.projectID === input.project : item.directory === input.directory,
-        )
-
-        await gate(`list:${scope.marker}`)
-
-        return { data: [session(scope, 1)], cursor: { next: `${scope.marker}:2` } }
-      },
-    },
     experimental: {
       herdr: {
         projectWorkflows: async (input: ExperimentalHerdrProjectWorkflowsInput) => {
@@ -325,15 +244,6 @@ function createFakeServer(key: typeof local, scopes: ScopeFixture[]) {
       return held
     },
     ctx: {
-      projects: {
-        // The legacy "global" row is shared by every folder without a project, so its worktree is never the answer.
-        list: () => [
-          { id: "global", worktree: "/shared-global-row" },
-          ...scopes.flatMap((scope) =>
-            scope.projectID === "global" ? [] : [{ id: scope.projectID, worktree: scope.directory }],
-          ),
-        ],
-      },
       sdk: { api },
     },
   }
@@ -384,35 +294,27 @@ function mount(content: Component) {
   }
 }
 
-function openPage(servers: FakeServer[], url: string) {
-  const history = createMemoryHistory()
-  history.set({ value: url, replace: true })
+type Target = { readonly server: FakeServer; readonly scope: ScopeFixture }
 
-  // Mounts the page again for another server, as TargetServerRoute does.
-  const Screen = () => {
-    const route = useCurrentRoute()
+function openFiles(server: FakeServer, scope: ScopeFixture) {
+  const [target, setTarget] = createSignal<Target>({ server, scope })
 
-    const routed = () => {
-      const current = route()
-
-      return current.type === "project" ? servers.filter((server) => server.key === current.server) : []
-    }
-
-    return createComponent(For<FakeServer[], JSX.Element>, {
-      get each() {
-        return routed()
+  // Mounts the files again for another project, as Home does.
+  const view = mount(() =>
+    Show({
+      get when() {
+        return target()
       },
-      children: (server) =>
+      keyed: true,
+      children: (current: Target) =>
         createComponent(ServerContext.Provider, {
-          value: server,
+          value: current.server,
           get children() {
-            return createComponent(HerdrProjectPage, {})
+            return createComponent(HerdrProjectFiles, { scope: current.scope })
           },
         }),
-    })
-  }
-
-  const view = mount(() => createComponent(MemoryRouter, { history, root: Screen }))
+    }),
+  )
 
   const type = (field: "input" | "textarea", value: string) => {
     const target = view.container.querySelector<HTMLInputElement | HTMLTextAreaElement>(
@@ -426,7 +328,7 @@ function openPage(servers: FakeServer[], url: string) {
 
   return {
     ...view,
-    go: (next: string) => history.set({ value: next }),
+    go: (server: FakeServer, scope: ScopeFixture) => setTarget({ server, scope }),
     type,
     problem: () => view.container.querySelector('[data-slot="herdr-note-problem"]')?.textContent ?? undefined,
     saveNewNote(name: string) {
@@ -451,52 +353,39 @@ async function until(check: () => boolean) {
 // Every fake answers in microtasks, so one macrotask later a released response has fully arrived.
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
-const loaded = (text: string, scope: ScopeFixture) =>
-  [`${scope.marker} session 1`, `${scope.marker} session 2`, `${scope.marker} note body`].every((part) =>
-    text.includes(part),
-  )
+const loaded = (text: string, scope: ScopeFixture) => text.includes(`${scope.marker} note body`)
 
-describe("Herdr project page", () => {
+describe("Herdr project files", () => {
   const all = [git, plain, loose, distant]
 
   const createServers = () => [createFakeServer(local, [git, plain, loose]), createFakeServer(remote, [distant])]
 
-  const expectOnly = (view: ReturnType<typeof openPage>, scope: ScopeFixture) => {
+  const expectOnly = (view: ReturnType<typeof openFiles>, scope: ScopeFixture) => {
     expect(view.text()).toContain(`${scope.marker} coordinator`)
     expect(view.container.querySelector('[data-slot="herdr-project-plan"]')?.textContent).toContain("1/3 done")
     expect(view.container.querySelector('[data-slot="herdr-project-reports"]')?.textContent).toBe("2 completed reports")
-    expect(view.text()).toContain(scope.directory)
     expect(all.filter((item) => view.text().includes(`${item.marker} `))).toEqual([scope])
   }
 
-  test.each(all)("a fresh $marker page shows every session page and file of its own scope only", async (scope) => {
+  test.each(all)("$marker shows every file of its own scope only", async (scope) => {
     const servers = createServers()
     const server = scope === distant ? servers[1] : servers[0]
-    const view = openPage(servers, href(server, scope))
+    const view = openFiles(server, scope)
     await until(() => loaded(view.text(), scope))
 
     expectOnly(view, scope)
-    expect(server.calls.list).toEqual([
-      scope.projectID === "global"
-        ? { directory: scope.directory, parentID: null, archived: false }
-        : { project: scope.projectID, parentID: null, archived: false },
-      { cursor: `${scope.marker}:2` },
-    ])
     expect(server.calls.projectWorkflows).toEqual([
       scope.projectID === "global"
         ? { projectID: "global", directory: scope.directory }
         : { projectID: scope.projectID },
     ])
     expect(server.calls.workflow).toEqual([server.coordinatorID(scope)])
-
-    view.click("herdr-project-new-session")
-    expect(drafts).toEqual([{ server: server.key, directory: scope.directory }])
   })
 
-  test("changing the route replaces one scope's sessions and files with the next one's", async () => {
+  test("changing the project replaces one scope's files with the next one's", async () => {
     const servers = createServers()
     const [first, second] = servers
-    const view = openPage(servers, href(first, git))
+    const view = openFiles(first, git)
     await until(() => loaded(view.text(), git))
 
     for (const [server, scope] of [
@@ -505,37 +394,36 @@ describe("Herdr project page", () => {
       [second, distant],
       [first, git],
     ] as const) {
-      view.go(href(server, scope))
+      view.go(server, scope)
       await until(() => loaded(view.text(), scope))
       expectOnly(view, scope)
     }
   })
 
-  test("drops a previous project's session and file lists that arrive late", async () => {
+  test("drops a previous project's file list that arrives late", async () => {
     const server = createFakeServer(local, [git, plain])
-    const held = [server.hold("list:git"), server.hold("projectWorkflows:git")]
-    const view = openPage([server], href(server, git))
-    await until(() => server.calls.list.length === 1 && server.calls.projectWorkflows.length === 1)
+    const held = server.hold("projectWorkflows:git")
+    const view = openFiles(server, git)
+    await until(() => server.calls.projectWorkflows.length === 1)
 
-    view.go(href(server, plain))
+    view.go(server, plain)
     await until(() => loaded(view.text(), plain))
-    held.forEach((item) => item.resolve())
+    held.resolve()
     await settle()
 
     expect(view.text()).not.toContain("git ")
     expect(loaded(view.text(), plain)).toBe(true)
-    // Nothing continues for the project the route left: no second page, no dependent workflow.
-    expect(server.calls.list).not.toContainEqual({ cursor: "git:2" })
+    // Nothing continues for the project that was left.
     expect(server.calls.workflow).toEqual([server.coordinatorID(plain)])
   })
 
   test("drops a previous project's dependent workflow that arrives late", async () => {
     const server = createFakeServer(local, [git, plain])
     const held = server.hold("workflow:git")
-    const view = openPage([server], href(server, git))
+    const view = openFiles(server, git)
     await until(() => server.calls.workflow.includes(server.coordinatorID(git)))
 
-    view.go(href(server, plain))
+    view.go(server, plain)
     await until(() => loaded(view.text(), plain))
     held.resolve()
     await settle()
@@ -544,26 +432,10 @@ describe("Herdr project page", () => {
     expect(loaded(view.text(), plain)).toBe(true)
   })
 
-  test("a global link without a folder shows an error, requests nothing and opens no draft", async () => {
-    const server = createFakeServer(local, [loose])
-    const view = openPage([server], projectHref(server.key, "global"))
-    await until(() => !!view.container.querySelector('[role="alert"]'))
-    await settle()
-
-    expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
-      "This link doesn’t name a folder. Open the project from Home.",
-    )
-    expect(server.calls).toEqual({ list: [], projectWorkflows: [], workflow: [], saveNote: [] })
-    expect(view.button("herdr-project-new-session")).toBeNull()
-    expect(view.button("herdr-note-new")).toBeNull()
-    expect(view.text()).not.toContain("/shared-global-row")
-    expect(drafts).toEqual([])
-  })
-
   test("a notes-only coordinator shows and saves its notes without a plan", async () => {
     const notes = { ...git, coordinator: { ...team("git"), hasPlan: false, reportCount: 0 } }
     const server = createFakeServer(local, [notes])
-    const view = openPage([server], href(server, notes))
+    const view = openFiles(server, notes)
     await until(() => loaded(view.text(), notes))
 
     expect(view.container.querySelector('[data-slot="herdr-project-plan"]')).toBeNull()
@@ -598,7 +470,7 @@ describe("Herdr project page", () => {
   test("a late response of a cancelled save keeps the note saved after it", async () => {
     const server = createFakeServer(local, [git])
     const first = server.hold("saveNote:First title")
-    const view = openPage([server], href(server, git))
+    const view = openFiles(server, git)
     await until(() => loaded(view.text(), git))
 
     view.saveNewNote("First")
@@ -620,7 +492,7 @@ describe("Herdr project page", () => {
   test("a failed cancelled save does not stop the next one", async () => {
     const server = createFakeServer(local, [git])
     const first = server.hold("saveNote:First title")
-    const view = openPage([server], href(server, git))
+    const view = openFiles(server, git)
     await until(() => loaded(view.text(), git))
 
     view.saveNewNote("First")
@@ -661,7 +533,7 @@ describe("Herdr project page", () => {
   test("a cancelled save that never finishes lets the next one through, and its late response changes nothing", async () => {
     const server = createFakeServer(local, [git])
     const first = server.hold("saveNote:First title")
-    const view = openPage([server], href(server, git))
+    const view = openFiles(server, git)
     await until(() => loaded(view.text(), git))
 
     await expireSave(server, () => {
@@ -691,7 +563,7 @@ describe("Herdr project page", () => {
     server.hold("saveNote:First title")
 
     if (rejects) server.rejectOnAbort("saveNote:First title")
-    const view = openPage([server], href(server, git))
+    const view = openFiles(server, git)
     await until(() => loaded(view.text(), git))
 
     await expireSave(server, () => view.saveNewNote("First"))
@@ -710,238 +582,11 @@ describe("Herdr project page", () => {
   test("a project without Herdr coordinators shows an empty state and no note editor", async () => {
     const empty = { ...git, coordinator: undefined }
     const server = createFakeServer(local, [empty])
-    const view = openPage([server], href(server, empty))
+    const view = openFiles(server, empty)
     await until(() => view.text().includes("No Herdr sessions in this project yet."))
 
     expect(view.button("herdr-note-new")).toBeNull()
     expect(view.button("herdr-note-edit")).toBeNull()
     expect(server.calls.workflow).toEqual([])
-  })
-})
-
-describe("Home project rows", () => {
-  const connection = { type: "http" as const, http: { url: "http://localhost:4096" } }
-
-  const known = { id: "proj_git", worktree: "/repos/git" }
-
-  const unknown = { worktree: "/repos/unresolved" }
-
-  type ViewProps = Parameters<typeof HomeProjectsView>[0]
-
-  const openHome = (input: Pick<ViewProps, "canOpenProjectPage" | "onOpenProjectPage">) =>
-    mount(() =>
-      createComponent(HomeProjectsView, {
-        language: useLanguage(),
-        servers: [connection],
-        projects: [known, unknown],
-        selection: { server: ServerConnection.key(connection) },
-        serverHealth: () => undefined,
-        serverLabel: () => "Local",
-        projectsForServer: () => [known, unknown],
-        collapsed: () => false,
-        canRevealProject: () => false,
-        hasUnread: () => false,
-        onWheel() {},
-        onChooseProject() {},
-        onFocusServer() {},
-        onToggleCollapsed() {},
-        onEditServer() {},
-        canRemoveServer: () => false,
-        onRemoveServer() {},
-        canHideServer: () => false,
-        onHideServer() {},
-        onSelectProject() {},
-        onOpenProjectNewSession() {},
-        canImportSession: false,
-        onImportSession() {},
-        onEditProject() {},
-        onRevealProject() {},
-        onClearNotifications() {},
-        onHideProject() {},
-        onOpenSettings() {},
-        onOpenHelp() {},
-        ...input,
-      }),
-    )
-
-  const buttons = (view: ReturnType<typeof openHome>) =>
-    view.container.querySelectorAll('[data-action="home-project-page"]').length
-
-  test("only a project with an ID opens its page", () => {
-    const onOpenProjectPage = mock<NonNullable<ViewProps["onOpenProjectPage"]>>(() => {})
-    const view = openHome({ onOpenProjectPage })
-
-    expect(view.container.querySelectorAll('[data-component="home-project-row"]')).toHaveLength(2)
-    expect(buttons(view)).toBe(1)
-
-    view.click("home-project-page")
-    expect(onOpenProjectPage.mock.calls).toEqual([[connection, known]])
-  })
-
-  test("the button needs a handler and an available project page", () => {
-    expect(buttons(openHome({}))).toBe(0)
-    expect(buttons(openHome({ onOpenProjectPage() {}, canOpenProjectPage: () => false }))).toBe(0)
-    expect(buttons(openHome({ onOpenProjectPage() {}, canOpenProjectPage: () => true }))).toBe(1)
-  })
-})
-
-/** The real client data store, with nothing loaded, over a server where Herdr is on only in the folders `enabled`. */
-function createFlagServer(enabled: string[]) {
-  const requests: string[] = []
-
-  const answer = async (input: RequestInfo | URL) => {
-    const url = new URL(input instanceof Request ? input.url : input)
-    const directory = url.searchParams.get("location[directory]") || "/server"
-
-    if (url.pathname !== "/api/experimental/flag") return Response.json({ directory })
-
-    requests.push(directory)
-
-    return Response.json({ location: { directory }, data: { herdr: enabled.includes(directory) } })
-  }
-
-  const api = OpenCode.make({
-    baseUrl: "http://opencode.local",
-    fetch: Object.assign(answer, { preconnect: () => {} }),
-  })
-
-  return createRoot((dispose) => {
-    disposers.push(dispose)
-    const [status, setStatus] = createSignal<"connected" | "connecting">("connecting")
-
-    const data = createData({
-      api: () => api,
-      directory: "",
-      connection: { status },
-      event: { on: () => () => {}, listen: () => () => {} },
-    })
-
-    return { requests, connect: () => setStatus("connected"), ctx: { sdk: { connection: { status } }, data } }
-  })
-}
-
-describe("Home", () => {
-  const first = { type: "http" as const, http: { url: "http://localhost:4096" } }
-
-  const second = { type: "http" as const, http: { url: "http://localhost:4097" } }
-
-  const project = (id: string, worktree: string) => ({
-    id,
-    worktree,
-    worktrees: [],
-    sandboxes: [],
-    time: { created: 1, updated: 1, active: 1 },
-  })
-
-  const projects = [project("proj_off", "/repos/off"), project("proj_on", "/repos/on")]
-
-  type Controller = Parameters<typeof HomeProjects>[0]["projects"]
-
-  // `collapsed` holds the URLs of the servers whose stored preference is collapsed.
-  const controller = (servers: (typeof first)[], collapsed: string[]): Controller => ({
-    copy: { language: useLanguage() },
-    selection: { value: () => ({ server: ServerConnection.key(servers[0]) }) },
-    server: {
-      list: () => servers,
-      health: () => ({ type: "healthy", version: "1.0.0" }),
-      label: () => "Server",
-      projects: () => projects,
-      collapsed: (server) => collapsed.includes(ServerConnection.key(server)),
-      toggleCollapsed() {},
-      canRemove: () => false,
-      remove: async () => {},
-      canHide: () => false,
-      hide() {},
-      edit() {},
-      authenticate: () => false,
-      focus() {},
-    },
-    project: {
-      list: () => projects,
-      select() {},
-      add() {},
-      openNewSession() {},
-      canImportSession: false,
-      importingSession: () => false,
-      importSession() {},
-      edit() {},
-      hasUnread: () => false,
-      clearNotifications() {},
-      choose() {},
-      hide() {},
-      canReveal: () => false,
-      reveal() {},
-    },
-    utility: { settings() {}, help() {} },
-  })
-
-  const listServer = (connection: typeof first) => {
-    const server = createFlagServer(["/repos/on"])
-    homeServers.set(ServerConnection.key(connection), server)
-
-    return server
-  }
-
-  const openHome = (servers: (typeof first)[], collapsed: string[] = []) => {
-    const history = createMemoryHistory()
-    const Screen = () => createComponent(HomeProjects, { projects: controller(servers, collapsed) })
-    const view = mount(() => createComponent(MemoryRouter, { history, root: Screen }))
-
-    return {
-      ...view,
-      history,
-      rows: () => view.container.querySelectorAll('[data-component="home-project-row"]').length,
-      actions: () => view.container.querySelectorAll('[data-action="home-project-page"]').length,
-    }
-  }
-
-  const everyFolder = ["/server", "/repos/off", "/repos/on"]
-
-  test("a fresh window loads each project's Herdr flag and shows the Project action where it is on", async () => {
-    const server = listServer(first)
-    const view = openHome([first])
-    await settle()
-
-    expect(server.requests).toEqual([])
-    expect(view.actions()).toBe(0)
-
-    server.connect()
-    await until(() => view.actions() > 0)
-    await settle()
-
-    expect(server.requests).toEqual(everyFolder)
-    expect(view.rows()).toBe(2)
-    expect(view.actions()).toBe(1)
-
-    view.click("home-project-page")
-    await until(() => view.history.get() !== "/")
-    expect(view.history.get()).toBe(projectHref(ServerConnection.key(first), "proj_on", "/repos/on"))
-  })
-
-  test("a single server lists its projects, and loads their flags, whatever its collapsed preference says", async () => {
-    const server = listServer(first)
-    server.connect()
-    const view = openHome([first], [ServerConnection.key(first)])
-    await until(() => view.actions() > 0)
-    await settle()
-
-    expect(view.rows()).toBe(2)
-    expect(view.actions()).toBe(1)
-    expect(server.requests).toEqual(everyFolder)
-  })
-
-  test("with several servers, a collapsed one loads no flags", async () => {
-    const collapsed = listServer(first)
-    const expanded = listServer(second)
-    collapsed.connect()
-    expanded.connect()
-    const view = openHome([first, second], [ServerConnection.key(first)])
-    await until(() => view.actions() > 0)
-    await settle()
-
-    expect(view.rows()).toBe(2)
-    expect(view.actions()).toBe(1)
-    expect(expanded.requests).toEqual(everyFolder)
-    expect(collapsed.requests).toEqual([])
   })
 })

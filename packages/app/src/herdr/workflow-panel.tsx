@@ -5,8 +5,7 @@ import { PanelContext } from "@opencode/plugin/gui/host"
 import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, Show, Suspense } from "solid-js"
 import { createStore } from "solid-js/store"
 import { HerdrArtifactViewer } from "@/herdr/artifact-viewer"
-import { resolveProjectDirectory } from "@/herdr/project-route"
-import { readHerdrMembership } from "@/herdr/session"
+import { herdrProjectDirectory, readHerdrMembership } from "@/herdr/session"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePluginHost } from "@/runtime/plugin/host"
 import { Contribution } from "@/runtime/plugin/render"
@@ -24,8 +23,14 @@ const MobilePanelDrawer = lazy(async () => {
 
 const AGENTS_PLUGIN = "herdr-agents"
 
+/** The plugin's pane of agents; it has another for the files. */
+const AGENTS_PANEL = "panel"
+
 /** Published by the built-in Herdr Agents plugin, and off where its pane is not available. */
 const AGENTS_COMMAND = `${AGENTS_PLUGIN}.toggle`
+
+/** Published by the same plugin: the plan, reports and notes beside the conversation. */
+const FILES_COMMAND = `${AGENTS_PLUGIN}.files`
 
 export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined; working?: () => boolean }) {
   const server = useServerSDK()
@@ -134,20 +139,26 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined; wo
 
   const hasPlanOrReports = () => !!plan() || !!workflow()?.artifacts.reports.length
   const hasFiles = () => hasPlanOrReports() || !!workflow()?.artifacts.notes.length
-  const hasAgents = createMemo(() => command.options.some((item) => item.id === AGENTS_COMMAND && !item.disabled))
+  const available = (id: string) => command.options.some((item) => item.id === id && !item.disabled)
+  const hasAgents = createMemo(() => available(AGENTS_COMMAND))
 
+  // Beside the conversation where there is a side region; a narrow screen, or the plugin turned off, gets the dialog.
   const openViewer = () => {
+    if (!narrow() && available(FILES_COMMAND)) {
+      command.trigger(FILES_COMMAND)
+
+      return
+    }
+
     const current = workflow()
     const session = props.session
 
     if (!current || !session) return
 
-    const directory = session.location.directory
-
     setViewing({
       sessionID: session.id,
       workflow: current,
-      projectDirectory: resolveProjectDirectory(session.projectID, directory, projects.list()) ?? directory,
+      projectDirectory: herdrProjectDirectory(session, projects.list()),
     })
   }
 
@@ -361,7 +372,10 @@ function AgentsPane(props: { title: string; visible: boolean }) {
       const context = plugins.context(AGENTS_PLUGIN)
       const session = context?.sessions.current()
       const screen = context?.screen.current()
-      const panel = plugins.items(Panel).find((item) => item.plugin === AGENTS_PLUGIN)?.value
+
+      const panel = plugins
+        .items(Panel)
+        .find((item) => item.plugin === AGENTS_PLUGIN && item.value.id === AGENTS_PANEL)?.value
 
       return session && screen && panel ? { session, screen, panel } : undefined
     },

@@ -88,6 +88,9 @@ export const Persona = Schema.Struct({
   model: Schema.optional(Model.Ref),
   cliModel: Schema.optional(CliModel),
   effort: Schema.optional(Effort),
+  // Claude only: run in its "auto" permission mode, which decides by itself which commands may run. Unset, Claude asks
+  // the user about each command it does not already allow.
+  autoApprove: Schema.optional(Schema.Boolean),
 })
 export type Persona = typeof Persona.Type
 
@@ -112,6 +115,8 @@ export const Settings = Schema.Struct({
   coordinator: Schema.optional(Model.Ref),
   implementer: Schema.optional(Model.Ref),
   reviewer: Schema.optional(Model.Ref),
+  // Translates plans, reports and notes. Unset, only free OpenCode models do. Never part of a Session's membership.
+  translator: Schema.optional(Model.Ref),
   planning: Schema.optional(Profile),
   programming: Schema.optional(Profile),
   personas: Schema.optional(Schema.Array(CustomPersona).check(Schema.isMaxLength(maxPersonas))),
@@ -139,6 +144,15 @@ export type Membership = typeof Membership.Type
 
 export const cliID = (worker: Persona) =>
   worker.engine === "custom" ? worker.cliID : worker.engine === "opencode" ? undefined : worker.engine
+
+/** The variables an isolated Desktop profile points at its own folders. */
+export const profileDirs = ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"] as const
+
+/**
+ * Carries the user's own `profileDirs` values as a JSON object from Desktop to its service. Subscription CLIs get them
+ * back: with the profile's values, Claude Code for example installs its updates inside the app's data folder.
+ */
+export const userDirsEnv = "OPENCODE_HERDR_USER_DIRS"
 
 export function isRelease(version: string | undefined) {
   return version !== undefined && /^\d+\.\d+\.\d+-herdr\.rc\.\d+$/.test(version)

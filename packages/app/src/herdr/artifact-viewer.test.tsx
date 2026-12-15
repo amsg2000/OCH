@@ -5,13 +5,23 @@ import type {
   SessionInfo,
 } from "@opencode/client/promise"
 import { OpenCode } from "@opencode/client/promise"
+import { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
 import { createMemoryHistory, MemoryRouter } from "@solidjs/router"
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, jest, mock, test } from "bun:test"
 import { createRequire } from "node:module"
-import { createComponent, createContext, createRoot, createSignal, Show, useContext, type Component } from "solid-js"
+import {
+  createComponent,
+  createContext,
+  createRoot,
+  createSignal,
+  Show,
+  useContext,
+  type Component,
+  type JSX,
+} from "solid-js"
 import { render } from "solid-js/web"
 import { createRequestQueue } from "@/runtime/server/request-queue"
-import { projectHref } from "./project-route"
 
 // Bun does not compile Solid JSX. Compile the real components with the same presets as Vite.
 const require = createRequire(import.meta.url)
@@ -54,6 +64,9 @@ const calls = {
 
 let workflow: HerdrWorkflowResponse
 
+/** Whether the plugin's files command is on; with it off the bar falls back to the dialog. */
+let filesCommand = false
+
 const model = { providerID: "opencode", id: "free-model" }
 
 /** How the server answers a translation. It ignores the abort signal, like a response already on its way. */
@@ -79,6 +92,7 @@ const server = {
   key: "local",
   ctx: {
     projects: { list: () => [{ id: "proj_git", worktree: directory }] },
+    data: { session: { get: () => session } },
     sdk: {
       api: {
         session: { list: async () => ({ data: [], cursor: {} }) },
@@ -129,7 +143,10 @@ const command = await import("@/shell/commands/command")
 mock.module("@/shell/commands/command", () => ({
   ...command,
   useCommand: () => ({
-    options: [{ id: "herdr-agents.toggle", title: "Toggle Herdr agents" }],
+    options: [
+      { id: "herdr-agents.toggle", title: "Toggle Herdr agents" },
+      { id: "herdr-agents.files", title: "Toggle Herdr files", disabled: !filesCommand },
+    ],
     trigger: (id: string) => calls.commands.push(id),
   }),
 }))
@@ -170,6 +187,8 @@ const agents = {
   sessions: { current: () => mounted, list: () => [mounted] },
   screen: { current: () => ({}) },
   layout: { narrow, state: () => "closed", open() {}, hide() {} },
+  // The app's own files view, as its plugin host provides it.
+  herdr: { Files: () => createComponent(HerdrFilesPane, { session: mounted }) },
 }
 
 // Loaded by URL: the entry belongs to another package's program and is not one of its exports.
@@ -199,13 +218,13 @@ const { LanguageProvider, loadLocaleDict } = await import("@/runtime/i18n/langua
 
 const { PlatformProvider } = await import("@/runtime/platform/platform")
 
-const { ServerConnection } = await import("@/runtime/server/registry")
-
-const { SettingsProvider } = await import("@/settings/model")
+const { SettingsProvider, useSettings } = await import("@/settings/model")
 
 const { HerdrArtifactViewer } = await import("./artifact-viewer")
 
-const { HerdrProjectPage } = await import("./project-page")
+const { default: HerdrFilesPane } = await import("./files-pane")
+
+const { HerdrProjectFiles } = await import("./project-files")
 
 const { HerdrWorkflowPanel } = await import("./workflow-panel")
 
@@ -293,6 +312,7 @@ beforeEach(() => {
   calls.translate.length = 0
   answer = async (input) => ({ translated: translated(input.targetLanguage), model })
   setNarrow(false)
+  filesCommand = false
   workflow = withNotes
 })
 
@@ -302,6 +322,8 @@ afterEach(() => {
 })
 
 /** `save` answers the native dialog; without it the platform has none, as on the web. */
+let settings!: ReturnType<typeof useSettings>
+
 function mount(content: Component, save?: () => Promise<boolean>, locale: "en" | "ar" = "en") {
   const saveFile = async (options: SaveOptions, text: string) => {
     calls.saveFile.push({ options, content: text })
@@ -327,6 +349,8 @@ function mount(content: Component, save?: () => Promise<boolean>, locale: "en" |
               get children() {
                 return createComponent(SettingsProvider, {
                   get children() {
+                    settings = useSettings()
+
                     return createComponent(DialogProvider, {
                       get children() {
                         return createComponent(content, {})
@@ -341,12 +365,17 @@ function mount(content: Component, save?: () => Promise<boolean>, locale: "en" |
       document.body.appendChild(document.createElement("div")),
     ),
   )
+  // Storage keeps an in-memory copy that outlives localStorage.clear().
+  settings.herdr.setTranslator("local", undefined)
 }
 
 const openPage = (save?: () => Promise<boolean>) => {
   const history = createMemoryHistory()
-  history.set({ value: projectHref(ServerConnection.Key.make("local"), "proj_git"), replace: true })
-  mount(() => createComponent(MemoryRouter, { history, root: () => createComponent(HerdrProjectPage, {}) }), save)
+  const scope = { projectID: "proj_git", directory }
+  mount(
+    () => createComponent(MemoryRouter, { history, root: () => createComponent(HerdrProjectFiles, { scope }) }),
+    save,
+  )
 }
 
 const openPanel = (save?: () => Promise<boolean>) => mount(() => createComponent(HerdrWorkflowPanel, { session }), save)
@@ -622,6 +651,22 @@ describe("Herdr workflow bar", () => {
     expect(calls.commands).toEqual(["herdr-agents.toggle"])
   })
 
+  test("opens the files beside the conversation, and in the dialog on a narrow window", async () => {
+    filesCommand = true
+    openPanel()
+    await until(() => buttons("herdr-workflow-view").length > 0)
+
+    click("herdr-workflow-view")
+    await settle()
+    expect(calls.commands).toEqual(["herdr-agents.files"])
+    expect(markdown()).toBeUndefined()
+
+    setNarrow(true)
+    await openFrom("herdr-workflow-view")
+    expect(markdown()).toBe(files.plan)
+    expect(calls.commands).toEqual(["herdr-agents.files"])
+  })
+
   test("a narrow window shows the plugin's own Agents pane in a drawer", async () => {
     workflow = {
       ...withNotes,
@@ -653,6 +698,104 @@ describe("Herdr workflow bar", () => {
     expect(document.body.textContent).not.toContain("Waiting for")
   })
 })
+
+describe("Herdr files pane", () => {
+  // Timers are the test's own, so the pane loads again only when a test says so.
+  beforeEach(() => jest.useFakeTimers())
+
+  afterEach(() => jest.useRealTimers())
+
+  const flush = async () => {
+    for (const _ of Array(50)) await Promise.resolve()
+  }
+
+  const openPane = async (save?: () => Promise<boolean>) => {
+    const panel = contributions.find(isFilesPanel)?.value
+
+    if (!panel) throw new Error("The plugin has no files panel")
+    mount(() => panel.render({ session: mounted }), save)
+    await flush()
+  }
+
+  const refresh = async (next: HerdrWorkflowResponse) => {
+    workflow = next
+    jest.advanceTimersByTime(3000)
+    await flush()
+  }
+
+  test("shows and exports the plan and reports without a dialog", async () => {
+    await openPane(async () => true)
+
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(markdown()).toBe(files.plan)
+
+    click("herdr-viewer-report", 1)
+    expect(markdown()).toBe(files.passed)
+
+    click("herdr-export")
+    await flush()
+    expect(calls.saveFile[0]?.options.defaultPath).toBe("/repos/git/Report-1.1.1.1-2.md")
+    expect(calls.saveFile[0]?.content).toBe(files.passed)
+  })
+
+  test("a refresh with nothing new keeps the open text and the rows in place", async () => {
+    await openPane()
+    const text = document.querySelector('[data-slot="herdr-viewer-markdown"]')
+    const row = buttons("herdr-viewer-report")[0]
+
+    await refresh(structuredClone(workflow))
+
+    expect(document.querySelector('[data-slot="herdr-viewer-markdown"]')).toBe(text)
+    expect(buttons("herdr-viewer-report")[0]).toBe(row)
+  })
+
+  test("a changed plan shows in place and drops the translation of the old one", async () => {
+    await openPane()
+    nextLanguage()
+    click("herdr-translate")
+    await flush()
+    expect(slot("herdr-translate-model")).toBeDefined()
+    const text = document.querySelector('[data-slot="herdr-viewer-markdown"]')
+
+    await refresh({ ...full, artifacts: { ...full.artifacts, plan: { markdown: "# New", contentHash: "p2" } } })
+
+    expect(markdown()).toBe("# New")
+    expect(slot("herdr-translate-model")).toBeUndefined()
+    expect(document.querySelector('[data-slot="herdr-viewer-markdown"]')).toBe(text)
+  })
+
+  test("the reader of an active report stays on its package once the round closes", async () => {
+    await openPane()
+    click("herdr-viewer-report", 2)
+    expect(markdown()).toBe(files.active)
+
+    await refresh({
+      ...full,
+      artifacts: {
+        ...full.artifacts,
+        reports: full.artifacts.reports.map((report) =>
+          report.active
+            ? {
+                ...report,
+                id: "1.1.1.2#1",
+                active: false,
+                verdict: "PASS" as const,
+                contentHash: "r4",
+                markdown: "done",
+              }
+            : report,
+        ),
+      },
+    })
+
+    expect(markdown()).toBe("done")
+  })
+})
+
+type FilesPanel = { readonly id: string; render(props: { readonly session: typeof mounted }): JSX.Element }
+
+const isFilesPanel = (item: Contribution): item is Contribution & { value: FilesPanel } =>
+  "render" in item.value && "id" in item.value && item.value.id === "files"
 
 // The first two languages of the list, under the names the server gets: never the app's own keys "zh" and "zht".
 const chinese = "简体中文"
@@ -848,6 +991,45 @@ describe("Herdr translation", () => {
     expect(translateError()).toBeUndefined()
   })
 
+  test("asks the model chosen in Settings, also after it changes while the file shows", async () => {
+    await openViewer(full)
+    nextLanguage()
+    settings.herdr.setTranslator(
+      "local",
+      Model.Ref.make({ providerID: Provider.ID.make(model.providerID), id: Model.ID.make(model.id) }),
+    )
+    await translate()
+    settings.herdr.setTranslator("local", undefined)
+    nextLanguage()
+    await translate()
+
+    expect(calls.translate.map((call) => call.input.model)).toEqual([model, undefined])
+  })
+
+  test("when every free model refuses, it points to the translation model setting in the reader's language", async () => {
+    const client = OpenCode.make({
+      baseUrl: "http://opencode.local",
+      fetch: Object.assign(
+        async () =>
+          new Response(
+            '{"_tag":"ServiceUnavailableError","message":"big-pickle refused.","service":"herdr free translation"}',
+            { status: 503, headers: { "content-type": "application/json" } },
+          ),
+        { preconnect: () => {} },
+      ),
+    })
+
+    answer = (input) => client.experimental.herdr.translate(input)
+    await loadLocaleDict("ar")
+    await openViewer(full, undefined, directory, "ar")
+    click("herdr-translate")
+    await until(() => translateError() !== undefined)
+
+    expect(translateError()).toBe(
+      "تعذّرت الترجمة بالنماذج المجانية الآن. حاول لاحقًا، أو اختر نموذج ترجمة من الإعدادات › \u2066Herdr\u2069.",
+    )
+  })
+
   test("a server that never answers in time shows the localized timeout, and the next try works", async () => {
     // The app's real request queue, with a shorter wait for the response headers.
     const queue = createRequestQueue({
@@ -860,7 +1042,7 @@ describe("Herdr translation", () => {
           }),
         { preconnect: () => {} },
       ),
-      headersTimeoutMs: 10,
+      setupHeadersTimeoutMs: 10,
     })
 
     disposers.push(queue.dispose)

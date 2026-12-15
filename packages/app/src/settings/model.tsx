@@ -545,6 +545,9 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
             },
           })
         },
+        setTranslator(server: string, translator: Herdr.Settings["translator"]) {
+          setStore("herdr", { ...store.herdr, [server]: { ...store.herdr?.[server], translator } })
+        },
         setPersonas(
           server: string,
           update: (personas: readonly Herdr.CustomPersona[]) => readonly Herdr.CustomPersona[],

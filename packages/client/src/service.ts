@@ -40,6 +40,8 @@ export type StopOptions = {
   readonly file?: string
   /** How to handle persistent terminals before stopping the service. */
   readonly pty?: "clear" | "handoff"
+  /** Milliseconds the service gets to exit by itself before it is killed. Defaults to 5 seconds. */
+  readonly grace?: number
 }
 
 /** Contents of the local service registration file. */

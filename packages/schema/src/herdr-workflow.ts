@@ -19,13 +19,13 @@ export const WorkPackage = Schema.Struct({
   retries: Schema.Number,
   notes: Schema.optional(Schema.String.check(Schema.isMaxLength(4000))),
   dependsOn: Schema.Array(PackageID),
-  objective: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)),
-  steps: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8000)),
-  tools: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
+  objective: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_000)),
+  steps: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(32_000)),
+  tools: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)),
   files: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512))),
-  acceptance: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)),
-  acceptanceCommand: Schema.optional(Schema.String.check(Schema.isMaxLength(2000))),
-  constraints: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)),
+  acceptance: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_000)),
+  acceptanceCommand: Schema.optional(Schema.String.check(Schema.isMaxLength(4000))),
+  constraints: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_000)),
 })
 export type WorkPackage = typeof WorkPackage.Type
 
@@ -83,6 +83,8 @@ export const PackageRun = Schema.Struct({
   seal: Schema.optional(ReviewSeal),
   closedAt: Schema.optional(Schema.Number),
   revisionHash: Schema.optional(Schema.String),
+  /** The file an imported report came from. OpenCode neither ran nor checked the work it describes. */
+  imported: Schema.optional(Schema.String),
 })
 export type PackageRun = typeof PackageRun.Type
 
@@ -129,5 +131,7 @@ export const State = Schema.Struct({
   workerEpoch: Schema.optional(Schema.Number),
   history: Schema.optional(Schema.Array(PackageRun)),
   notes: Schema.optional(Schema.Array(WorkflowNote)),
+  /** Set when the plan was imported from an old project's files. */
+  imported: Schema.optional(Schema.Struct({ plan: Schema.String, at: Schema.Number })),
 })
 export type State = typeof State.Type

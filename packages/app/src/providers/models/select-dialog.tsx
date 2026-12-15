@@ -622,7 +622,12 @@ function ChatgptPlanFooter() {
   )
 }
 
-export function DialogSelectModel(props: { provider?: string; model?: ModelState }) {
+export function DialogSelectModel(props: {
+  provider?: string
+  model?: ModelState
+  /** Managing models needs a session's context. Set where there is none. */
+  hideManage?: boolean
+}) {
   const dialog = useDialog()
   const language = useLanguage()
   const data = useData()
@@ -1266,14 +1271,16 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
                     onClick={connect}
                   />
                 </Tooltip>
-                <Tooltip placement="top" gutter={4} value={language.t("dialog.model.manage")} ignoreSafeArea={false}>
-                  <IconButton
-                    variant="ghost-muted"
-                    icon={<Icon name="sliders" />}
-                    aria-label={language.t("dialog.model.manage")}
-                    onClick={manage}
-                  />
-                </Tooltip>
+                <Show when={!props.hideManage}>
+                  <Tooltip placement="top" gutter={4} value={language.t("dialog.model.manage")} ignoreSafeArea={false}>
+                    <IconButton
+                      variant="ghost-muted"
+                      icon={<Icon name="sliders" />}
+                      aria-label={language.t("dialog.model.manage")}
+                      onClick={manage}
+                    />
+                  </Tooltip>
+                </Show>
               </>
             }
             items={rows()}

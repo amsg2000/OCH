@@ -10,6 +10,8 @@ export function HomeSessions(props: {
   scroll: HomeScrollController
   searchScope?: JSX.Element
   searchInline?: boolean
+  /** Shown below the session list. */
+  below?: JSX.Element
 }) {
   return (
     <Show when={props.sessions.session.server()}>
@@ -61,6 +63,7 @@ export function HomeSessions(props: {
           onSearchHighlight={props.search.result.highlight}
           onSearchSelect={props.search.result.select}
           searchScope={props.searchScope}
+          below={props.below}
         />
       )}
     </Show>

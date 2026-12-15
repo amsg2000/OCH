@@ -3,6 +3,7 @@ import http from "node:http"
 import path from "node:path"
 import { getCACertificates, setDefaultCACertificates } from "node:tls"
 import { app, shell } from "electron"
+import { Herdr } from "@opencode/schema/herdr"
 import { Effect, Path } from "effect"
 import { APP_USER_MODEL_ID, HERDR_PROFILE } from "../constants"
 import { isCollidingDevShortcut } from "../identity"
@@ -12,6 +13,7 @@ import { registerRendererProtocol, setDockIcon, setProtocolReporter } from "../w
 import { scoped } from "../native/logging"
 import { applySpellcheck, spellcheckMenuItems } from "../native/spellcheck"
 import { nativeT } from "../native/translations"
+import { addExportedUserDirs } from "./user-dirs"
 
 // electron-context-menu attaches to every existing and future window, so it can load once the first
 // window is up instead of holding up startup with its dependency tree.
@@ -58,6 +60,7 @@ export const preferApplicationEnvironment = Effect.gen(function* () {
           XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
           XDG_DATA_HOME: process.env.XDG_DATA_HOME,
           XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+          [Herdr.userDirsEnv]: addExportedUserDirs(process.env, shellEnv ?? {}),
           OPENCODE_FLAGS: process.env.OPENCODE_FLAGS,
           PATH: [path.join(app.getPath("home"), ".local", "bin"), process.env.PATH, shellEnv?.PATH]
             .filter(Boolean)

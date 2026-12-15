@@ -17,6 +17,7 @@ import { marks } from "./marks"
 import { createBackgroundNotice } from "./background-notice"
 import {
   createDriver,
+  endsApp,
   isQuitting,
   preventsQuit,
   quitsWhenAllWindowsClosed,
@@ -55,15 +56,23 @@ const runtime = Layer.effect(
 
     // A hung step would otherwise leave every quit, or the app after a failed handoff, waiting on it forever.
     const driver = createDriver({
-      stop: () =>
-        runPromise(
+      stop: () => {
+        // The windows go at once: what still stops in the background takes up to the limit below. A full-screen window
+        // stays until it closes, since hiding one leaves its empty macOS space behind.
+        if (endsApp(driver.state()))
+          BrowserWindow.getAllWindows()
+            .filter((win) => !win.isFullScreen())
+            .forEach((win) => win.hide())
+
+        return runPromise(
           shutdown.stop.pipe(
             Effect.timeoutOrElse({
-              duration: "10 seconds",
+              duration: "5 seconds",
               orElse: () => Effect.logError("shutdown timed out, continuing anyway"),
             }),
           ),
-        ),
+        )
+      },
       resume: () =>
         runPromise(
           shutdown.resume.pipe(

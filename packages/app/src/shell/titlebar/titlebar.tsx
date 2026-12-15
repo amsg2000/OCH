@@ -17,7 +17,6 @@ import { useSettings } from "@/settings/model"
 import { useProjectNavigation } from "@/shell/project-navigation"
 import { useProjectBrowser } from "@/home/projects/browse"
 import { useProjectStart } from "@/home/projects/start"
-import { resolveProjectDirectory } from "@/herdr/project-route"
 import { WindowsAppMenu } from "./windows-menu"
 import { createTitlebarHistory } from "./history"
 import { TitlebarTabStrip } from "@/shell/titlebar/tab-strip"
@@ -368,21 +367,6 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
 
                   const model = tabs.stateValue<ComposerState>(activeTab, "prompt")?.model.current()
                   void tabs.newDraft({ server: activeTab.server, directory: activeTab.directory, draftID }, "", model)
-
-                  return true
-                }
-
-                case "project": {
-                  const directory = resolveProjectDirectory(
-                    route.projectID,
-                    route.directory,
-                    global.serverCtx(route.server)?.projects.list(),
-                  )
-
-                  // Never falls back to Home's selection, which can be another project.
-                  if (!directory) return false
-
-                  void tabs.newDraft({ server: route.server, directory, draftID }, "")
 
                   return true
                 }

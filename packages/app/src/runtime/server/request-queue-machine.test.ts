@@ -144,6 +144,20 @@ describe("classifyRequest", () => {
       )
   })
 
+  test("waits longer for worktree setup and for Herdr model answers", () => {
+    const setup = (method: string, path: string) => {
+      const kind = classifyRequest(method, new URL(`http://server${path}`))
+
+      return !kind.bypass && kind.setup
+    }
+
+    expect(setup("POST", "/api/worktree")).toBe(true)
+    expect(setup("POST", "/api/experimental/herdr/project/import")).toBe(true)
+    expect(setup("POST", "/api/experimental/herdr/workflow/translate")).toBe(true)
+    expect(setup("GET", "/api/worktree")).toBe(false)
+    expect(setup("GET", "/api/experimental/herdr/workflow")).toBe(false)
+  })
+
   test("leaves paths outside the prefix alone", () => {
     expect(classifyRequest("GET", new URL("http://server/api/event"), "/opencode").bypass).toBe(true)
     expect(classifyRequest("GET", new URL("http://server/opencode-other/api/event"), "/opencode").bypass).toBe(false)

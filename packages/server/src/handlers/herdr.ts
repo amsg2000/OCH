@@ -1,10 +1,17 @@
+import { Agent } from "@opencode/core/agent"
+import { Environment } from "@opencode/core/environment/index"
 import { Flag } from "@opencode/core/flag"
+import { HerdrImport } from "@opencode/core/herdr/import"
 import { HerdrWorkflowEngine } from "@opencode/core/herdr/workflow"
 import { Instance } from "@opencode/core/instance/service"
 import { Job } from "@opencode/core/job"
 import { KV } from "@opencode/core/kv"
+import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
 import { HerdrDaemon } from "@opencode/core/persistent-pty/herdr"
+import { Ripgrep } from "@opencode/core/ripgrep"
+import { AbsolutePath } from "@opencode/core/schema"
+import { Permission } from "@opencode/core/permission"
 import { Session } from "@opencode/core/session"
 import { HerdrSession } from "@opencode/core/session/herdr"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -12,6 +19,7 @@ import { HerdrCli } from "@opencode/core/tool/plugin/herdr-cli"
 import { ConflictError, InvalidRequestError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import type {
   ArtifactRef,
+  ImportProjectResponse,
   ProjectWorkflowItem,
   RenderedReport,
   TranslateResponse,
@@ -27,13 +35,26 @@ import type { SessionMessage } from "@opencode/schema/session-message"
 import { Global } from "@opencode/util/global"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppProcess } from "@opencode/util/process"
-import { DateTime, Effect, Option } from "effect"
+import { DateTime, Effect, Option, Schema } from "effect"
 import { createHash } from "node:crypto"
+import { stat } from "node:fs/promises"
 import path from "node:path"
 import { locationErrors } from "../location"
 import { missingSession } from "./session-error"
 
 const listPageSize = 200
+// Free models run into usage limits one by one, so an import or a translation tries a few before it gives up.
+const maxFreeModels = 4
+const explore = Agent.ID.make("explore")
+const readOnly: Permission.Ruleset = [
+  { action: "*", resource: "*", effect: "deny" },
+  { action: "grep", resource: "*", effect: "allow" },
+  { action: "glob", resource: "*", effect: "allow" },
+  { action: "read", resource: "*", effect: "allow" },
+  { action: "read", resource: "*.env", effect: "deny" },
+  { action: "read", resource: "*.env.*", effect: "deny" },
+]
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))
 
 /** `herdr.*` in the `server.experimental` group. */
 export const makeHerdr = Effect.gen(function* () {
@@ -181,6 +202,113 @@ export const makeHerdr = Effect.gen(function* () {
           : listRoots(project, page.cursor.next).pipe(Effect.map((rest) => [...page.data, ...rest])),
       ),
     )
+
+  // Asks the Explore agent in a short-lived session, one free model after another. The agent can search
+  // the folder itself, and can read the project and do nothing else. OpenCode's gateway may still refuse free usage.
+  // A child session would report back to the coordinator and start it, so this one stands alone.
+  const answerWith = Effect.fnUntraced(function* (
+    location: Location.Ref,
+    models: readonly Model.Ref[],
+    request: HerdrImport.Request,
+  ) {
+    const failures: string[] = []
+    for (const model of models) {
+      const answer = yield* Effect.acquireUseRelease(
+        sessions.create({
+          location,
+          title: "Reading the old plan",
+          agent: explore,
+          model,
+          metadata: {},
+          permissions: readOnly,
+        }),
+        (reader) =>
+          Effect.gen(function* () {
+            yield* sessions.prompt({
+              sessionID: reader.id,
+              text: [
+                request.instructions,
+                "You may search and read the project's files with your tools when that helps. Change nothing.",
+                `Finish with only one JSON value that fits this JSON Schema, without any other text:\n${JSON.stringify(request.output)}`,
+                `The data:\n\n${request.data}`,
+              ].join("\n\n"),
+            })
+            yield* sessions.wait(reader.id)
+            const last = (yield* sessions.context(reader.id)).findLast((message) => message.type === "assistant")
+            if (last?.error) {
+              failures.push(last.error.message)
+              yield* Effect.logWarning("Herdr import model failed", { model: model.id, error: last.error })
+            }
+            const text = last?.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n") ?? ""
+            return Option.getOrUndefined(decodeJson(jsonText(text)))
+          }),
+        (reader) => sessions.interrupt(reader.id).pipe(Effect.andThen(sessions.remove(reader.id)), Effect.ignore),
+      ).pipe(
+        Effect.timeout("3 minutes"),
+        Effect.tapError((error) => Effect.logWarning("Herdr import model failed", { model: model.id, error })),
+        Effect.orElseSucceed(() => undefined),
+      )
+      if (answer !== undefined && request.accepts(answer)) return { answer, model }
+    }
+    return yield* new ServiceUnavailableError({
+      message: `No usable answer from ${models.map((model) => model.id).join(", ")}. ${failures.at(-1) ?? ""}`.trim(),
+      service: "herdr import",
+    })
+  })
+
+  // Translates in a short-lived session, one model after another. OpenCode's gateway may still refuse free usage for all
+  // of them. The coordinator's own session would add its private messages. Generation runs no tool, and nothing is
+  // admitted to the coordinator.
+  const translateWith = Effect.fnUntraced(function* (
+    location: Location.Ref,
+    models: readonly Model.Ref[],
+    markdown: string,
+    targetLanguage: string,
+    chosen: boolean,
+  ) {
+    const instructions = translationInstructions(targetLanguage)
+    const failures: string[] = []
+    for (const model of models) {
+      const result = yield* Effect.acquireUseRelease(
+        sessions.create({ location, title: "Translating a Herdr file", model, metadata: {} }),
+        (translator) =>
+          sessions.generate({
+            sessionID: translator.id,
+            awaitPlugins: false,
+            model,
+            // A chosen model may charge for its input, so it gets the document without the session's own instructions.
+            ...(chosen
+              ? { history: false, system: instructions, prompt: markdown }
+              : { policy: "free-opencode", prompt: `${instructions}\n\nThe document:\n\n${markdown}` }),
+          }),
+        (translator) => sessions.remove(translator.id).pipe(Effect.ignore),
+      ).pipe(
+        // The app stops waiting after five minutes.
+        Effect.timeout(chosen ? "5 minutes" : "2 minutes"),
+        Effect.catch((error) =>
+          Effect.logWarning("Herdr translation model failed", { model: model.id, error }).pipe(
+            Effect.andThen(Effect.sync(() => void failures.push(error.message))),
+          ),
+        ),
+      )
+      if (!result) continue
+      // The model the request was dispatched to after `experimental.model.resolve`, not the one requested.
+      if (keepsLength(markdown, result.text))
+        return { translated: result.text, model: result.model } satisfies TranslateResponse
+      yield* Effect.logWarning("Herdr translation is incomplete", {
+        model: model.id,
+        expected: markdown.length,
+        received: result.text.length,
+      })
+      failures.push("The translation is incomplete.")
+    }
+    // Several free models usually fail for one reason, so it shows once. Clients word the free models' failure themselves.
+    const names = models.map((model) => model.id).join(", ")
+    return yield* new ServiceUnavailableError({
+      message: `${names} could not translate this now. ${[...new Set(failures)].join(" ")}`,
+      service: chosen ? "herdr translation" : "herdr free translation",
+    })
+  })
 
   // The exact live native worker the reply targets: an ID from an older activation or worker epoch is stale even
   // when a replacement child for the same role is already live.
@@ -358,6 +486,7 @@ export const makeHerdr = Effect.gen(function* () {
       readonly sessionID: Session.ID
       readonly artifact: ArtifactRef
       readonly targetLanguage: string
+      readonly model?: Model.Ref
     }) {
       const coordinator = yield* sessions
         .get(input.sessionID)
@@ -380,32 +509,116 @@ export const makeHerdr = Effect.gen(function* () {
         return yield* new InvalidRequestError({
           message: `The Herdr ${input.artifact.kind} changed since it was read. Reload it and translate again.`,
         })
-      const model = freeModel(location.available, team.settings.coordinator)
-      if (!model)
+      const chosen = input.model
+      if (chosen) {
+        if (!location.available.some((model) => model.providerID === chosen.providerID && model.id === chosen.id))
+          return yield* new InvalidRequestError({ message: `The translation model ${chosen.id} is not available.` })
+        // A chosen model is the only one asked: no other model may read the document or cost the user anything.
+        return yield* translateWith(coordinator.location, [chosen], source.markdown, input.targetLanguage, true)
+      }
+      const models = freeModels(location.available, team.settings.coordinator).slice(0, maxFreeModels)
+      if (models.length === 0)
         return yield* new InvalidRequestError({ message: "No free OpenCode model is available for translation." })
-      // Without history the request carries only this system text and the markdown: no tools, no session messages,
-      // and nothing is admitted to the coordinator, so its run is never steered.
-      const result = yield* sessions
-        .generate({
-          sessionID: coordinator.id,
-          history: false,
-          awaitPlugins: false,
-          model,
-          policy: "free-opencode",
-          system: translationSystem(input.targetLanguage),
-          prompt: source.markdown,
+      return yield* translateWith(coordinator.location, models, source.markdown, input.targetLanguage, false)
+    }),
+    importProject: Effect.fn("HerdrHandler.importProject")(function* (input: {
+      readonly directory: string
+      readonly membership: Herdr.Membership
+      readonly model?: Model.Ref
+    }) {
+      if (Option.isNone(instances)) return yield* Effect.die("Herdr import requires the Instance service")
+      const folder = input.directory
+      const found = path.isAbsolute(folder) && (yield* Effect.promise(() => stat(folder).catch(() => undefined)))
+      if (!found || !found.isDirectory())
+        return yield* new InvalidRequestError({ message: "The folder to import does not exist." })
+      if (input.membership.worker)
+        return yield* new InvalidRequestError({ message: "An import needs a Herdr coordinator, not a worker." })
+      const session = yield* sessions
+        .create({
+          location: Location.Ref.make({ directory: AbsolutePath.make(folder) }),
+          title: `Imported plan: ${path.basename(folder)}`,
+          metadata: { herdr: toJson(input.membership) },
         })
-        .pipe(
-          Effect.mapError((error) =>
-            error._tag === "Session.NotFoundError"
-              ? missingSession(error)
-              : error._tag === "SessionRunnerModel.CoordinatorModelError"
-                ? new InvalidRequestError({ message: error.message })
-                : new ServiceUnavailableError({ message: error.message, service: "herdr translation" }),
+        .pipe(Effect.orDie)
+      const remove = sessions.remove(session.id).pipe(Effect.ignore)
+      return yield* Effect.gen(function* () {
+        const provide = instances.value.provide(session)
+        const location = yield* Effect.gen(function* () {
+          const flags = yield* Flag.Service
+          const models = yield* Model.Service
+          const agents = yield* Agent.Service
+          return {
+            enabled: flags.current().herdr.enabled,
+            available: models.available(),
+            explorer: agents.get(explore),
+            ripgrep: yield* Ripgrep.Service,
+            environment: yield* Environment.Service,
+          }
+        }).pipe(provide, locationErrors)
+        if (!location.enabled) return yield* new InvalidRequestError({ message: "Herdr is not enabled." })
+        if (!location.environment.local)
+          return yield* new InvalidRequestError({
+            message: "Only folders on the server's own computer can be imported.",
+          })
+        const used: { model?: Model.Ref } = {}
+        const source = yield* HerdrImport.find(
+          { ripgrep: location.ripgrep, environment: location.environment, root: folder },
+          (request) =>
+            Effect.gen(function* () {
+              const available = yield* location.available
+              const chosen = input.model
+              // A chosen model is the only one asked: no other model may cost the user anything.
+              const candidates = chosen
+                ? available.some((model) => model.providerID === chosen.providerID && model.id === chosen.id)
+                  ? [chosen]
+                  : []
+                : freeModels(available, used.model ?? input.membership.settings.coordinator).slice(0, maxFreeModels)
+              if (candidates.length === 0 || !(yield* location.explorer))
+                return yield* new ServiceUnavailableError({
+                  message: `${chosen ? `The model ${chosen.id}` : "A free OpenCode model"} is not available yet, and this plan's format needs one.`,
+                  service: "herdr models",
+                })
+              const answer = yield* answerWith(session.location, candidates, request)
+              used.model = answer.model
+              return answer.answer
+            }),
+        ).pipe(
+          Effect.catchTag("HerdrImport.Error", (error) =>
+            Effect.fail(new InvalidRequestError({ message: error.message })),
           ),
         )
-      // The model the request was dispatched to after `experimental.model.resolve`, not the one requested.
-      return { translated: result.text, model: result.model } satisfies TranslateResponse
+        const built = HerdrImport.buildState(source, Date.now())
+        if (!built.ok)
+          return yield* new InvalidRequestError({ message: `${source.plan.path} cannot be imported: ${built.error}` })
+        const state = built.state
+        const earlier = yield* Effect.filter(
+          (yield* listRoots(session.projectID)).filter(
+            (item) => item.id !== session.id && item.location.directory === session.location.directory,
+          ),
+          (item) =>
+            HerdrWorkflowEngine.load(kv, item.id).pipe(
+              Effect.map(
+                (other) =>
+                  other?.imported?.plan === state.imported.plan &&
+                  other.fingerprint === state.fingerprint &&
+                  (other.history?.length ?? 0) >= (state.history?.length ?? 0),
+              ),
+            ),
+        )
+        const existing = earlier[0]
+        if (existing) yield* remove
+        else yield* HerdrWorkflowEngine.save(kv, session.id, state)
+        return {
+          sessionID: existing?.id ?? session.id,
+          plan: source.plan.path,
+          packages: state.packages.length,
+          reports: state.history?.length ?? 0,
+          notes: state.notes?.length ?? 0,
+          existing: existing !== undefined,
+          ...(used.model ? { model: used.model } : {}),
+        } satisfies ImportProjectResponse
+        // A failed or abandoned import leaves no empty session behind.
+      }).pipe(Effect.onError(() => remove))
     }),
     projectWorkflows: Effect.fn("HerdrHandler.projectWorkflows")(function* (input: {
       readonly projectID: Project.ID
@@ -469,14 +682,30 @@ function find(all: WorkflowArtifacts, ref: ArtifactRef) {
   return all.notes.find((item) => item.id === ref.noteID)
 }
 
-// The coordinator's explicit model when it is a free OpenCode model, otherwise the first free OpenCode model by
-// provider and ID, so the choice never depends on catalog order and never costs anything.
-function freeModel(available: readonly Model.Info[], coordinator: Model.Ref | undefined) {
-  const free = available.filter((model) => Model.isOpenCodeProvider(model.providerID) && Model.isFree(model))
-  if (coordinator && free.some((model) => model.providerID === coordinator.providerID && model.id === coordinator.id))
-    return coordinator
-  const first = free.toSorted((a, b) => compare(a.providerID, b.providerID) || compare(a.id, b.id))[0]
-  return first && Model.Ref.make({ providerID: first.providerID, id: first.id })
+// The free OpenCode models, which never cost anything: the coordinator's explicit model first when it is one of them,
+// then by provider and ID, so the choice never depends on catalog order.
+function freeModels(available: readonly Model.Info[], coordinator: Model.Ref | undefined) {
+  const free = available
+    .filter((model) => Model.isOpenCodeProvider(model.providerID) && Model.isFree(model))
+    .toSorted((a, b) => compare(a.providerID, b.providerID) || compare(a.id, b.id))
+  const chosen = (model: Model.Info) =>
+    coordinator !== undefined && model.providerID === coordinator.providerID && model.id === coordinator.id
+  return [
+    ...(coordinator && free.some(chosen) ? [coordinator] : []),
+    ...free
+      .filter((model) => !chosen(model))
+      .map((model) => Model.Ref.make({ providerID: model.providerID, id: model.id })),
+  ]
+}
+
+// A model that cannot call the answer tool may still write the JSON, often inside a code fence.
+function jsonText(text: string) {
+  return text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)
+}
+
+// Session metadata holds plain JSON, without the undefined fields a decoded value may carry.
+function toJson(member: Herdr.Membership): Schema.Json {
+  return JSON.parse(JSON.stringify(member))
 }
 
 function compare(a: string, b: string) {
@@ -484,9 +713,15 @@ function compare(a: string, b: string) {
   return a < b ? -1 : 1
 }
 
-function translationSystem(targetLanguage: string) {
+// A weak model may answer with a remark instead. Even Chinese needs about a quarter of the English length, so a fifth
+// only rejects text that cannot be the whole document.
+function keepsLength(markdown: string, translated: string) {
+  return translated.trim().length * 5 >= markdown.trim().length
+}
+
+function translationInstructions(targetLanguage: string) {
   return [
-    `Translate the user's Markdown document from English into ${JSON.stringify(targetLanguage)}.`,
+    `Translate the Markdown document below from English into ${JSON.stringify(targetLanguage)}.`,
     "Keep the Markdown structure. Keep code identifiers, file paths, command syntax, package IDs, and the contents of code spans and code blocks verbatim.",
     "Output only the translated document: no preamble, notes, or surrounding code fence.",
   ].join("\n")
@@ -500,6 +735,7 @@ function report(run: HerdrWorkflow.PackageRun, id: string, revisionHash: string,
     active,
     ...(run.verdict === undefined ? {} : { verdict: run.verdict }),
     ...(run.closedAt === undefined ? {} : { closedAt: run.closedAt }),
+    ...(run.imported === undefined ? {} : { imported: true }),
     ...rendered(HerdrWorkflowEngine.renderReportMarkdown(run)),
   }
 }

@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { OpenCode } from "@opencode/client"
+import { Agent } from "@opencode/core/agent"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
 import { Flag } from "@opencode/core/flag"
 import { HerdrWorkflowEngine } from "@opencode/core/herdr/workflow"
@@ -14,7 +15,7 @@ import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
 import { HerdrSession } from "@opencode/core/session/herdr"
-import { InvalidRequestError, SessionNotFoundError } from "@opencode/protocol/errors"
+import { InvalidRequestError, ServiceUnavailableError, SessionNotFoundError } from "@opencode/protocol/errors"
 import type { ArtifactRef } from "@opencode/protocol/groups/herdr"
 import type { Herdr } from "@opencode/schema/herdr"
 import { HerdrWorkflow } from "@opencode/schema/herdr-workflow"
@@ -24,7 +25,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { Global } from "@opencode/util/global"
 import { Context, DateTime, Effect, Layer, Stream } from "effect"
 import { readdir } from "node:fs/promises"
-import { AssistantMessage, Message, Usage, type LLMRequest } from "../../ai/src/effect"
+import { AIError, AssistantMessage, Message, QuotaExceededError, Usage, type LLMRequest } from "../../ai/src/effect"
 import { TestAI } from "../../ai/src/testing"
 import { tempGlobalLayer } from "../../core/test/fixture/global"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
@@ -51,9 +52,11 @@ const freeA = ref(opencode, "zen-free-a")
 const freeB = ref(opencode, "zen-free-b")
 const goFree = ref(go, "go-free")
 const paid = ref(opencode, "zen-paid")
+const foreignPaid = ref(foreign, "foreign-paid")
 // Listed out of order: the first free OpenCode model by provider and ID is opencode/zen-free-a.
 const catalog = [
   model(foreign, "foreign-free", [tier(0, 0)]),
+  model(foreign, "foreign-paid", [tier(3, 15)]),
   model(opencode, "zen-paid", [tier(3, 15)]),
   model(go, "go-free", [tier(0, 0)]),
   model(opencode, "zen-free-b", [tier(0, 0)]),
@@ -63,6 +66,9 @@ const catalog = [
 ]
 // Nothing free from OpenCode: paid, unpriced, partly paid, or free from another provider.
 const noFree = catalog.filter((item) => !(Model.isOpenCodeProvider(item.providerID) && Model.isFree(item)))
+
+// The document follows this line in every translation prompt.
+const documentStart = "The document:\n\n"
 
 const team = { workers: [{ id: "implementer", engine: "opencode" }] } satisfies Herdr.Profile
 const peers = ["implementer", "reviewer"]
@@ -147,7 +153,7 @@ const flagService = (enabled: boolean) => {
 }
 
 // In-memory Session and KV services, and a Location with the given flag and loaded models. Session implements only
-// `get` and `generate`: any prompt, synthetic message or other write to a session would die and fail the test.
+// `get`, `create`, `generate` and `remove`: any prompt, synthetic message or other write to a session would die and fail the test.
 function fixture(
   sessionList: Session.Info[],
   options: {
@@ -155,12 +161,16 @@ function fixture(
     models?: readonly Model.Info[]
     // What `experimental.model.resolve` dispatched the request to; defaults to the requested model.
     dispatch?: (requested: Model.Ref) => Model.Ref
+    // Replaces the model's answer; undefined refuses the request as the gateway does at a usage limit.
+    answer?: (requested: Model.Ref, markdown: string) => string | undefined
   } = {},
 ) {
   const sessions = new Map(sessionList.map((item) => [item.id, item]))
   const values = new Map<string, KV.Value>()
   const writes: string[] = []
   const generated: Parameters<Session.Interface["generate"]>[0][] = []
+  const created: Parameters<Session.Interface["create"]>[0][] = []
+  const removed: Session.ID[] = []
   const kv = KV.Service.of({
     get: (key) => Effect.sync(() => structuredClone(values.get(key))),
     set: (key, value) =>
@@ -187,16 +197,30 @@ function fixture(
         const session = sessions.get(sessionID)
         return session ? Effect.succeed(session) : Effect.fail(new Session.NotFoundError({ sessionID }))
       },
-      generate: (input) =>
+      create: (input) =>
         Effect.sync(() => {
+          created.push(input)
+          return info({ id: `ses_translator_${created.length}` })
+        }),
+      remove: (sessionID) => Effect.sync(() => void removed.push(sessionID)),
+      generate: (input) =>
+        Effect.suspend(() => {
           generated.push(input)
           const requested = input.model ?? paid
-          return {
-            text: `${input.system?.includes('"Arabic"') ? "[ar]" : "[?]"} ${input.prompt}`,
+          const markdown = input.prompt.slice(input.prompt.indexOf(documentStart) + documentStart.length)
+          const text = options.answer
+            ? options.answer(requested, markdown)
+            : `${input.prompt.includes('"Arabic"') ? "[ar]" : "[?]"}\n${markdown}`
+          if (text === undefined)
+            return Effect.fail(
+              new AIError({ reason: new QuotaExceededError({ message: "Free usage limit reached." }) }),
+            )
+          return Effect.succeed({
+            text,
             model: options.dispatch?.(requested) ?? requested,
             tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
             cost: Money.USD.zero,
-          }
+          })
         }),
       active: Effect.sync(() => new Set<Session.ID>()),
       revert: {
@@ -210,13 +234,15 @@ function fixture(
     kv,
     writes,
     generated,
+    created,
+    removed,
     seed: (coordinatorID: Session.ID, state: HerdrWorkflow.State) => HerdrWorkflowEngine.save(kv, coordinatorID, state),
     herdr: makeHerdr.pipe(Effect.provide(layer)),
   }
 }
 
 describe("Herdr artifact translation", () => {
-  it.live("translates a plan, closed and active reports, and a note by stable ID without tools or history", () =>
+  it.live("translates a plan, closed and active reports, and a note by stable ID in short-lived sessions", () =>
     Effect.gen(function* () {
       const session = coordinator("ses_translate_all")
       const test = fixture([session])
@@ -244,25 +270,26 @@ describe("Herdr artifact translation", () => {
       ]
       for (const [artifact, markdown] of cases) {
         const result = yield* herdr.translate({ sessionID: session.id, artifact, targetLanguage: "Arabic" })
-        expect(result).toEqual({ translated: `[ar] ${markdown}`, model: freeA })
+        expect(result).toEqual({ translated: `[ar]\n${markdown}`, model: freeA })
       }
 
       expect(test.generated).toHaveLength(cases.length)
       for (const [index, input] of test.generated.entries()) {
         expect(input).toMatchObject({
-          sessionID: session.id,
-          history: false,
+          sessionID: `ses_translator_${index + 1}`,
           awaitPlugins: false,
           model: freeA,
           policy: "free-opencode",
-          prompt: cases[index]?.[1],
         })
-        // Without history and without an output schema, SessionGenerate offers the model no tools.
-        expect(input.output).toBeUndefined()
-        expect(input.system).toContain('"Arabic"')
-        expect(input.system).toContain("code identifiers, file paths, command syntax, package IDs")
-        expect(input.system).toContain("Output only the translated document")
+        expect(input.prompt.endsWith(`${documentStart}${cases[index]?.[1]}`)).toBe(true)
+        expect(input.prompt).toContain('"Arabic"')
+        expect(input.prompt).toContain("code identifiers, file paths, command syntax, package IDs")
+        expect(input.prompt).toContain("Output only the translated document")
       }
+      // Each request had a standalone session in the coordinator's folder, outside the team, and it is gone.
+      for (const input of test.created) expect(input).toMatchObject({ location: session.location, metadata: {} })
+      expect(test.created.map((input) => input.parentID)).toEqual(cases.map(() => undefined))
+      expect(test.removed).toEqual(test.generated.map((input) => input.sessionID))
 
       // Nothing stored changed: no KV write, the same English artifacts, and the same approval fingerprint.
       expect(test.writes).toEqual([])
@@ -361,7 +388,7 @@ describe("Herdr artifact translation", () => {
         artifact: { kind: "plan", contentHash: current.plan?.contentHash },
         targetLanguage: "Arabic",
       })
-      expect(result.translated).toBe(`[ar] ${current.plan?.markdown}`)
+      expect(result.translated).toBe(`[ar]\n${current.plan?.markdown}`)
       expect(test.writes).toHaveLength(writes)
     }),
   )
@@ -423,6 +450,80 @@ describe("Herdr artifact translation", () => {
         [freeA, "free-opencode"],
         [goFree, "free-opencode"],
       ])
+    }),
+  )
+
+  it.live("moves to the next free model after a usage limit or an incomplete answer", () =>
+    Effect.gen(function* () {
+      const session = coordinator("ses_translate_fallback", goFree)
+      const test = fixture([session], {
+        answer: (requested, markdown) => {
+          if (requested.id === goFree.id) return undefined
+          return requested.id === freeA.id ? "I will translate this." : `[ar]\n${markdown}`
+        },
+      })
+      const herdr = yield* test.herdr
+      yield* test.seed(session.id, stored().state)
+
+      const result = yield* herdr.translate({
+        sessionID: session.id,
+        artifact: { kind: "plan" },
+        targetLanguage: "Arabic",
+      })
+      expect(result.model).toEqual(freeB)
+      expect(result.translated.startsWith("[ar]\n")).toBe(true)
+      expect(test.generated.map((input) => input.model)).toEqual([goFree, freeA, freeB])
+      expect(test.removed).toEqual(test.generated.map((input) => input.sessionID))
+    }),
+  )
+
+  it.live("says which free models failed, and why, when none can translate", () =>
+    Effect.gen(function* () {
+      const session = coordinator("ses_translate_limits")
+      const test = fixture([session], { answer: () => undefined })
+      const herdr = yield* test.herdr
+      yield* test.seed(session.id, stored().state)
+
+      const error = yield* herdr
+        .translate({ sessionID: session.id, artifact: { kind: "plan" }, targetLanguage: "Arabic" })
+        .pipe(Effect.flip)
+      expect(error).toBeInstanceOf(ServiceUnavailableError)
+      expect(error).toMatchObject({ service: "herdr free translation" })
+      for (const item of [freeA, freeB, goFree]) expect(error.message).toContain(item.id)
+      // The shared reason shows once.
+      expect(error.message.split("Free usage limit reached.")).toHaveLength(2)
+      expect(test.removed).toHaveLength(3)
+    }),
+  )
+
+  it.live("asks only a chosen model, for the document alone", () =>
+    Effect.gen(function* () {
+      const session = coordinator("ses_translate_chosen")
+      const test = fixture([session], { answer: (_, markdown) => `[ar]\n${markdown}` })
+      const refusing = fixture([session], { answer: () => undefined })
+      const herdr = yield* test.herdr
+      const refused = yield* refusing.herdr
+      yield* test.seed(session.id, stored().state)
+      yield* refusing.seed(session.id, stored().state)
+      const plan = (yield* herdr.workflow(session.id)).artifacts.plan
+      if (!plan) throw new Error("Herdr plan missing")
+      const input = { sessionID: session.id, artifact: { kind: "plan" as const }, targetLanguage: "Arabic" }
+
+      expect((yield* herdr.translate({ ...input, model: foreignPaid })).model).toEqual(foreignPaid)
+      expect(test.generated).toHaveLength(1)
+      expect(test.generated[0]).toMatchObject({ model: foreignPaid, history: false, prompt: plan.markdown })
+      expect(test.generated[0]?.policy).toBeUndefined()
+      expect(test.generated[0]?.system).toContain('"Arabic"')
+
+      // A failure never moves the document to another model.
+      const error = yield* refused.translate({ ...input, model: foreignPaid }).pipe(Effect.flip)
+      expect(error).toMatchObject({ _tag: "ServiceUnavailableError", service: "herdr translation" })
+      expect(refusing.generated.map((item) => item.model)).toEqual([foreignPaid])
+      expect(refusing.removed).toHaveLength(1)
+
+      const missing = yield* herdr.translate({ ...input, model: ref(foreign, "gone") }).pipe(Effect.flip)
+      expect(missing).toBeInstanceOf(InvalidRequestError)
+      expect(test.generated).toHaveLength(1)
     }),
   )
 
@@ -541,17 +642,19 @@ describe("Herdr translate route", () => {
   )
   // The real router, generation, resolver and resolve hook, with a deterministic AI transport. Plugin activation never
   // completes, so the request passes only because it does not wait for it.
-  it.live("translates over HTTP with the hook's free substitute, zero tools, and no stored workflow or message change", () =>
+  it.live("translates over HTTP with the hook's free substitute and no stored workflow or message change", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped("opencode-herdr-translate-run-")
       const requests: LLMRequest[] = []
+      const { state } = stored()
+      const translated = `[fr]\n${HerdrWorkflowEngine.renderPlanMarkdown(state)}`
       const transport = TestAI.layer({
         stream: () => Stream.die(new Error("unexpected stream")),
         generate: (request) =>
           Effect.sync(() => {
             requests.push(request)
             return {
-              message: new AssistantMessage({ role: "assistant", content: [{ type: "text", text: "Plan traduit" }] }),
+              message: new AssistantMessage({ role: "assistant", content: [{ type: "text", text: translated }] }),
               usage: new Usage({
                 inputTokens: 10,
                 outputTokens: 2,
@@ -623,6 +726,8 @@ describe("Herdr translate route", () => {
               candidate.cost = [item.id === routePaid.id ? tier(3, 15) : tier(0, 0)]
             })
         })
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) => editor.update(Agent.defaultID, () => {}))
         const hooks = yield* PluginHooks.Service
         yield* hooks.register("session", "experimental.model.resolve", (event) =>
           Effect.sync(() => {
@@ -631,7 +736,6 @@ describe("Herdr translate route", () => {
         )
       }).pipe(instances.provide(session))
 
-      const { state } = stored()
       yield* HerdrWorkflowEngine.save(kv, id, state)
       // A queued message and a delivered one, which translation must neither see nor change.
       yield* sessions.synthetic({
@@ -657,16 +761,17 @@ describe("Herdr translate route", () => {
           targetLanguage: "French",
         }),
       )
-      expect(result).toEqual({ translated: "Plan traduit", model: { providerID: "opencode", id: "route-free-b" } })
+      expect(result).toEqual({ translated, model: { providerID: "opencode", id: "route-free-b" } })
       expect(requests).toHaveLength(1)
       const request = requests[0]
       if (!request) throw new Error("No request dispatched")
       expect(String(request.model.id)).toBe("route-free-b")
-      expect(request.tools).toEqual([])
-      expect(request.messages).toHaveLength(1)
-      expect(request.messages.map((item) => Message.text(item))).toEqual([plan.markdown])
-      expect(request.system.map((part) => part.text).join("\n")).toContain('"French"')
-      expect(request.system.map((part) => part.text).join("\n")).not.toContain("Private coordinator context")
+      const prompt = request.messages.map((item) => Message.text(item)).join("\n")
+      expect(prompt).toContain('"French"')
+      expect(prompt.endsWith(`${documentStart}${plan.markdown}`)).toBe(true)
+      expect(JSON.stringify([request.system, request.messages])).not.toContain("Private coordinator context")
+      // Only the coordinator remains: the translator's session is gone.
+      expect((yield* sessions.list()).data.map((item) => item.id)).toEqual([id])
 
       // Messages, inbox, the stored English workflow with its approval, and the project tree are unchanged.
       expect(yield* sessions.inbox(id)).toEqual(before.inbox)

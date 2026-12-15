@@ -42,6 +42,7 @@ import { Reference } from "./reference.js"
 import { Rpc } from "./rpc.js"
 import { WebSearch } from "./websearch.js"
 import { ReferenceInstructions } from "./reference/instructions.js"
+import { Ripgrep } from "./ripgrep.js"
 import { SessionRunnerLLM } from "./session/runner/llm.js"
 import { SessionRunnerModel } from "./session/runner/model.js"
 import { SessionCompaction } from "./session/compaction.js"
@@ -86,6 +87,7 @@ const nodes = [
   PluginSupervisor.node,
   WorktreeStrategies.node,
   FileSystemSearch.node,
+  Ripgrep.node,
   FileSystem.node,
   ShellSelect.node,
   Pty.node,

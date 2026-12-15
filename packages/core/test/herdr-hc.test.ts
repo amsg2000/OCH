@@ -190,6 +190,30 @@ while IFS= read -r line; do
 done
 `
 
+const unix = process.platform === "win32" ? it.live.skip : it.live
+
+unix("runs the hc shipped beside the service before an installed one", () =>
+  Effect.gen(function* () {
+    const global = yield* Global.Service
+    const processes = yield* AppProcess.Service
+    const shipped = (yield* tmpdirScoped()).path
+    const installed = (yield* tmpdirScoped()).path
+    yield* writeScript(path.join(shipped, "hc"), "#!/bin/sh\n")
+    yield* writeScript(path.join(installed, "hc"), "#!/bin/sh\n")
+    const executable = process.execPath
+    yield* Effect.addFinalizer(() => Effect.sync(() => (process.execPath = executable)))
+
+    yield* withEnv({ PATH: installed }, () =>
+      Effect.sync(() => {
+        const daemon = HerdrDaemon.make(HerdrDaemon.profilePath(global), global, processes)
+        expect(daemon?.binary()).toBe(path.join(installed, "hc"))
+        process.execPath = path.join(shipped, "opencode-cli")
+        expect(daemon?.binary()).toBe(path.join(shipped, "hc"))
+      }),
+    )
+  }),
+)
+
 describe.skipIf(process.platform === "win32" || !hcPath)("HerdrCli persistent hc workers", () => {
   it.live(
     "gates managed peer messaging on confirmed priming of each live incarnation",
@@ -1646,6 +1670,7 @@ const withFakeHc = <A, E, R>(
   body: (input: {
     run: (options: {
       worker?: Herdr.Persona & { engine: Herdr.BuiltInCli }
+      mode?: Herdr.Mode
       activation?: string
       epoch?: number
       followupPrompt?: string
@@ -1683,6 +1708,8 @@ const withFakeHc = <A, E, R>(
     labels: Effect.Effect<string>
     readArgs: Effect.Effect<string>
     serverStarts: Effect.Effect<number>
+    program: Effect.Effect<string>
+    read: (name: string) => Effect.Effect<string>
   }) => Effect.Effect<A, E, R>,
 ) =>
   tmpdirScoped().pipe(
@@ -1699,6 +1726,7 @@ const withFakeHc = <A, E, R>(
             const processes = yield* AppProcess.Service
             yield* installFakeHc(dir.path, fakeHc)
             yield* writeScript(path.join(dir.path, "claude"), "#!/bin/sh\nexit 0\n")
+            yield* writeScript(path.join(dir.path, "agy"), "#!/bin/sh\nexit 0\n")
             yield* Effect.promise(() =>
               Promise.all(Object.entries(files).map(([name, text]) => Bun.write(path.join(dir.path, name), text))),
             )
@@ -1755,7 +1783,7 @@ const withFakeHc = <A, E, R>(
                   sessionID: fakeSession,
                   activation: options.activation,
                   epoch: options.epoch,
-                  mode: "programming",
+                  mode: options.mode ?? "programming",
                   directory: dir.path,
                   personaRevision: revision,
                   resolveInitialPrompt: (context) =>
@@ -1803,6 +1831,8 @@ const withFakeHc = <A, E, R>(
               sent: readText(path.join(dir.path, "sent")),
               labels: readText(path.join(dir.path, "labels")),
               readArgs: readText(path.join(dir.path, "read.args")),
+              program: readText(path.join(dir.path, "run.program")),
+              read: (name) => readText(path.join(dir.path, name)),
               serverStarts: readText(path.join(dir.path, "server")).pipe(
                 Effect.map((text) => text.split("\n").filter(Boolean).length),
               ),
@@ -1882,6 +1912,72 @@ describe.skipIf(process.platform === "win32")("HerdrCli hc priming fail-safes", 
     ),
   )
 
+  it.live("says which question a worker waits on instead of sending", () =>
+    withFakeHc(
+      {
+        get: JSON.stringify({
+          ...JSON.parse(liveTerminal()),
+          status: { state: "blocked", kind: "permission", msg: "Trust this folder?" },
+        }),
+        send: JSON.stringify({ error: { kind: "blocked", message: "t9 is blocked (permission)" } }),
+        "send.exit": "1",
+      },
+      (fake) =>
+        Effect.gen(function* () {
+          const failure = yield* fake.run({}).pipe(Effect.flip)
+          expect(failure.message).toContain(
+            'waiting for the user\'s answer to "Trust this folder?", so nothing was sent',
+          )
+          expect(yield* fake.labels).toBe("")
+        }),
+    ),
+  )
+
+  const claudeArgs = (worker: { autoApprove?: boolean }, options: { mode?: "planning" } = {}) =>
+    withFakeHc({ send: admitted, "get.run": liveTerminal() }, (fake) =>
+      Effect.gen(function* () {
+        yield* fake.run({ ...options, worker: { id: "fake-worker", engine: "claude", ...worker } })
+        return yield* fake.read("run.args")
+      }),
+    )
+
+  it.live("starts Claude in auto mode only when the worker opts in, and never in planning", () =>
+    Effect.gen(function* () {
+      expect(yield* claudeArgs({})).toBe("--permission-mode acceptEdits")
+      expect(yield* claudeArgs({ autoApprove: true })).toBe("--permission-mode auto")
+      expect(yield* claudeArgs({ autoApprove: true }, { mode: "planning" })).toBe("--permission-mode plan")
+    }),
+  )
+
+  const gemini = { id: "fake-worker", engine: "antigravity" as const, cliModel: "gemini-4-neon-high" }
+
+  it.live("starts Antigravity with the chosen effort when the model name carries another one", () =>
+    withFakeHc({ send: admitted, "get.run": liveTerminal() }, (fake) =>
+      Effect.gen(function* () {
+        yield* fake.run({ worker: { ...gemini, effort: "low" } })
+        expect(yield* fake.read("run.args")).toBe("--mode auto --model=gemini-4-neon --effort=low")
+      }),
+    ),
+  )
+
+  it.live("sends nothing when Antigravity replaced the chosen model", () =>
+    withFakeHc(
+      {
+        send: admitted,
+        "get.run": liveTerminal(),
+        "screen.before":
+          '⚠ Warning\n  ⎿  model neon is not recognized. Using "Claude Sonnet 5.5\n     (High)" instead.\n> ',
+      },
+      (fake) =>
+        Effect.gen(function* () {
+          const failure = yield* fake.run({ worker: { ...gemini, cliModel: "neon" } }).pipe(Effect.flip)
+          expect(failure.message).toContain("(--model=neon) and would use Claude Sonnet 5.5 (High) instead")
+          expect(yield* fake.sent).toBe("")
+          expect(yield* fake.commands).toContain("kill t9")
+        }),
+    ),
+  )
+
   it.live("returns the answer with a fail-safe warning when hc label fails", () =>
     withFakeHc({ get: liveTerminal(), send: admitted, "label.exit": "1" }, (fake) =>
       Effect.gen(function* () {
@@ -1922,6 +2018,66 @@ describe.skipIf(process.platform === "win32")("HerdrCli hc priming fail-safes", 
           "read t9",
         ])
       }),
+    ),
+  )
+
+  // Desktop's profile folders are in the environment; the user's own values arrive beside them.
+  const profileDirs = Object.fromEntries(Herdr.profileDirs.map((name) => [name, `/app/${name}`]))
+  const printDirs = '#!/bin/sh\nenv | grep "^XDG_" > "$0.dirs"\n'
+
+  it.live("starts a worker with the user's own folders instead of the profile's", () =>
+    withFakeHc({ send: admitted, "get.run": liveTerminal(), claude: printDirs }, (fake) =>
+      withEnv({ ...profileDirs, [Herdr.userDirsEnv]: JSON.stringify({ XDG_DATA_HOME: "/user/it's data" }) }, () =>
+        Effect.gen(function* () {
+          const processes = yield* AppProcess.Service
+          yield* fake.run({})
+          const launcher = yield* fake.program
+          expect(path.basename(launcher)).toBe("claude")
+          yield* processes
+            .run(ChildProcess.make(launcher, [], { extendEnv: true, stdin: "ignore" }))
+            .pipe(Effect.flatMap(AppProcess.requireSuccess))
+          expect(yield* fake.read("claude.dirs")).toBe("XDG_DATA_HOME=/user/it's data\n")
+        }),
+      ),
+    ),
+  )
+
+  // A CLI keeps its input box and status line under the conversation, so a reply never lands after the last line.
+  const box = (hint = "accept edits on") => ["────", "❯", "────", `  ${hint}`, ""]
+  const earlier = ["❯ first task", "", "⏺ First answer.", "", "✻ Baked for 2s", ""]
+  const reply = ["❯ FAKE_TASK", "", "⏺ 2+2 = 4.", "", "✻ Baked for 1s", ""]
+  const replies: ReadonlyArray<readonly [string, string[], string[], string]> = [
+    ["above an unchanged input box", [...earlier, ...box()], [...earlier, ...reply, ...box()], "❯ FAKE_TASK"],
+    ["on a screen that only held the input box", box(), [...reply, ...box()], "❯ FAKE_TASK"],
+    [
+      "after the oldest lines scrolled out",
+      [...earlier, ...box()],
+      [...earlier.slice(2), ...reply, ...box()],
+      "❯ FAKE_TASK",
+    ],
+    ["when every earlier line scrolled out", [...earlier, ...box()], [...reply, ...box()], "❯ FAKE_TASK"],
+    ["when the status line changed", [...earlier, ...box()], [...earlier, ...reply, ...box("4% left")], "❯ FAKE_TASK"],
+    ["that repeats the previous one", [...reply, ...box()], [...reply, ...reply, ...box()], "❯ FAKE_TASK"],
+    ["in a plain shell", ["$ one", "1", "$"], ["$ one", "1", "$ two", "⏺ 2+2 = 4.", "$"], "$ two"],
+  ]
+  replies.forEach(([name, before, after, start]) =>
+    it.live(`returns a reply ${name}`, () =>
+      withFakeHc(
+        {
+          send: admitted,
+          get: liveTerminal(),
+          "screen.before": before.join("\n"),
+          "screen.after": after.join("\n"),
+        },
+        (fake) =>
+          Effect.gen(function* () {
+            const answer = yield* fake.run({})
+            expect(answer).toStartWith(start)
+            expect(answer).toContain("⏺ 2+2 = 4.")
+            expect(answer).not.toContain("First answer")
+            expect(answer.split("⏺")).toHaveLength(2)
+          }),
+      ),
     ),
   )
 
@@ -2850,49 +3006,59 @@ describe.skipIf(process.platform === "win32")("HerdrCli one-shot fallback", () =
   it.live("delivers the cached persona to each fresh process with one manifest read", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
-        withEnv({ PATH: `${dir.path}${path.delimiter}${process.env.PATH}`, OPENCODE_HERDR_HC: "0" }, () =>
-          Effect.gen(function* () {
-            const global = yield* Global.Service
-            const processes = yield* AppProcess.Service
-            const setup = yield* countedStorage
-            yield* writeScript(
-              path.join(dir.path, "claude"),
-              String.raw`#!/bin/sh
+        withEnv(
+          {
+            PATH: `${dir.path}${path.delimiter}${process.env.PATH}`,
+            OPENCODE_HERDR_HC: "0",
+            XDG_DATA_HOME: "/app/data",
+            [Herdr.userDirsEnv]: "{}",
+          },
+          () =>
+            Effect.gen(function* () {
+              const global = yield* Global.Service
+              const processes = yield* AppProcess.Service
+              const setup = yield* countedStorage
+              yield* writeScript(
+                path.join(dir.path, "claude"),
+                String.raw`#!/bin/sh
+env | grep '^XDG_' > "$0.dirs"
 n=$(ls "$0".stdin.* 2>/dev/null | wc -l | tr -d ' ')
 cat > "$0.stdin.$n"
 echo '{"is_error":false,"result":"ONE_SHOT_OK"}'
 `,
-            )
-            const manifest = sizedManifest("ONE-SHOT-SKILL", 8 * 1024)
-            const skill = yield* importSkill(setup.fs, setup.data, "one-shot", manifest)
-            const worker = { id: "solo", engine: "claude" as const, rules: "SOLO-RULES", importedSkills: [skill] }
-            expect(HerdrCli.supportsHc(worker, global, processes)).toBe(false)
-
-            const task = (text: string) =>
-              HerdrCli.persona(worker, setup.storage).pipe(
-                Effect.flatMap((personal) =>
-                  HerdrCli.run({
-                    worker,
-                    mode: "programming",
-                    directory: dir.path,
-                    prompt: `${personal}\n\n${text}`,
-                    global,
-                    processes,
-                  }),
-                ),
               )
-            expect(yield* task("FIRST_TASK")).toBe("ONE_SHOT_OK")
-            expect(yield* task("SECOND_TASK")).toBe("ONE_SHOT_OK")
-            const first = yield* readText(path.join(dir.path, "claude.stdin.0"))
-            const second = yield* readText(path.join(dir.path, "claude.stdin.1"))
-            ;[first, second].forEach((stdin) => {
-              expect(stdin).toContain("SOLO-RULES")
-              expect(stdin).toContain(manifest)
-            })
-            expect(first).toContain("FIRST_TASK")
-            expect(second).toContain("SECOND_TASK")
-            expect(setup.reads).toHaveLength(1)
-          }),
+              const manifest = sizedManifest("ONE-SHOT-SKILL", 8 * 1024)
+              const skill = yield* importSkill(setup.fs, setup.data, "one-shot", manifest)
+              const worker = { id: "solo", engine: "claude" as const, rules: "SOLO-RULES", importedSkills: [skill] }
+              expect(HerdrCli.supportsHc(worker, global, processes)).toBe(false)
+
+              const task = (text: string) =>
+                HerdrCli.persona(worker, setup.storage).pipe(
+                  Effect.flatMap((personal) =>
+                    HerdrCli.run({
+                      worker,
+                      mode: "programming",
+                      directory: dir.path,
+                      prompt: `${personal}\n\n${text}`,
+                      global,
+                      processes,
+                    }),
+                  ),
+                )
+              expect(yield* task("FIRST_TASK")).toBe("ONE_SHOT_OK")
+              expect(yield* task("SECOND_TASK")).toBe("ONE_SHOT_OK")
+              // The profile's folders stay with OpenCode: the user has set none of their own here.
+              expect(yield* readText(path.join(dir.path, "claude.dirs"))).toBe("")
+              const first = yield* readText(path.join(dir.path, "claude.stdin.0"))
+              const second = yield* readText(path.join(dir.path, "claude.stdin.1"))
+              ;[first, second].forEach((stdin) => {
+                expect(stdin).toContain("SOLO-RULES")
+                expect(stdin).toContain(manifest)
+              })
+              expect(first).toContain("FIRST_TASK")
+              expect(second).toContain("SECOND_TASK")
+              expect(setup.reads).toHaveLength(1)
+            }),
         ),
       ),
     ),

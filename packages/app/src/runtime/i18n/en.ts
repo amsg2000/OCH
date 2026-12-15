@@ -19,8 +19,14 @@ export const dict = {
   "herdr.coordinator.description": "Shared by all teams.",
   "herdr.coordinator.instructions": "Instructions for {{team}}",
   "herdr.coordinator.freeBadge": "Free",
-  "herdr.coordinator.paidWarning": "This model may incur OpenCode usage costs. Artifact translation still uses only free models.",
-  "herdr.coordinator.foreignWarning": "Unsupported model. The coordinator runs only OpenCode models. Change it to an OpenCode model.",
+  "herdr.coordinator.paidWarning": "This model may incur OpenCode usage costs.",
+  "herdr.coordinator.foreignWarning":
+    "Unsupported model. The coordinator runs only OpenCode models. Change it to an OpenCode model.",
+  "herdr.translator": "Translation model",
+  "herdr.translator.description": "Translates plans, reports, and notes.",
+  "herdr.translator.automatic": "Free OpenCode models (automatic)",
+  "herdr.translator.paidWarning":
+    "Each translation sends the file to this model and may cost money or count toward your plan.",
   "herdr.workers": "Workers",
   "herdr.worker.architect": "Architect",
   "herdr.worker.analyst": "Analyst",
@@ -54,7 +60,8 @@ export const dict = {
   "herdr.skill.remove": "Remove",
   "herdr.skill.removeNamed": "Remove imported skill {{name}}",
   "herdr.skill.error.invalid": "Choose a folder with a non-empty SKILL.md at its top level.",
-  "herdr.skill.error.too-large": "This folder is too large. Use a skill with up to 16 MB of files and a 64 KB SKILL.md.",
+  "herdr.skill.error.too-large":
+    "This folder is too large. Use a skill with up to 16 MB of files and a 64 KB SKILL.md.",
   "herdr.skill.error.failed": "Could not copy the skill folder.",
   "herdr.engine": "Run with",
   "herdr.engine.opencode": "OpenCode",
@@ -72,7 +79,8 @@ export const dict = {
   "herdr.catalog.name": "Tool name",
   "herdr.catalog.executable": "Executable name or absolute path",
   "herdr.catalog.arguments": "Arguments, one per line",
-  "herdr.catalog.arguments.help": "Returns plain text. Prompts are sent to stdin by default. Use {prompt} on its own line to pass the prompt as an argument, and {model} where the worker model belongs.",
+  "herdr.catalog.arguments.help":
+    "Returns plain text. Prompts are sent to stdin by default. Use {prompt} on its own line to pass the prompt as an argument, and {model} where the worker model belongs.",
   "herdr.catalog.defaultModel": "Default model for new workers",
   "herdr.catalog.modelID": "Model ID",
   "herdr.catalog.addModel": "Add model",
@@ -86,6 +94,9 @@ export const dict = {
   "herdr.cli.effort.high": "High",
   "herdr.cli.effort.xhigh": "Extra high",
   "herdr.cli.effort.max": "Maximum",
+  "herdr.cli.autoApprove": "Auto mode",
+  "herdr.cli.autoApprove.description":
+    "Claude decides by itself which commands are safe to run and blocks the risky ones, so it rarely asks you. Commands may run before you see them. Starts with the worker's next terminal.",
   "herdr.model.session": "Use session model",
   "herdr.model.coordinator": "Use coordinator model",
   "herdr.model.coordinatorHint": "Inherits the coordinator model. Pick a lighter model here to reduce cost.",
@@ -104,14 +115,25 @@ export const dict = {
   "herdr.workflow.findings": "Active findings",
   "herdr.workflow.retries": "retries: {{count}}",
   "herdr.workflow.hcWorkers": "hc workers:",
-  "herdr.project.title": "Project",
-  "herdr.project.sessions": "Sessions",
-  "herdr.project.sessions.empty": "No sessions in this project yet.",
-  "herdr.project.sessions.failed": "Couldn’t load sessions.",
   "herdr.project.files": "Files",
-  "herdr.project.files.empty": "No Herdr sessions in this project yet. Plans, reports, and notes appear here once a Herdr team works on it.",
+  "herdr.project.files.empty":
+    "No Herdr sessions in this project yet. Plans, reports, and notes appear here once a Herdr team works on it.",
   "herdr.project.files.failed": "Couldn’t load plans, reports, and notes.",
-  "herdr.project.missingDirectory": "This link doesn’t name a folder. Open the project from Home.",
+  "herdr.project.files.pick": "Select a project to see its plans, reports, and notes.",
+  "herdr.project.import": "Import plan",
+  "herdr.project.import.pending": "Importing…",
+  "herdr.project.import.pick": "Choose the project folder with the old plan",
+  "herdr.project.import.searching":
+    "Looking for a plan and reports in {{folder}}. This can take a few minutes when a model has to read them.",
+  "herdr.project.import.done": "Plan imported from {{plan}}",
+  "herdr.project.import.existing": "This plan was already imported",
+  "herdr.project.import.counts":
+    "Packages: {{packages}} · Reports: {{reports}} · Notes: {{notes}}. The plan is a draft until you approve it here.",
+  "herdr.project.import.failed": "Couldn’t import a plan",
+  "herdr.project.import.refused": "The free models couldn’t read this plan",
+  "herdr.project.import.choose": "Choose a model",
+  "herdr.project.import.chooseHint":
+    "You can pick a connected model to read it. That model receives the text of the plan files, and its provider may charge for it.",
   "herdr.project.plan": "Plan",
   "herdr.project.reports.one": "{{count}} completed report",
   "herdr.project.reports.other": "{{count}} completed reports",
@@ -124,8 +146,10 @@ export const dict = {
   "herdr.project.note.content": "Note",
   "herdr.project.note.saveFailed": "Couldn’t save the note.",
   "herdr.project.note.saveFailedNamed": "Couldn’t save the note “{{title}}”.",
-  "herdr.project.note.saveUnconfirmed": "The server didn’t confirm this note in time. It may be saved, so check the list before you save it again.",
-  "herdr.project.note.saveUnconfirmedNamed": "The server didn’t confirm the note “{{title}}” in time. It may be saved, so check the list before you write it again.",
+  "herdr.project.note.saveUnconfirmed":
+    "The server didn’t confirm this note in time. It may be saved, so check the list before you save it again.",
+  "herdr.project.note.saveUnconfirmedNamed":
+    "The server didn’t confirm the note “{{title}}” in time. It may be saved, so check the list before you write it again.",
   "herdr.viewer.title": "Herdr files",
   "herdr.viewer.open": "View Plan & Reports",
   "herdr.viewer.openNotes": "View Notes",
@@ -147,6 +171,8 @@ export const dict = {
   "herdr.translate.showTranslation": "Show translation",
   "herdr.translate.model": "Translated with {{model}}",
   "herdr.translate.failed": "Couldn’t translate the file.",
+  "herdr.translate.freeUnavailable":
+    "The free models couldn’t translate this now. Try again later, or choose a translation model in Settings › Herdr.",
   "herdr.translate.timeout": "The translation took too long. Try again.",
   "automations.new": "New automation",
   "automations.search": "Search",
@@ -1634,7 +1660,7 @@ export const dict = {
     "Animate mouse-wheel scrolling. Applies after restarting OpenCode",
   "settings.general.row.keepServiceRunning.title": "Keep running in the background",
   "settings.general.row.keepServiceRunning.description":
-    "Keep sessions, terminals and MCP servers going after you quit. Turn off to stop OpenCode, including for the CLI, when the app quits",
+    "Keep sessions, terminals and MCP servers going after you quit. When off, quitting the app stops OpenCode, including for the CLI",
 
   "sound.option.none": "None",
   "sound.option.alert01": "Alert 01",

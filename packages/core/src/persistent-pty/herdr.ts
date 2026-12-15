@@ -53,7 +53,10 @@ export function make(profile: string, global: Global.Interface, processes: AppPr
     XDG_STATE_HOME: path.join(profile, "herdr"),
   }
   const lock = Semaphore.makeUnsafe(1)
-  const binary = () => which("hc", undefined, path.join(global.home, ".local", "bin"))
+  // The desktop app ships hc beside the service. A separately installed copy serves every other build.
+  const binary = () =>
+    which("hc", { PATH: path.dirname(process.execPath) }) ??
+    which("hc", undefined, path.join(global.home, ".local", "bin"))
   const privateDirectory = Effect.tryPromise(async () => {
     const info = await lstat(root)
     if (info.isDirectory() && info.uid === uid && (info.mode & 0o077) === 0) return
@@ -61,11 +64,15 @@ export function make(profile: string, global: Global.Interface, processes: AppPr
   })
   const run = (bin: string, action: "start" | "stop") =>
     processes
-      .run(ChildProcess.make(bin, ["server", action, "--json"], { env, extendEnv: true, stdin: "ignore" }), {
-        timeout: action === "start" ? "8 seconds" : "3 seconds",
-        maxOutputBytes: 8192,
-        maxErrorBytes: 4096,
-      })
+      // Terminals inherit the core's environment, so workers find the same hc on PATH.
+      .run(
+        ChildProcess.make(bin, ["server", action, "--json"], { env: clientEnv(bin), extendEnv: true, stdin: "ignore" }),
+        {
+          timeout: action === "start" ? "8 seconds" : "3 seconds",
+          maxOutputBytes: 8192,
+          maxErrorBytes: 4096,
+        },
+      )
       .pipe(Effect.flatMap(AppProcess.requireSuccess))
 
   const listSession = (sessionID: string) =>

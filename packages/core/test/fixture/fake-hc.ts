@@ -44,6 +44,8 @@ if (cmd === "server") {
   process.exit(Number(exit ?? 0))
 } else if (cmd === "run") {
   log("run " + args.filter((arg, index) => args[index - 1] === "--label").join(" "))
+  fs.writeFileSync(at("run.program"), args[args.indexOf("--") + 1])
+  fs.writeFileSync(at("run.args"), args.slice(args.indexOf("--") + 2).join(" "))
   if (text("get.run") !== undefined) fs.copyFileSync(at("get.run"), at("get"))
   out(text("run.out") ?? JSON.stringify({ address: "t9", state: "live" }))
   process.exit(code("run"))
@@ -80,18 +82,22 @@ if (cmd === "server") {
   const mode = text("screen")
   // "ack": the worker processed the baseline and printed the joined token it was asked for.
   // "echo": the screen was redrawn with only the wrapped echo of the sent prompt, so the anchor is lost.
+  // The "screen.before" and "screen.after" files replace the whole screen before and after the first message.
   // "reply": the worker answered the last message with one distinctive line.
   const ack = last?.match(/HERDR_ACK_ followed immediately by ([0-9a-f]+) and ([0-9a-f]+)/)
+  const shown = text(last === undefined ? "screen.before" : "screen.after")
   const screen =
-    last === undefined
-      ? "FAKE_SCREEN"
-      : mode === "ack" && ack
-        ? "FAKE_SCREEN\nHERDR_ACK_" + ack[1] + ack[2] + "\nWORKED"
-        : mode === "echo"
-          ? last.replace(/(.{37})/g, "$1\n")
-          : mode === "reply"
-            ? "FAKE_SCREEN\nREPLY_TO " + last
-            : "FAKE_SCREEN"
+    shown !== undefined
+      ? shown
+      : last === undefined
+        ? "FAKE_SCREEN"
+        : mode === "ack" && ack
+          ? "FAKE_SCREEN\nHERDR_ACK_" + ack[1] + ack[2] + "\nWORKED"
+          : mode === "echo"
+            ? last.replace(/(.{37})/g, "$1\n")
+            : mode === "reply"
+              ? "FAKE_SCREEN\nREPLY_TO " + last
+              : "FAKE_SCREEN"
   out(args.includes("--json") ? JSON.stringify({ text: screen }) + "\n" : screen + "\n")
 } else {
   log(cmd + " " + args.at(-1))

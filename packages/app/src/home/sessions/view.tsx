@@ -136,6 +136,8 @@ export type HomeSessionsViewProps = {
   searchScope?: JSX.Element
   /** The search filters `groups` in place: there is no results panel, and Enter opens the first match. */
   searchInline?: boolean
+  /** Shown below the session list, and scrolls with it. */
+  below?: JSX.Element
 }
 
 export function HomeSessionsView(props: HomeSessionsViewProps) {
@@ -233,6 +235,8 @@ export function HomeSessionsView(props: HomeSessionsViewProps) {
   })
   onCleanup(() => dispatchRow({ type: "disposed" }))
 
+  const below = children(() => props.below)
+
   return (
     <section
       ref={props.onSetHoverTarget}
@@ -275,7 +279,9 @@ export function HomeSessionsView(props: HomeSessionsViewProps) {
         data-slot="home-sessions-list"
         data-focus-scope
         data-reveal={skeleton() || undefined}
-        class="relative -mr-3 min-h-[calc(100cqh-64px)] md:min-h-[calc(100cqh-96px)]"
+        class="relative -mr-3"
+        // With a section below, the list is only as tall as its rows, so that section follows the last one.
+        classList={{ "min-h-[calc(100cqh-64px)] md:min-h-[calc(100cqh-96px)]": !below(), "min-h-32": !!below() }}
         aria-busy={props.listView.status === "loading"}
       >
         <Show when={skeleton()}>
@@ -327,7 +333,7 @@ export function HomeSessionsView(props: HomeSessionsViewProps) {
             />
           </Match>
           <Match when={props.listView.status === "ready"}>
-            <div ref={props.onSetContent} class="flex flex-col pt-1 pr-3 pb-16 md:pt-3">
+            <div ref={props.onSetContent} class={`flex flex-col pt-1 pr-3 md:pt-3 ${below() ? "pb-6" : "pb-16"}`}>
               {/* Index keeps group subtrees mounted when the group arrays are
                   rebuilt, so store updates cannot recreate rows mid-gesture. */}
               <Index each={props.groups}>
@@ -367,6 +373,7 @@ export function HomeSessionsView(props: HomeSessionsViewProps) {
           </Match>
         </Switch>
       </div>
+      {below()}
     </section>
   )
 }

@@ -2694,6 +2694,7 @@ export type ExperimentalHerdrWorkflowOutput = {
             | undefined
           readonly closedAt?: number | undefined
           readonly revisionHash?: string | undefined
+          readonly imported?: string | undefined
         }
       | undefined
     readonly batch?:
@@ -2755,6 +2756,7 @@ export type ExperimentalHerdrWorkflowOutput = {
             | undefined
           readonly closedAt?: number | undefined
           readonly revisionHash?: string | undefined
+          readonly imported?: string | undefined
         }>
       | undefined
     readonly notes?:
@@ -2765,6 +2767,7 @@ export type ExperimentalHerdrWorkflowOutput = {
           readonly updatedAt: number
         }>
       | undefined
+    readonly imported?: { readonly plan: string; readonly at: number } | undefined
   } | null
   readonly hasPlan: boolean
   readonly requiredPeers: ReadonlyArray<string>
@@ -2801,6 +2804,7 @@ export type ExperimentalHerdrWorkflowOutput = {
       readonly verdict?: "PASS" | "FAIL" | undefined
       readonly active: boolean
       readonly closedAt?: number | undefined
+      readonly imported?: boolean | undefined
       readonly markdown: string
     }>
     readonly notes: ReadonlyArray<{
@@ -2881,6 +2885,7 @@ export type ExperimentalHerdrApproveOutput = {
             | undefined
           readonly closedAt?: number | undefined
           readonly revisionHash?: string | undefined
+          readonly imported?: string | undefined
         }
       | undefined
     readonly batch?:
@@ -2942,6 +2947,7 @@ export type ExperimentalHerdrApproveOutput = {
             | undefined
           readonly closedAt?: number | undefined
           readonly revisionHash?: string | undefined
+          readonly imported?: string | undefined
         }>
       | undefined
     readonly notes?:
@@ -2952,6 +2958,7 @@ export type ExperimentalHerdrApproveOutput = {
           readonly updatedAt: number
         }>
       | undefined
+    readonly imported?: { readonly plan: string; readonly at: number } | undefined
   } | null
   readonly hasPlan: boolean
   readonly requiredPeers: ReadonlyArray<string>
@@ -2988,6 +2995,7 @@ export type ExperimentalHerdrApproveOutput = {
       readonly verdict?: "PASS" | "FAIL" | undefined
       readonly active: boolean
       readonly closedAt?: number | undefined
+      readonly imported?: boolean | undefined
       readonly markdown: string
     }>
     readonly notes: ReadonlyArray<{
@@ -3097,6 +3105,7 @@ export type ExperimentalHerdrSaveNoteOutput = {
             | undefined
           readonly closedAt?: number | undefined
           readonly revisionHash?: string | undefined
+          readonly imported?: string | undefined
         }
       | undefined
     readonly batch?:
@@ -3158,6 +3167,7 @@ export type ExperimentalHerdrSaveNoteOutput = {
             | undefined
           readonly closedAt?: number | undefined
           readonly revisionHash?: string | undefined
+          readonly imported?: string | undefined
         }>
       | undefined
     readonly notes?:
@@ -3168,6 +3178,7 @@ export type ExperimentalHerdrSaveNoteOutput = {
           readonly updatedAt: number
         }>
       | undefined
+    readonly imported?: { readonly plan: string; readonly at: number } | undefined
   } | null
   readonly hasPlan: boolean
   readonly requiredPeers: ReadonlyArray<string>
@@ -3204,6 +3215,7 @@ export type ExperimentalHerdrSaveNoteOutput = {
       readonly verdict?: "PASS" | "FAIL" | undefined
       readonly active: boolean
       readonly closedAt?: number | undefined
+      readonly imported?: boolean | undefined
       readonly markdown: string
     }>
     readonly notes: ReadonlyArray<{
@@ -3242,11 +3254,166 @@ export type ExperimentalHerdrTranslateInput = {
     | { readonly kind: "report"; readonly reportID: string; readonly contentHash?: string | undefined }
     | { readonly kind: "note"; readonly noteID: string; readonly contentHash?: string | undefined }
   readonly targetLanguage: string
+  readonly model?: Model.Ref | undefined
 }
 export type ExperimentalHerdrTranslateOutput = { readonly translated: string; readonly model: Model.Ref }
 export type ExperimentalHerdrTranslateOperation<E = never> = (
   input: ExperimentalHerdrTranslateInput,
 ) => Effect.Effect<ExperimentalHerdrTranslateOutput, E>
+
+export type ExperimentalHerdrImportProjectInput = {
+  readonly directory: string
+  readonly membership: {
+    readonly settings: {
+      readonly coordinator?: Model.Ref | undefined
+      readonly implementer?: Model.Ref | undefined
+      readonly reviewer?: Model.Ref | undefined
+      readonly translator?: Model.Ref | undefined
+      readonly planning?:
+        | {
+            readonly rules?: string | undefined
+            readonly skills?: string | undefined
+            readonly importedSkills?:
+              | ReadonlyArray<{ readonly id: string; readonly name: string; readonly bytes?: number | undefined }>
+              | undefined
+            readonly coordinator?: Model.Ref | undefined
+            readonly workers: ReadonlyArray<{
+              readonly rules?: string | undefined
+              readonly skills?: string | undefined
+              readonly importedSkills?:
+                | ReadonlyArray<{ readonly id: string; readonly name: string; readonly bytes?: number | undefined }>
+                | undefined
+              readonly id: string
+              readonly name?: string | undefined
+              readonly engine: "opencode" | "claude" | "antigravity" | "codex" | "custom"
+              readonly cliID?: string | undefined
+              readonly model?: Model.Ref | undefined
+              readonly cliModel?: string | undefined
+              readonly effort?: "low" | "medium" | "high" | "xhigh" | "max" | undefined
+              readonly autoApprove?: boolean | undefined
+            }>
+          }
+        | undefined
+      readonly programming?:
+        | {
+            readonly rules?: string | undefined
+            readonly skills?: string | undefined
+            readonly importedSkills?:
+              | ReadonlyArray<{ readonly id: string; readonly name: string; readonly bytes?: number | undefined }>
+              | undefined
+            readonly coordinator?: Model.Ref | undefined
+            readonly workers: ReadonlyArray<{
+              readonly rules?: string | undefined
+              readonly skills?: string | undefined
+              readonly importedSkills?:
+                | ReadonlyArray<{ readonly id: string; readonly name: string; readonly bytes?: number | undefined }>
+                | undefined
+              readonly id: string
+              readonly name?: string | undefined
+              readonly engine: "opencode" | "claude" | "antigravity" | "codex" | "custom"
+              readonly cliID?: string | undefined
+              readonly model?: Model.Ref | undefined
+              readonly cliModel?: string | undefined
+              readonly effort?: "low" | "medium" | "high" | "xhigh" | "max" | undefined
+              readonly autoApprove?: boolean | undefined
+            }>
+          }
+        | undefined
+      readonly personas?:
+        | ReadonlyArray<{
+            readonly rules?: string | undefined
+            readonly skills?: string | undefined
+            readonly importedSkills?:
+              | ReadonlyArray<{ readonly id: string; readonly name: string; readonly bytes?: number | undefined }>
+              | undefined
+            readonly id: string
+            readonly name?: string | undefined
+            readonly behavior?: "planning" | "programming" | undefined
+            readonly workers: ReadonlyArray<{
+              readonly rules?: string | undefined
+              readonly skills?: string | undefined
+              readonly importedSkills?:
+                | ReadonlyArray<{ readonly id: string; readonly name: string; readonly bytes?: number | undefined }>
+                | undefined
+              readonly id: string
+              readonly name?: string | undefined
+              readonly engine: "opencode" | "claude" | "antigravity" | "codex" | "custom"
+              readonly cliID?: string | undefined
+              readonly model?: Model.Ref | undefined
+              readonly cliModel?: string | undefined
+              readonly effort?: "low" | "medium" | "high" | "xhigh" | "max" | undefined
+              readonly autoApprove?: boolean | undefined
+            }>
+          }>
+        | undefined
+      readonly catalog?:
+        | ReadonlyArray<{
+            readonly id: string
+            readonly name?: string | undefined
+            readonly executable?: string | undefined
+            readonly args?: string | undefined
+            readonly models: ReadonlyArray<string>
+            readonly defaultModel?: string | undefined
+          }>
+        | undefined
+    }
+    readonly mode?: "planning" | "programming" | string | undefined
+    readonly worker?: string | undefined
+    readonly activation?: string | undefined
+    readonly epoch?: number | undefined
+    readonly planning?:
+      | {
+          readonly profile: {
+            readonly rules?: string | undefined
+            readonly skills?: string | undefined
+            readonly importedSkills?:
+              | ReadonlyArray<{ readonly id: string; readonly name: string; readonly bytes?: number | undefined }>
+              | undefined
+            readonly coordinator?: Model.Ref | undefined
+            readonly workers: ReadonlyArray<{
+              readonly rules?: string | undefined
+              readonly skills?: string | undefined
+              readonly importedSkills?:
+                | ReadonlyArray<{ readonly id: string; readonly name: string; readonly bytes?: number | undefined }>
+                | undefined
+              readonly id: string
+              readonly name?: string | undefined
+              readonly engine: "opencode" | "claude" | "antigravity" | "codex" | "custom"
+              readonly cliID?: string | undefined
+              readonly model?: Model.Ref | undefined
+              readonly cliModel?: string | undefined
+              readonly effort?: "low" | "medium" | "high" | "xhigh" | "max" | undefined
+              readonly autoApprove?: boolean | undefined
+            }>
+          }
+          readonly catalog?:
+            | ReadonlyArray<{
+                readonly id: string
+                readonly name?: string | undefined
+                readonly executable?: string | undefined
+                readonly args?: string | undefined
+                readonly models: ReadonlyArray<string>
+                readonly defaultModel?: string | undefined
+              }>
+            | undefined
+        }
+      | undefined
+    readonly consultation?: SessionMessage.ID | undefined
+  }
+  readonly model?: Model.Ref | undefined
+}
+export type ExperimentalHerdrImportProjectOutput = {
+  readonly sessionID: Session.ID
+  readonly plan: string
+  readonly packages: number
+  readonly reports: number
+  readonly notes: number
+  readonly existing: boolean
+  readonly model?: Model.Ref | undefined
+}
+export type ExperimentalHerdrImportProjectOperation<E = never> = (
+  input: ExperimentalHerdrImportProjectInput,
+) => Effect.Effect<ExperimentalHerdrImportProjectOutput, E>
 
 export type ExperimentalJobListInput = {
   readonly sessionID?: Session.ID | undefined
@@ -3504,6 +3671,7 @@ export interface ExperimentalApi<E = never> {
     readonly saveNote: ExperimentalHerdrSaveNoteOperation<E>
     readonly workerMessage: ExperimentalHerdrWorkerMessageOperation<E>
     readonly translate: ExperimentalHerdrTranslateOperation<E>
+    readonly importProject: ExperimentalHerdrImportProjectOperation<E>
   }
   readonly job: { readonly list: ExperimentalJobListOperation<E>; readonly cancel: ExperimentalJobCancelOperation<E> }
   readonly machine: {

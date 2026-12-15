@@ -198,6 +198,7 @@ function setup() {
 
   // Storage keeps an in-memory copy that outlives localStorage.clear(), so an earlier test's choice could return.
   settings.herdr.setCoordinator("local", undefined)
+  settings.herdr.setTranslator("local", undefined)
 
   const click = (match: (button: HTMLButtonElement) => boolean) => {
     const button = [...container.querySelectorAll("button")].find(match)
@@ -304,9 +305,49 @@ const coordinatorField = "Coordinator model"
 
 const workerField = "Worker model"
 
-const paidWarning = "This model may incur OpenCode usage costs. Artifact translation still uses only free models."
+const paidWarning = "This model may incur OpenCode usage costs."
 
 const foreignWarning = "Unsupported model. The coordinator runs only OpenCode models. Change it to an OpenCode model."
+
+const translatorField = "Translation model"
+
+const automatic = "Free OpenCode models (automatic)"
+
+const translatorWarning = "Each translation sends the file to this model and may cost money or count toward your plan."
+
+describe("Herdr Settings translation model", () => {
+  test("lists every connected provider's models, and starts with the free ones chosen automatically", () => {
+    const view = setup()
+
+    expect(view.ungrouped(translatorField)).toEqual([automatic])
+    expect(view.groups(translatorField).map((group) => group.name)).toEqual([
+      "OpenCode Zen",
+      "OpenCode Go",
+      "Anthropic",
+    ])
+    expect(view.groups(translatorField)[2]?.models).toEqual(["Claude", "Claude Free · Free"])
+    expect(view.warning()).toBeUndefined()
+  })
+
+  test("saves the choice apart from the coordinator, warns unless it is free, and goes back to automatic", () => {
+    const view = setup()
+
+    view.choose(translatorField, "Claude")
+
+    expect(view.saved()?.translator).toEqual(ref("anthropic", "claude"))
+    expect(view.saved()?.coordinator).toBeUndefined()
+    expect(view.warning()).toBe(translatorWarning)
+
+    view.choose(translatorField, "Zen Free · Free")
+
+    expect(view.saved()?.translator).toEqual(ref("opencode", "zen-free"))
+    expect(view.warning()).toBeUndefined()
+
+    view.choose(translatorField, automatic)
+
+    expect(view.saved()?.translator).toBeUndefined()
+  })
+})
 
 describe("Herdr Settings coordinator model", () => {
   test("lists only OpenCode providers and badges models whose every price tier is zero", () => {
@@ -726,5 +767,38 @@ describe("Herdr Settings import that ends after its owner was left", () => {
 
     expect(fields.asks()).toBe(false)
     expect(fields.view.saved()?.programming).toEqual(team("coordinator", { rules: "Other" }))
+  })
+})
+
+describe("Herdr Settings Claude auto mode", () => {
+  const team = (engine: Herdr.Persona["engine"]): Herdr.Profile => ({
+    workers: [{ id: "worker-one", name: "One", engine }],
+  })
+
+  const toggle = () => document.querySelector<HTMLInputElement>('[data-action="herdr-auto-approve"] input')
+
+  test("is off until the user turns it on, and turning it off removes it", () => {
+    const view = setup()
+    view.settings.herdr.set("local", "programming", () => team("claude"))
+    view.clickText("Programming")
+    view.openWorker("One")
+
+    expect(toggle()?.checked).toBe(false)
+    toggle()?.click()
+    expect(view.saved()?.programming?.workers[0]?.autoApprove).toBe(true)
+    toggle()?.click()
+    expect(view.saved()?.programming?.workers[0]?.autoApprove).toBeUndefined()
+  })
+
+  test("is offered to neither a planning team nor another tool", () => {
+    const view = setup()
+    view.settings.herdr.set("local", "planning", () => team("claude"))
+    view.openWorker("One")
+    expect(toggle()).toBeNull()
+
+    view.settings.herdr.set("local", "programming", () => team("codex"))
+    view.clickText("Programming")
+    view.openWorker("One")
+    expect(toggle()).toBeNull()
   })
 })

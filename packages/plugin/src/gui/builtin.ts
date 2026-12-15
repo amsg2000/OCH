@@ -394,6 +394,20 @@ export interface BuiltinLocale extends Locale {
   setDirection(direction: "ltr" | "rtl"): void
 }
 
+/** What the app itself shows of a Herdr coordinator session. */
+export interface BuiltinHerdr {
+  /**
+   * The session's plan, reports and notes, with their translation and export, filling its container. It loads them
+   * while it is mounted and keeps them current.
+   *
+   * @param props - The component's props.
+   */
+  Files(props: {
+    /** The coordinator session, as a reactive getter. */
+    readonly session: SessionRef
+  }): JSX.Element
+}
+
 /** The window context as the app's host builds it for every plugin, with the members only built-ins use. */
 export interface BuiltinContext extends Context {
   /**
@@ -411,6 +425,8 @@ export interface BuiltinContext extends Context {
   readonly layout: BuiltinLayout
   /** Stores whose older homes may be parts of shared app keys. */
   readonly storage: BuiltinStorage
+  /** The app's own Herdr views, for a pane a built-in places. */
+  readonly herdr: BuiltinHerdr
 }
 
 /**

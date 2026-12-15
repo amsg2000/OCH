@@ -27,6 +27,13 @@ export function ensureTiming(options: object) {
   return timings.get(options) ?? defaultEnsureTiming
 }
 
+/** The stop escalation polls for `grace` milliseconds when the caller sets one. */
+export function stopTiming(options: { readonly grace?: number }): EnsureTiming {
+  const timing = ensureTiming(options)
+  if (options.grace === undefined) return timing
+  return { ...timing, stopPollAttempts: Math.ceil(options.grace / timing.stopPollInterval) }
+}
+
 // Keep test timing out of the public lifecycle option types.
 export function withEnsureTiming<A extends object>(options: A, overrides: Partial<EnsureTiming>): A {
   timings.set(options, { ...defaultEnsureTiming, ...overrides })

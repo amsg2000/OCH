@@ -89,6 +89,8 @@ export interface FindInput {
   readonly limit: number
   readonly exclude?: readonly string[]
   readonly hidden?: boolean
+  /** Also search files that ignore files such as `.gitignore` leave out. */
+  readonly ignored?: boolean
   readonly follow?: boolean
   readonly signal?: AbortSignal
   readonly onEntry?: (entry: Entry) => Effect.Effect<void>
@@ -110,6 +112,9 @@ export interface GrepInput {
   readonly pattern: string
   readonly file?: string
   readonly include?: string
+  readonly exclude?: readonly string[]
+  /** Also search files that ignore files such as `.gitignore` leave out. */
+  readonly ignored?: boolean
   readonly literal?: boolean
   readonly caseSensitive?: boolean
   readonly limit: number
@@ -248,6 +253,7 @@ const layer = Layer.effect(
             "--no-config",
             "--files",
             ...(input.hidden ? ["--hidden"] : []),
+            ...(input.ignored ? ["--no-ignore"] : []),
             ...(input.follow ? ["--follow"] : []),
             ...(input.pattern === "*" ? [] : [`--glob=${input.pattern}`]),
             ...(input.exclude ?? []).map((pattern) => `--glob=!${pattern}`),
@@ -273,9 +279,11 @@ const layer = Layer.effect(
             "--json",
             "--hidden",
             "--no-messages",
+            ...(input.ignored ? ["--no-ignore"] : []),
             ...(input.literal ? ["--fixed-strings"] : []),
             ...(input.caseSensitive === false ? ["--ignore-case"] : []),
             ...(input.include ? [`--glob=${input.include}`] : []),
+            ...(input.exclude ?? []).map((pattern) => `--glob=!${pattern}`),
             "--glob=!**/.git/**",
             "--",
             input.pattern,

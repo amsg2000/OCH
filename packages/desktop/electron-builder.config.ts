@@ -61,7 +61,7 @@ function linuxExecutableName(appId: string): string {
   return appId.replace(/\.desktop$/, "")
 }
 
-const getBase = (appId: string): Configuration => {
+const getBase = (appId: string, herdr: boolean): Configuration => {
   const target = getCurrentCli()
   const binding = previewBinding(target.os, target.cpu)
   const desktopName = `${appId}.desktop`
@@ -85,6 +85,7 @@ const getBase = (appId: string): Configuration => {
       "out/**/*",
       "resources/**/*",
       "!resources/opencode-cli*",
+      "!resources/{hc,hc-licenses.txt,herdr-core-license.txt}",
       `!**/node_modules/@yuuang/ffi-rs-!(${binding}){,/**/*}`,
       // Keep only the target platform's node-pty prebuild when cross-packaging with --cpu=*.
       ...CLI_BINARIES.filter((item) => item.os !== target.os || item.cpu !== target.cpu).map(
@@ -110,7 +111,12 @@ const getBase = (appId: string): Configuration => {
       {
         from: "resources/",
         to: "",
-        filter: ["opencode-cli", "opencode-cli.exe", "opencode-cli.version"],
+        filter: [
+          "opencode-cli",
+          "opencode-cli.exe",
+          "opencode-cli.version",
+          ...(herdr ? ["hc", "hc-licenses.txt"] : []),
+        ],
       },
     ],
     // Electron stores cookies in plain text by default. The browser pane keeps sign-ins, so encrypt them with the OS
@@ -148,6 +154,8 @@ const getBase = (appId: string): Configuration => {
       const version = path.join(path.dirname(cli), "opencode-cli.version")
 
       if ((await stat(version)).size === 0) throw new Error(`Bundled CLI version must be a non-empty file: ${version}`)
+
+      if (herdr) await NativeArch.verify(path.join(resources, "hc"), arch)
 
       // With an Icon Composer mac.icon, electron-builder bundles the ICNS that actool generates as the pre-macOS 26
       // fallback. That one tops out at 256px and draws a light ring around the squircle, so ship ours instead.
@@ -235,9 +243,12 @@ const getBase = (appId: string): Configuration => {
 
 export function getConfig() {
   const channel = resolveChannel()
-  const candidate = isHerdrRelease(process.env.OPENCODE_VERSION) || process.env.OPENCODE_CHANNEL === herdrRelease.channel
+
+  const candidate =
+    isHerdrRelease(process.env.OPENCODE_VERSION) || process.env.OPENCODE_CHANNEL === herdrRelease.channel
+
   const appId = candidate ? herdrRelease.appID : APP_IDS[channel]
-  const base = getBase(appId)
+  const base = getBase(appId, candidate)
 
   switch (candidate ? "dev" : channel) {
     case "dev": {

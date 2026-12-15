@@ -1,7 +1,7 @@
 import { ScrollView } from "@opencode/ui/scroll-view"
 import { createMediaQuery } from "@solid-primitives/media"
 import { useNavigate } from "@solidjs/router"
-import { createMemo, onMount, Show } from "solid-js"
+import { createMemo, onMount, Show, type JSX } from "solid-js"
 import { useLayout } from "@/shell/state/layout"
 import { useSettings } from "@/settings/model"
 import { useProjectNavigation } from "@/shell/project-navigation"
@@ -17,6 +17,7 @@ import { createHomeScrollController } from "./scroll"
 import { createHomeSessionSearchController } from "./sessions/search"
 import { createHomeSessionsController } from "./sessions/controller"
 import { HomeSessions } from "./sessions/region"
+import { HomeFiles } from "./files"
 
 export function Home() {
   const settings = useSettings()
@@ -59,6 +60,7 @@ function HomeOverview() {
       // The sidebar already lists sessions in side tabs, List and Sessions, so Home drops its project column and picks
       // the project from the search field instead. Top tabs have no sidebar and keep Home's column.
       projectScope={settings.appearance.homeSearch() && settings.appearance.tabLayout() === "vertical"}
+      files={<HomeFiles home={home} />}
       providerTip
     />
   )
@@ -72,6 +74,8 @@ export function HomeView(props: {
   projectScope?: boolean
   /** Search filters the list in place rather than opening a results panel. */
   searchInline?: boolean
+  /** The selected project's saved Herdr files, below the session list. */
+  files?: JSX.Element
   providerTip?: boolean
 }) {
   const mobile = createMediaQuery("(max-width: 767px)")
@@ -132,6 +136,7 @@ export function HomeView(props: {
                 ) : undefined
               }
               searchInline={props.searchInline}
+              below={props.files}
             />
           </div>
         </ScrollView>

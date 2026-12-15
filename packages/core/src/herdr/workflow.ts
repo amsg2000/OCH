@@ -55,7 +55,10 @@ export function packageHash(pkg: HerdrWorkflow.WorkPackage): string {
     `objective=${normalize(pkg.objective)}`,
     `steps=${normalize(pkg.steps)}`,
     `tools=${normalize(pkg.tools)}`,
-    `files=${[...pkg.files].map((file) => file.trim()).sort().join(",")}`,
+    `files=${[...pkg.files]
+      .map((file) => file.trim())
+      .sort()
+      .join(",")}`,
     `acceptance=${normalize(pkg.acceptance)}`,
     `acceptanceCommand=${normalize(pkg.acceptanceCommand ?? "")}`,
     `constraints=${normalize(pkg.constraints)}`,
@@ -80,9 +83,7 @@ export function validatePlan(packages: readonly HerdrWorkflow.WorkPackage[]): st
   const fieldErrors = packages.flatMap((pkg) => [
     ...(duplicates.has(pkg.id) ? [`${pkg.id}: duplicate work package ID`] : []),
     ...(pkg.files.length === 0 ? [`${pkg.id}: files must list at least one path`] : []),
-    ...(!Number.isInteger(pkg.retries) || pkg.retries < 0
-      ? [`${pkg.id}: retries must be a non-negative integer`]
-      : []),
+    ...(!Number.isInteger(pkg.retries) || pkg.retries < 0 ? [`${pkg.id}: retries must be a non-negative integer`] : []),
     ...pkg.dependsOn.flatMap((dep) =>
       dep === pkg.id
         ? [`${pkg.id}: depends on itself`]
@@ -169,6 +170,7 @@ export function submitPlan(
       workerEpoch: previous?.workerEpoch,
       history: previous?.history,
       notes: previous?.notes,
+      ...(previous?.imported ? { imported: previous.imported } : {}),
     },
   }
 }
@@ -216,10 +218,12 @@ function diffPackages(
   return [...new Set(changed)].sort()
 }
 
-export function recordAgreement(state: HerdrWorkflow.State, worker: Herdr.Worker, now = Date.now()): HerdrWorkflow.State {
-  const others = state.agreements.filter(
-    (item) => !(item.worker === worker && item.fingerprint === state.fingerprint),
-  )
+export function recordAgreement(
+  state: HerdrWorkflow.State,
+  worker: Herdr.Worker,
+  now = Date.now(),
+): HerdrWorkflow.State {
+  const others = state.agreements.filter((item) => !(item.worker === worker && item.fingerprint === state.fingerprint))
   return {
     ...state,
     agreements: [...others, { worker, fingerprint: state.fingerprint, at: now }],
@@ -307,11 +311,12 @@ export function startPackage(
   const pkg = state.packages.find((item) => item.id === packageID)
   if (!pkg) return { ok: false, error: `Work package ${packageID} is not in the plan` }
   if (pkg.status === "done") return { ok: false, error: `Work package ${packageID} is already done` }
-  const unfinished = pkg.dependsOn.filter(
-    (dep) => state.packages.find((item) => item.id === dep)?.status !== "done",
-  )
+  const unfinished = pkg.dependsOn.filter((dep) => state.packages.find((item) => item.id === dep)?.status !== "done")
   if (unfinished.length > 0)
-    return { ok: false, error: `Work package ${packageID} is waiting on unfinished dependencies: ${unfinished.join(", ")}` }
+    return {
+      ok: false,
+      error: `Work package ${packageID} is waiting on unfinished dependencies: ${unfinished.join(", ")}`,
+    }
   const nextStatus = pkg.status === "rework" ? "rework" : "doing"
   return {
     ok: true,
@@ -337,7 +342,10 @@ export function submitExecutorReport(
   if (lengthError) return { ok: false, error: lengthError }
   const pkg = state.packages.find((item) => item.id === active.packageID)
   if (!pkg || (pkg.status !== "doing" && pkg.status !== "rework"))
-    return { ok: false, error: `Work package ${active.packageID} is in status "${pkg?.status ?? "missing"}", not doing/rework.` }
+    return {
+      ok: false,
+      error: `Work package ${active.packageID} is in status "${pkg?.status ?? "missing"}", not doing/rework.`,
+    }
   const missing = active.findings.filter((finding) => !resolutions[finding.id]?.trim()).map((finding) => finding.id)
   if (missing.length > 0)
     return { ok: false, error: `Executor report skipped required findings: ${missing.join(", ")}` }
@@ -403,7 +411,9 @@ export function submitReview(
     check: HerdrWorkflow.CheckRecord
     now?: number
   },
-): { ok: true; state: HerdrWorkflow.State; effectiveVerdict: HerdrWorkflow.Verdict; overridden: boolean } | { ok: false; error: string } {
+):
+  | { ok: true; state: HerdrWorkflow.State; effectiveVerdict: HerdrWorkflow.Verdict; overridden: boolean }
+  | { ok: false; error: string } {
   const lockError = verifyLock(state)
   if (lockError) return { ok: false, error: lockError }
   const active = state.active
@@ -412,7 +422,10 @@ export function submitReview(
   if (lengthError) return { ok: false, error: lengthError }
   const pkg = state.packages.find((item) => item.id === active.packageID)
   if (!pkg || pkg.status !== "review")
-    return { ok: false, error: `Work package ${active.packageID} is not in review (status: ${pkg?.status ?? "missing"}).` }
+    return {
+      ok: false,
+      error: `Work package ${active.packageID} is not in review (status: ${pkg?.status ?? "missing"}).`,
+    }
   if (active.preReviewSourceHash && input.postReviewSourceHash !== active.preReviewSourceHash)
     return {
       ok: false,
@@ -442,8 +455,7 @@ export function submitReview(
             : acceptanceFinding,
         ]
       : submitted
-    if (messages.length === 0)
-      return { ok: false, error: "A FAIL verdict must include at least one numbered finding." }
+    if (messages.length === 0) return { ok: false, error: "A FAIL verdict must include at least one numbered finding." }
     const numbered = messages.map((message, index) => ({ id: `F-${index + 1}`, message }))
     const retries = pkg.retries + 1
     const nextStatus = retries >= maxRetries ? "blocked" : "rework"
@@ -453,9 +465,7 @@ export function submitReview(
       overridden,
       state: {
         ...state,
-        packages: state.packages.map((item) =>
-          item.id === pkg.id ? { ...item, retries, status: nextStatus } : item,
-        ),
+        packages: state.packages.map((item) => (item.id === pkg.id ? { ...item, retries, status: nextStatus } : item)),
         active: {
           ...active,
           reviewerReport: input.report,
@@ -583,7 +593,10 @@ export function nextBatchPackage(
   if (state.active) {
     const activePkg = state.packages.find((item) => item.id === state.active?.packageID)
     if (activePkg?.status === "blocked")
-      return { kind: "blocked", reason: `Active package ${activePkg.id} is blocked after ${activePkg.retries} retries.` }
+      return {
+        kind: "blocked",
+        reason: `Active package ${activePkg.id} is blocked after ${activePkg.retries} retries.`,
+      }
     return { kind: "active", packageID: state.active.packageID }
   }
   const done = new Set(state.packages.filter((pkg) => pkg.status === "done").map((pkg) => pkg.id))
@@ -644,8 +657,7 @@ export function recordStageCheck(
   stage: string,
   check: HerdrWorkflow.CheckRecord,
 ): { ok: true; state: HerdrWorkflow.State } | { ok: false; error: string } {
-  if (!stageComplete(state, stage))
-    return { ok: false, error: `Stage ${stage} still has unfinished work packages.` }
+  if (!stageComplete(state, stage)) return { ok: false, error: `Stage ${stage} still has unfinished work packages.` }
   const others = (state.stageChecks ?? []).filter((item) => item.stage !== stage)
   return {
     ok: true,
@@ -740,6 +752,7 @@ export function renderPlanMarkdown(state: HerdrWorkflow.State): string {
     "",
     `- Fingerprint: \`${state.fingerprint.slice(0, 12)}\``,
     `- Status: ${state.approved ? "Approved & Locked" : "Draft"}`,
+    ...(state.imported ? [`- Imported from: \`${state.imported.plan}\` on ${renderTimestamp(state.imported.at)}`] : []),
     "",
   ]
   const body = state.packages.flatMap((pkg) => [
@@ -761,6 +774,17 @@ export function renderPlanMarkdown(state: HerdrWorkflow.State): string {
 }
 
 export function renderReportMarkdown(run: HerdrWorkflow.PackageRun): string {
+  if (run.imported !== undefined)
+    return [
+      `## Package ${run.packageID}`,
+      "",
+      `- Imported from: \`${run.imported}\``,
+      "- OpenCode did not run or check this work. Any verdict below is the old system's.",
+      `- File date: ${run.closedAt === undefined ? "-" : renderTimestamp(run.closedAt)}`,
+      "",
+      run.executorReport ?? "-",
+      "",
+    ].join("\n")
   return [
     `## Package ${run.packageID}`,
     "",
@@ -886,7 +910,9 @@ export const sourceSnapshot = Effect.fn("HerdrWorkflowEngine.sourceSnapshot")(fu
       Effect.promise(async () => {
         const file = Bun.file(`${directory}/${rel}`)
         if (!(await file.exists())) return `${rel}:missing`
-        return `${rel}:${createHash("sha256").update(await file.bytes()).digest("hex")}`
+        return `${rel}:${createHash("sha256")
+          .update(await file.bytes())
+          .digest("hex")}`
       }),
     { concurrency: 8 },
   )
@@ -966,9 +992,9 @@ function tailOutput(output: string, limit: number) {
 }
 
 export const load = (kv: KV.Interface, sessionID: string) =>
-  kv.get(`${kvPrefix}${sessionID}`).pipe(
-    Effect.map((raw) => (raw === undefined ? undefined : Option.getOrUndefined(decodeState(raw)))),
-  )
+  kv
+    .get(`${kvPrefix}${sessionID}`)
+    .pipe(Effect.map((raw) => (raw === undefined ? undefined : Option.getOrUndefined(decodeState(raw)))))
 
 export const save = (kv: KV.Interface, sessionID: string, state: HerdrWorkflow.State) =>
   kv.set(`${kvPrefix}${sessionID}`, state)

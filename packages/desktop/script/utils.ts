@@ -1,5 +1,5 @@
 import { chmod, copyFile, mkdtemp, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { Option, Schema } from "effect"
 
@@ -118,6 +118,32 @@ async function copyCliToResources(pkg: string, dest: string) {
 
   if (!manifest) throw new Error(`Bundled CLI package has no version: ${pkg}`)
   await Bun.write(versionFile(dest), manifest.version)
+}
+
+/**
+ * Bundles Herdr's terminal core (hc) with its licenses, so a Herdr build runs its workers without a separate install.
+ * A copy from an earlier build is reused: the app can be rebuilt after the installed hc is gone, and a newer installed
+ * hc does not slip in. Set OPENCODE_HC_BINARY to bundle another one.
+ */
+export async function copyHcToResources() {
+  const { $ } = await import("bun")
+  const dest = "resources/hc"
+  const source = process.env.OPENCODE_HC_BINARY ?? ((await Bun.file(dest).exists()) ? dest : undefined)
+  const installed = join(homedir(), ".local", "bin", "hc")
+  const binary = source ?? installed
+
+  if (!(await Bun.file(binary).exists()))
+    throw new Error(`Herdr core not found at ${binary}. Install herdr-core or set OPENCODE_HC_BINARY to its executable`)
+
+  if (binary !== dest) {
+    await rm(dest, { force: true })
+    await copyFile(binary, dest)
+  }
+
+  await prepareCli(dest)
+  const license = await Bun.file("resources/herdr-core-license.txt").text()
+  await Bun.write("resources/hc-licenses.txt", `${license}\n${await $`./${dest} --licenses`.text()}`)
+  console.log(`Bundled ${(await $`./${dest} --version`.text()).trim()} from ${binary}`)
 }
 
 export function versionFile(cli: string) {

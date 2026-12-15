@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
-import { projectHref, resolveProjectDirectory } from "@/herdr/project-route"
 import { ServerConnection } from "@/runtime/server/registry"
 import { Persistence } from "@/runtime/persistence/schema"
 import { currentRoute, initialLayout, layoutPersistence, layoutSchema } from "./layout"
@@ -10,64 +9,6 @@ import { ServerScope, SessionRouteKey, SessionStateKey } from "@/runtime/server/
 
 test.each(["automations", "settings", "connect"] as const)("%s has its own layout route", (type) => {
   expect(currentRoute(`/${type}`, "")).toEqual({ type })
-})
-
-describe("project routes", () => {
-  const local = ServerConnection.Key.make("local")
-  const remote = ServerConnection.Key.make("https://remote.example:4096")
-
-  const parse = (href: string) => {
-    const url = new URL(href, "http://app.local")
-
-    return currentRoute(url.pathname, url.search)
-  }
-
-  test.each([
-    { server: local, projectID: "proj_git", directory: "/repos/git", routed: undefined },
-    { server: remote, projectID: "proj_git", directory: "/repos/git", routed: undefined },
-    { server: local, projectID: "3f2a9c81d07e", directory: "/folders/plain", routed: undefined },
-    // Decoding these twice, or trimming them, names another folder.
-    { server: local, projectID: "global", directory: "/tmp/A+B%25 é ", routed: "/tmp/A+B%25 é " },
-    { server: remote, projectID: "global", directory: "/tmp/مشروع&x=1#y", routed: "/tmp/مشروع&x=1#y" },
-    { server: local, projectID: "global", directory: undefined, routed: undefined },
-    { server: local, projectID: "global", directory: "", routed: undefined },
-  ])("$projectID in $directory on $server survives its URL", ({ server, projectID, directory, routed }) => {
-    expect(parse(projectHref(server, projectID, directory))).toEqual({
-      type: "project",
-      server,
-      projectID,
-      directory: routed,
-    })
-  })
-
-  test("rejects malformed server keys and paths", () => {
-    expect(() => currentRoute("/project/not-base64/proj_1", "")).toThrow("Invalid server route")
-
-    const malformed = [
-      "/project/bG9jYWw",
-      "/project/bG9jYWw/",
-      "/project/bG9jYWw/proj_1/extra",
-      "/project//bG9jYWw/global",
-    ]
-
-    malformed.forEach((path) => expect(() => currentRoute(path, "?directory=%2Ftmp")).toThrow("Unrecognised route!"))
-  })
-
-  test("resolves a project's folder, and a global one only from its route", () => {
-    const projects = [
-      { id: "global", worktree: "/shared-global-row" },
-      { id: "proj_git", worktree: "/repos/git" },
-      { id: "3f2a9c81d07e", worktree: "/folders/plain" },
-    ]
-
-    expect(resolveProjectDirectory("proj_git", undefined, projects)).toBe("/repos/git")
-    expect(resolveProjectDirectory("3f2a9c81d07e", undefined, projects)).toBe("/folders/plain")
-    expect(resolveProjectDirectory("global", "/tmp/A ", projects)).toBe("/tmp/A ")
-    expect(resolveProjectDirectory("global", undefined, projects)).toBeUndefined()
-    expect(resolveProjectDirectory("global", "", projects)).toBeUndefined()
-    expect(resolveProjectDirectory("missing", undefined, projects)).toBeUndefined()
-    expect(resolveProjectDirectory("proj_git", undefined, undefined)).toBeUndefined()
-  })
 })
 
 describe("layout persistence", () => {
@@ -215,7 +156,9 @@ test("a layout key is open while a shell tab shows or routes its session on the 
   const local = ServerConnection.Key.make("sidecar")
   const remote = ServerConnection.Key.make("https://remote.example")
   const scope = (server: ServerConnection.Key) => ServerScope.fromServerKey(server)
-  const key = (server: ServerConnection.Key, session?: string) => SessionStateKey.from(scope(server), SessionRouteKey.fromRoute("L3Byb2plY3Q", session))
+
+  const key = (server: ServerConnection.Key, session?: string) =>
+    SessionStateKey.from(scope(server), SessionRouteKey.fromRoute("L3Byb2plY3Q", session))
 
   const tabs = [
     { type: "session" as const, server: local, sessionId: "ses_shown" },
@@ -223,6 +166,10 @@ test("a layout key is open while a shell tab shows or routes its session on the 
     { type: "draft" as const, draftID: "draft", server: local, directory: "/project" },
   ]
 
-  expect(["ses_shown", "ses_parent", "ses_child", "ses_closed", undefined].map((session) => sessionKeyOpen(key(local, session), tabs, scope))).toEqual([true, true, true, false, false])
+  expect(
+    ["ses_shown", "ses_parent", "ses_child", "ses_closed", undefined].map((session) =>
+      sessionKeyOpen(key(local, session), tabs, scope),
+    ),
+  ).toEqual([true, true, true, false, false])
   expect(sessionKeyOpen(key(remote, "ses_shown"), tabs, scope)).toBe(false)
 })

@@ -28,10 +28,6 @@ const AutomationsScreen = lazy(() =>
   import("@/automations/route").then((module) => ({ default: module.AutomationsScreen })),
 )
 
-const HerdrProjectPage = lazy(() =>
-  import("@/herdr/project-page").then((module) => ({ default: module.HerdrProjectPage })),
-)
-
 const ConnectServerScreen = lazy(() =>
   import("@/servers/connect/screen").then((module) => ({ default: module.ConnectServerScreen })),
 )
@@ -39,9 +35,7 @@ const ConnectServerScreen = lazy(() =>
 // The dev server and Beta only. Both are fixed at build time, so other builds, prod included, drop the import and never
 // contain the lab, its pages or knobs. Beta loads it as its own chunk, only when /components opens.
 const Lab =
-  import.meta.env.DEV || import.meta.env.VITE_OPENCODE_CHANNEL === "beta"
-    ? lazy(() => import("@/lab/lab"))
-    : undefined
+  import.meta.env.DEV || import.meta.env.VITE_OPENCODE_CHANNEL === "beta" ? lazy(() => import("@/lab/lab")) : undefined
 
 const TargetSessionRouteContent = lazy(() =>
   loadSessionRoute().then((module) => ({ default: module.TargetSessionRouteContent })),
@@ -58,8 +52,6 @@ export function preloadRoute(url: string) {
 
   if (/^\/server\/[^/]+\/session\/[^/]+$/.test(pathname))
     return TargetSessionRouteContent.preload().then(() => undefined)
-
-  if (/^\/project\/[^/]+\/[^/]+$/.test(pathname)) return HerdrProjectPage.preload().then(() => undefined)
 
   return Promise.resolve()
 }
@@ -83,24 +75,6 @@ export function AppRoutes() {
             >
               <TargetServerRoute>
                 <TargetSessionRouteContent />
-              </TargetServerRoute>
-            </Suspense>
-          </SessionRouteFrame>
-        )}
-      />
-      <Route
-        path="/project/:serverKey/:projectID"
-        component={() => (
-          <SessionRouteFrame>
-            <Suspense
-              fallback={
-                <div class="flex min-h-0 flex-1 px-[var(--shell-inline-inset,8px)] pb-[var(--shell-bottom-inset,8px)] pt-[var(--shell-top-inset,8px)]">
-                  <SessionPanelFrame raised />
-                </div>
-              }
-            >
-              <TargetServerRoute>
-                <HerdrProjectPage />
               </TargetServerRoute>
             </Suspense>
           </SessionRouteFrame>

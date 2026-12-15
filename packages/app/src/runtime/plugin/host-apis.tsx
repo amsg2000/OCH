@@ -5,6 +5,7 @@ import {
   createMemo,
   createSignal,
   getOwner,
+  lazy,
   on,
   onCleanup,
   runWithOwner,
@@ -98,6 +99,8 @@ import {
   storeName,
 } from "./stores"
 import { ui } from "./ui"
+
+const HerdrFilesPane = lazy(() => import("@/herdr/files-pane"))
 
 type Attached = {
   sessions: Accessor<readonly SessionRef[]>
@@ -490,6 +493,7 @@ export function createHostApis() {
     }),
     embeds: () => embeds,
     ui: () => ui,
+    herdr: () => ({ Files: HerdrFilesPane }),
   }
 
   return {

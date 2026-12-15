@@ -5,6 +5,7 @@ import { Provider } from "@opencode/schema/provider"
 import { Button } from "@opencode/ui/button"
 import { Collapsible } from "@opencode/ui/collapsible"
 import { Icon } from "@opencode/ui/icon"
+import { Switch } from "@opencode/ui/switch"
 import { uuid } from "@opencode/util/uuid"
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -41,6 +42,13 @@ export default function SettingsHerdr(props: { directory?: string }) {
   const custom = createMemo(() => Herdr.customPersona(saved(), state.mode))
   const mode = () => (state.mode === "programming" ? "programming" : "planning")
   const profile = createMemo(() => custom() ?? Herdr.profile(saved(), mode()))
+
+  const behavior = () => {
+    const team = custom()
+
+    return team ? (team.behavior ?? "planning") : mode()
+  }
+
   const catalog = () => saved()?.catalog ?? defaults
   const teamLabel = (team: Herdr.CustomPersona) => team.name?.trim() || language.t("herdr.team.unnamed")
 
@@ -102,20 +110,19 @@ export default function SettingsHerdr(props: { directory?: string }) {
     )
   })
 
-  const coordinatorModels = createMemo(() =>
-    models().flatMap((group) => {
-      if (!Model.isOpenCodeProvider(group.id)) return []
-
+  const badgedModels = createMemo(() =>
+    models().map((group) => ({
+      ...group,
       // A native option holds only text, so the badge is part of its label.
-      const entries = group.entries.map((entry) =>
+      entries: group.entries.map((entry) =>
         free().has(key(entry.ref))
           ? { ...entry, label: `${entry.label} · ${language.t("herdr.coordinator.freeBadge")}` }
           : entry,
-      )
-
-      return [{ ...group, entries }]
-    }),
+      ),
+    })),
   )
+
+  const coordinatorModels = createMemo(() => badgedModels().filter((group) => Model.isOpenCodeProvider(group.id)))
 
   const coordinatorWarning = () => {
     const coordinator = Herdr.coordinator(saved())
@@ -129,6 +136,12 @@ export default function SettingsHerdr(props: { directory?: string }) {
     if (free().has(key(coordinator))) return undefined
 
     return language.t("herdr.coordinator.paidWarning")
+  }
+
+  const translatorMayCost = () => {
+    const translator = saved()?.translator
+
+    return translator !== undefined && !free().has(key(translator))
   }
 
   const change = (update: (profile: Herdr.Profile) => Herdr.Profile) =>
@@ -262,6 +275,31 @@ export default function SettingsHerdr(props: { directory?: string }) {
                 change={(fields) => change((current) => ({ ...current, ...fields }))}
               />
             </div>
+          </SettingsList>
+        </section>
+        <section aria-label={language.t("herdr.translator")}>
+          <SettingsList>
+            <SettingsRow
+              title={language.t("herdr.translator")}
+              description={
+                <>
+                  <p>{language.t("herdr.translator.description")}</p>
+                  <Show when={translatorMayCost()}>
+                    <p role="status" class="pt-1 text-v2-state-fg-warning">
+                      {language.t("herdr.translator.paidWarning")}
+                    </p>
+                  </Show>
+                </>
+              }
+            >
+              <ModelField
+                label={language.t("herdr.translator")}
+                inherited={language.t("herdr.translator.automatic")}
+                models={badgedModels()}
+                value={saved()?.translator}
+                change={(translator) => settings.herdr.setTranslator(server.key, translator)}
+              />
+            </SettingsRow>
           </SettingsList>
         </section>
         <section aria-label={language.t("herdr.system")}>
@@ -466,6 +504,7 @@ export default function SettingsHerdr(props: { directory?: string }) {
                                         cliID: entry && !engine ? entry.id : undefined,
                                         cliModel: entry?.defaultModel,
                                         effort: undefined,
+                                        autoApprove: undefined,
                                       })
                                     }}
                                   >
@@ -561,6 +600,22 @@ export default function SettingsHerdr(props: { directory?: string }) {
                                         </For>
                                       </select>
                                     </label>
+                                  </Show>
+                                  {/* A planning team's workers only read, so there is nothing to approve. */}
+                                  <Show when={persona().engine === "claude" && behavior() === "programming"}>
+                                    <div data-action="herdr-auto-approve" class="flex flex-col gap-1">
+                                      <Switch
+                                        checked={!!persona().autoApprove}
+                                        onChange={(checked) =>
+                                          changeWorker(id, { autoApprove: checked ? true : undefined })
+                                        }
+                                      >
+                                        {language.t("herdr.cli.autoApprove")}
+                                      </Switch>
+                                      <p class="text-v2-text-text-muted">
+                                        {language.t("herdr.cli.autoApprove.description")}
+                                      </p>
+                                    </div>
                                   </Show>
                                 </Show>
                               </div>
@@ -810,9 +865,7 @@ function InstructionFields(props: {
                         size="small"
                         variant="outline"
                         onClick={() =>
-                          applyRules(
-                            props.value.rules?.trim() ? `${props.value.rules}\n\n${file().text}` : file().text,
-                          )
+                          applyRules(props.value.rules?.trim() ? `${props.value.rules}\n\n${file().text}` : file().text)
                         }
                       >
                         {language.t("herdr.rules.append")}

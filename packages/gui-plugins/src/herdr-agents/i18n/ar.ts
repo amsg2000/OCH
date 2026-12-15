@@ -3,6 +3,8 @@ import type en from "./en"
 export default {
   "tab.title": "الوكلاء",
   "command.toggle": "إظهار وكلاء ⁦Herdr⁩ أو إخفاؤهم",
+  "files.title": "ملفات ⁦Herdr⁩",
+  "files.toggle": "إظهار ملفات ⁦Herdr⁩ أو إخفاؤها",
   "command.category": "⁦Herdr⁩",
   "header.open": "وكلاء ⁦Herdr⁩",
   loading: "جارٍ تحميل الفريق…",

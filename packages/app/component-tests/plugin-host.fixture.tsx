@@ -138,6 +138,7 @@ function fakeApis(storage: (plugin: string) => Storage): HostApiFactories {
     embeds: () => ({ View: () => null, capture: async () => undefined }),
     toast: () => ({ show: () => ({ dismiss() {} }) }),
     tabs: () => ({ list: () => [], open() {}, focus() {}, move() {}, close() {} }),
+    herdr: () => ({ Files: () => null }),
     attention: () => ({ notify: async () => ({ notification: false, sound: false }) }),
     commands: () => ({ run: () => false }),
     ui: () => ui,

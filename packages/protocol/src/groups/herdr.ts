@@ -48,6 +48,7 @@ export const RenderedReport = Schema.Struct({
   verdict: Schema.optional(HerdrWorkflow.Verdict),
   active: Schema.Boolean,
   closedAt: Schema.optional(Schema.Number),
+  imported: Schema.optional(Schema.Boolean),
   markdown: Schema.String,
 }).annotate({ identifier: "Herdr.RenderedReport" })
 export type RenderedReport = typeof RenderedReport.Type
@@ -129,6 +130,20 @@ export const TranslateResponse = Schema.Struct({
   model: Model.Ref,
 }).annotate({ identifier: "Herdr.TranslateResponse" })
 export type TranslateResponse = typeof TranslateResponse.Type
+
+export const ImportProjectResponse = Schema.Struct({
+  sessionID: Session.ID,
+  /** The plan file, relative to the imported folder. */
+  plan: Schema.String,
+  packages: Schema.Number,
+  reports: Schema.Number,
+  notes: Schema.Number,
+  /** The same plan and reports were imported before; nothing new was stored. */
+  existing: Schema.Boolean,
+  /** The model that read the files. Absent when the plan's format needed none. */
+  model: Schema.optional(Model.Ref),
+}).annotate({ identifier: "Herdr.ImportProjectResponse" })
+export type ImportProjectResponse = typeof ImportProjectResponse.Type
 
 /** Lives in the `server.experimental` group (see `groups/experimental.ts`). */
 export const HerdrEndpoints = [
@@ -214,6 +229,8 @@ export const HerdrEndpoints = [
       sessionID: Session.ID,
       artifact: ArtifactRef,
       targetLanguage: Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+      /** Translates instead of the free models. Its provider may charge for it. */
+      model: Schema.optional(Model.Ref),
     }),
     success: TranslateResponse,
     error: [InvalidRequestError, SessionNotFoundError, LocationNotFoundError, ServiceUnavailableError],
@@ -222,7 +239,25 @@ export const HerdrEndpoints = [
       identifier: "experimental.herdr.translate",
       summary: "Translate a Herdr artifact",
       description:
-        "Translate a stored Herdr plan, report, or note of a coordinator session into another language with a free OpenCode model, without tools or session history. The translation is returned only: session messages, the stored workflow, and project files are not changed, and the coordinator's run is not steered. Like other session generation, the request's token usage and cost are recorded in the session's usage totals. A stale content hash is rejected. Experimental: may change without compatibility guarantees.",
+        "Translate a stored Herdr plan, report, or note of a coordinator session into another language with the given model only, or without one with a free OpenCode model, trying the next when one is unavailable. It runs in a short-lived session of its own, without the coordinator's history. The translation is returned only: the coordinator's messages, the stored workflow, and project files are not changed, and the coordinator's run is not steered. A stale content hash is rejected. Experimental: may change without compatibility guarantees.",
+      transform: (operation) => ({ ...operation, tags: ["experimental"] }),
+    }),
+  ),
+  HttpApiEndpoint.post("herdr.importProject", "/api/experimental/herdr/project/import", {
+    payload: Schema.Struct({
+      directory: Schema.String,
+      membership: Herdr.Membership,
+      /** Reads the files instead of the free models. Its provider may charge for it. */
+      model: Schema.optional(Model.Ref),
+    }),
+    success: ImportProjectResponse,
+    error: [InvalidRequestError, LocationNotFoundError, ServiceUnavailableError],
+  }).annotateMerge(
+    OpenApi.annotations({
+      identifier: "experimental.herdr.importProject",
+      summary: "Import a project's old plan and reports",
+      description:
+        "Search a project folder for a plan and reports and store them as the draft workflow of a new Herdr coordinator session. Plans in the agent-system format are read directly; any other format is found and converted by a free OpenCode model, or by `model` when the request names one. The folder's files are only read, and nothing imported counts as agreed, reviewed or approved. Importing the same files again returns the earlier session. Experimental: may change without compatibility guarantees.",
       transform: (operation) => ({ ...operation, tags: ["experimental"] }),
     }),
   ),

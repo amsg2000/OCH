@@ -292,9 +292,9 @@ export const SettingsGeneral: Component = () => {
 
   const keepServiceRunning = createOptimisticSetting({
     source: () => (desktop() && "getKeepServiceRunning" in platform) || undefined,
-    initial: true,
+    initial: false,
     initialMeta: undefined,
-    load: async () => ({ value: (await platform.getKeepServiceRunning?.()) ?? true, meta: undefined }),
+    load: async () => ({ value: (await platform.getKeepServiceRunning?.()) ?? false, meta: undefined }),
     write: (checked) => platform.setKeepServiceRunning?.(checked),
   })
 
