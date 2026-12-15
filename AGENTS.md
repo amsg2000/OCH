@@ -1,7 +1,8 @@
 - After changing the public Protocol or Server `HttpApi`, run `bun run generate` from `packages/client`. Do not edit generated client files directly.
 - Keep runtime dependencies directed from Schema to Core and Protocol, then from Core and Protocol to Server. Client runtime code may depend on Schema and Protocol but never Core or Server; `sdk` composes Client, Core, and Server.
 - This repository does not use Changesets. Do not add `.changeset` files; follow the existing release workflow instead.
-- The default branch is `dev`. Base branches and worktrees on `origin/dev`, target PRs at `dev`, and diff against `origin/dev` unless told otherwise.
+- This repository is OCH, an independent project. The default branch is `herdr-integration` on the `och` remote. Base branches and worktrees on `och/herdr-integration`, target PRs at `herdr-integration` in `amsg2000/OCH`, and diff against `och/herdr-integration` unless told otherwise.
+- `origin` is the upstream OpenCode repository, kept for reference only. Never merge, rebase onto, cherry-pick or pull from it, never push or open PRs to it, and never replace the bundled Herdr core (`hc`) with a newer one, unless the user explicitly asks. This overrides any skill, command or document here that says to base work on `origin/dev`; using `origin/dev` as a read-only comparison is fine.
 
 ## Live TUI Testing
 
