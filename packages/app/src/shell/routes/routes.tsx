@@ -28,6 +28,10 @@ const AutomationsScreen = lazy(() =>
   import("@/automations/route").then((module) => ({ default: module.AutomationsScreen })),
 )
 
+const HerdrProjectPage = lazy(() =>
+  import("@/herdr/project-page").then((module) => ({ default: module.HerdrProjectPage })),
+)
+
 const ConnectServerScreen = lazy(() =>
   import("@/servers/connect/screen").then((module) => ({ default: module.ConnectServerScreen })),
 )
@@ -55,6 +59,8 @@ export function preloadRoute(url: string) {
   if (/^\/server\/[^/]+\/session\/[^/]+$/.test(pathname))
     return TargetSessionRouteContent.preload().then(() => undefined)
 
+  if (/^\/project\/[^/]+\/[^/]+$/.test(pathname)) return HerdrProjectPage.preload().then(() => undefined)
+
   return Promise.resolve()
 }
 
@@ -77,6 +83,24 @@ export function AppRoutes() {
             >
               <TargetServerRoute>
                 <TargetSessionRouteContent />
+              </TargetServerRoute>
+            </Suspense>
+          </SessionRouteFrame>
+        )}
+      />
+      <Route
+        path="/project/:serverKey/:projectID"
+        component={() => (
+          <SessionRouteFrame>
+            <Suspense
+              fallback={
+                <div class="flex min-h-0 flex-1 px-[var(--shell-inline-inset,8px)] pb-[var(--shell-bottom-inset,8px)] pt-[var(--shell-top-inset,8px)]">
+                  <SessionPanelFrame raised />
+                </div>
+              }
+            >
+              <TargetServerRoute>
+                <HerdrProjectPage />
               </TargetServerRoute>
             </Suspense>
           </SessionRouteFrame>

@@ -136,20 +136,20 @@ export function createRequestQueue(input: {
 
       const controller = new AbortController()
       controllers.set(id, controller)
-      const abort = () => controller.abort(request.signal.reason)
-      request.signal.addEventListener("abort", abort, { once: true })
 
       const timer = setTimeout(
         () => controller.abort(new DOMException("Timed out waiting for the server to respond", "TimeoutError")),
         kind.setup ? setupHeadersTimeoutMs : headersTimeoutMs,
       )
 
-      return base(new Request(request, { signal: controller.signal })).finally(() => {
-        clearTimeout(timer)
-        request.signal.removeEventListener("abort", abort)
-        controllers.delete(id)
-        dispatch({ type: "request.settled", id, now: now() })
-      })
+      // The caller's signal outlives the headers, so a caller that gives up also closes a body that is still arriving.
+      return base(new Request(request, { signal: AbortSignal.any([request.signal, controller.signal]) })).finally(
+        () => {
+          clearTimeout(timer)
+          controllers.delete(id)
+          dispatch({ type: "request.settled", id, now: now() })
+        },
+      )
     },
     // Bun's fetch type carries preconnect; the browser never calls it.
     { preconnect: () => {} },

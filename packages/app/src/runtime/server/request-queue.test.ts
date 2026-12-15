@@ -39,6 +39,44 @@ function setup(input?: {
   return { queue, pending, logs, settle, tick: (ms: number) => (clock += ms) }
 }
 
+// Answers with headers at once and leaves the body open, until the test ends it or the request's signal tears it down.
+function setupOpenBody(headersTimeoutMs?: number) {
+  const opened: Array<{
+    signal: AbortSignal
+    body: ReadableStreamDefaultController<Uint8Array>
+    tornDown: boolean
+  }> = []
+
+  const queue = createRequestQueue({
+    headersTimeoutMs,
+    fetch: Object.assign(
+      async (resource: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(resource, init)
+
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(body) {
+              const item = { signal: request.signal, body, tornDown: false }
+              opened.push(item)
+              request.signal.addEventListener(
+                "abort",
+                () => {
+                  item.tornDown = true
+                  body.error(request.signal.reason)
+                },
+                { once: true },
+              )
+            },
+          }),
+        )
+      },
+      { preconnect() {} },
+    ),
+  })
+
+  return { queue, opened }
+}
+
 describe("createRequestQueue", () => {
   test("starts a free slot before the caller continues its synchronous work", async () => {
     const input = setup()
@@ -257,6 +295,37 @@ describe("createRequestQueue", () => {
     expect(input.pending[0]!.signal.aborted).toBe(true)
     await expect(request).rejects.toBeInstanceOf(DOMException)
     expect(input.queue.inflight()).toBe(0)
+  })
+
+  test("a caller abort after the headers closes the body that is still arriving", async () => {
+    const input = setupOpenBody()
+    const caller = new AbortController()
+    const response = await input.queue.fetch("http://server/api/note", { method: "POST", signal: caller.signal })
+    expect(input.queue.inflight()).toBe(0)
+    expect(input.opened[0]!.signal.aborted).toBe(false)
+
+    const read = response.text().catch((cause: unknown) => cause)
+    caller.abort()
+    expect(input.opened[0]!.signal.aborted).toBe(true)
+    expect(input.opened[0]!.tornDown).toBe(true)
+    const error = await read
+    expect(error).toBeInstanceOf(DOMException)
+    expect(error instanceof DOMException && error.name).toBe("AbortError")
+  })
+
+  test("a body that takes longer than the headers deadline still finishes", async () => {
+    const input = setupOpenBody(10)
+    const caller = new AbortController()
+    const response = await input.queue.fetch("http://server/api/slow", { signal: caller.signal })
+    expect(input.queue.inflight()).toBe(0)
+
+    const read = response.text()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(input.opened[0]!.signal.aborted).toBe(false)
+    input.opened[0]!.body.enqueue(new TextEncoder().encode("late but healthy"))
+    input.opened[0]!.body.close()
+    expect(await read).toBe("late but healthy")
+    expect(input.opened[0]!.tornDown).toBe(false)
   })
 
   test("a burst that drains promptly is not thrashing", async () => {

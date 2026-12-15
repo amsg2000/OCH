@@ -78,8 +78,20 @@ export type LayoutRoute =
   | { type: "components" }
   | { type: "draft"; draftID: string }
   | { type: "session"; sessionId: string; server: ServerConnection.Key }
+  | { type: "project"; server: ServerConnection.Key; projectID: string; directory?: string }
 
 export const currentRoute = (pathname: string, search: string): LayoutRoute => {
+  // Matched on the whole path: dropping empty segments below would accept paths the router does not route.
+  const projectMatch = /^\/project\/([^/]+)\/([^/]+)$/.exec(pathname)
+
+  if (projectMatch) {
+    const server = requireServerKey(projectMatch[1])
+    const projectID = decodeURIComponent(projectMatch[2])
+    const directory = projectID === "global" ? new URLSearchParams(search).get("directory") : undefined
+
+    return directory ? { type: "project", server, projectID, directory } : { type: "project", server, projectID }
+  }
+
   const parts = pathname.split("/").filter(Boolean)
 
   if (parts.length === 0) return { type: "home" }

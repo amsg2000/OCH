@@ -72,6 +72,10 @@ export type HomeProjectsViewProps = {
   onHideServer: (server: ServerConnection.Any) => void
   onSelectProject: (server: ServerConnection.Any, directory: string) => void
   onOpenProjectNewSession: (server: ServerConnection.Any, directory: string) => void
+  /** Hides the Project button of a row; without it every row with a project ID shows one. */
+  canOpenProjectPage?: (server: ServerConnection.Any, project: LocalProject) => boolean
+  /** Opens a project's page; surfaces without it leave the Project button out. */
+  onOpenProjectPage?: (server: ServerConnection.Any, project: LocalProject) => void
   canImportSession: boolean
   importingSession?: boolean
   onImportSession: (server: ServerConnection.Any, project: LocalProject) => void
@@ -200,6 +204,13 @@ export function HomeProjectsView(props: HomeProjectsViewProps) {
                 setState("open", false)
                 props.onOpenProjectNewSession(server, directory)
               }}
+              onOpenProjectPage={
+                props.onOpenProjectPage &&
+                ((server, project) => {
+                  setState("open", false)
+                  props.onOpenProjectPage?.(server, project)
+                })
+              }
             />
           </Popover.Content>
         </Popover.Portal>
@@ -731,6 +742,23 @@ function HomeProjectRow(
             </Menu.Content>
           </Menu.Portal>
         </Menu>
+        <Show
+          when={
+            props.onOpenProjectPage &&
+            props.project.id &&
+            (!props.canOpenProjectPage || props.canOpenProjectPage(props.server, props.project))
+          }
+        >
+          <IconButton
+            data-action="home-project-page"
+            variant="ghost-muted"
+            size="small"
+            icon={<Icon name="folder" />}
+            aria-label={props.language.t("herdr.project.title")}
+            disabled={serverUnreachable()}
+            onClick={() => props.onOpenProjectPage?.(props.server, props.project)}
+          />
+        </Show>
         <IconButton
           data-action="home-project-new-session"
           variant="ghost-muted"
