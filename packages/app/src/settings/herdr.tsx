@@ -598,6 +598,22 @@ export default function SettingsHerdr(props: { directory?: string }) {
   )
 }
 
+type ImportError =
+  | `herdr.rules.error.${"invalid" | "tooLarge" | "failed"}`
+  | `herdr.skill.error.${Exclude<Herdr.SkillImport["status"], "imported">}`
+  | "herdr.persona.budgetExceeded"
+
+/** The text of a rules file, or undefined when it is not valid UTF-8, holds a NUL byte, or has no content. */
+function decodeRules(content: ArrayBuffer) {
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(content)
+
+    return text.trim() && !text.includes("\0") ? text : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function InstructionFields(props: {
   owner: string
   value: Herdr.Instructions
@@ -606,18 +622,112 @@ function InstructionFields(props: {
   const language = useLanguage()
   const platform = usePlatform()
   const server = useServer()
-  const [busy, setBusy] = createSignal(false)
-  const [error, setError] = createSignal<{ owner: string; status: "invalid" | "too-large" | "failed" }>()
+  const [busy, setBusy] = createSignal<"rules" | "skills">()
+  const [error, setError] = createSignal<{ owner: string; kind: "rules" | "skills"; message: ImportError }>()
+  // A read rules file that waits for the user to choose what happens to the rules already there.
+  const [pending, setPending] = createSignal<{ owner: string; name: string; text: string }>()
   let mounted = true
 
   onCleanup(() => (mounted = false))
 
+  // Team and worker IDs repeat across servers.
+  const owner = () => `${server.key}\0${props.owner}`
+
+  const errorFor = (kind: "rules" | "skills") => {
+    const current = error()
+
+    return current?.owner === owner() && current.kind === kind ? current.message : undefined
+  }
+
+  const choice = () => {
+    const current = pending()
+
+    return current?.owner === owner() ? current : undefined
+  }
+
+  const fits = (fields: Herdr.Instructions) =>
+    Herdr.estimatedPersonaBytes({ ...props.value, ...fields }) <= Herdr.maxPersonaBytes
+
+  const applyRules = (rules: string) => {
+    if (rules.length > Herdr.maxInstructionLength) {
+      setError({ owner: owner(), kind: "rules", message: "herdr.rules.error.tooLarge" })
+
+      return
+    }
+
+    if (!fits({ rules })) {
+      setError({ owner: owner(), kind: "rules", message: "herdr.persona.budgetExceeded" })
+
+      return
+    }
+
+    setError(undefined)
+    setPending(undefined)
+    props.change({ rules })
+  }
+
+  const importRules = async () => {
+    const started = owner()
+
+    if (!platform.openAttachmentPickerDialog || busy()) return
+
+    setBusy("rules")
+    setError(undefined)
+    setPending(undefined)
+
+    // Stays undefined when the user cancels the picker.
+    let picked: { name: string; text: string | undefined } | undefined
+
+    const opened = await platform
+      .openAttachmentPickerDialog(
+        { title: language.t("herdr.rules.import"), multiple: false, extensions: ["md", "txt"] },
+        async (file) => {
+          picked = { name: file.name, text: decodeRules(await file.arrayBuffer()) }
+        },
+      )
+      .then(
+        () => ({ picked }),
+        () => undefined,
+      )
+
+    if (!mounted) return
+
+    setBusy(undefined)
+
+    if (owner() !== started) return
+
+    if (!opened) {
+      setError({ owner: started, kind: "rules", message: "herdr.rules.error.failed" })
+
+      return
+    }
+
+    if (!opened.picked) return
+
+    const text = opened.picked.text
+
+    if (text === undefined) {
+      setError({ owner: started, kind: "rules", message: "herdr.rules.error.invalid" })
+
+      return
+    }
+
+    // A file over the limit fits neither choice, so it is refused before the user is asked.
+    if (props.value.rules?.trim() && text.length <= Herdr.maxInstructionLength) {
+      setPending({ owner: started, name: opened.picked.name, text })
+
+      return
+    }
+
+    applyRules(text)
+  }
+
   const importFolder = async () => {
-    const owner = props.owner
+    const started = owner()
 
     if (!platform.importHerdrSkill || busy()) return
 
-    setBusy(true)
+    setBusy("skills")
     setError(undefined)
 
     const result = await platform
@@ -626,34 +736,104 @@ function InstructionFields(props: {
 
     if (!mounted) return
 
-    setBusy(false)
+    setBusy(undefined)
 
-    if (!result || props.owner !== owner) return
+    if (!result || owner() !== started) return
 
-    if (result.status === "imported") {
-      props.change({ importedSkills: [...(props.value.importedSkills ?? []), result.skill] })
+    if (result.status !== "imported") {
+      setError({ owner: started, kind: "skills", message: `herdr.skill.error.${result.status}` })
 
       return
     }
 
-    setError({ owner, status: result.status })
+    const importedSkills = [...(props.value.importedSkills ?? []), result.skill]
+
+    // The refused copy stays on disk, like every managed folder that Settings stops using.
+    if (!fits({ importedSkills })) {
+      setError({ owner: started, kind: "skills", message: "herdr.persona.budgetExceeded" })
+
+      return
+    }
+
+    props.change({ importedSkills })
   }
+
+  const ImportAlert = (input: { kind: "rules" | "skills" }) => (
+    <Show when={errorFor(input.kind)}>
+      {(message) => (
+        <p role="alert" class="text-v2-text-text-danger">
+          {language.t(message())}
+        </p>
+      )}
+    </Show>
+  )
 
   return (
     <div class="flex flex-col gap-3 py-3">
       <For each={["rules", "skills"] as const}>
         {(kind) => (
-          <label class="flex min-w-0 flex-col gap-1">
-            <span>{language.t(`herdr.persona.${kind}`)}</span>
-            <textarea
-              class={herdrField}
-              rows={3}
-              dir="auto"
-              maxLength={Herdr.maxInstructionLength}
-              value={props.value[kind] ?? ""}
-              onInput={(event) => props.change({ [kind]: event.currentTarget.value })}
-            />
-          </label>
+          <>
+            <label class="flex min-w-0 flex-col gap-1">
+              <span>{language.t(`herdr.persona.${kind}`)}</span>
+              <textarea
+                class={herdrField}
+                rows={3}
+                dir="auto"
+                maxLength={Herdr.maxInstructionLength}
+                value={props.value[kind] ?? ""}
+                onInput={(event) => props.change({ [kind]: event.currentTarget.value })}
+              />
+            </label>
+            <Show when={kind === "rules" && platform.openAttachmentPickerDialog}>
+              <div class="flex min-w-0 flex-col items-start gap-2">
+                <Button
+                  size="small"
+                  variant="outline"
+                  disabled={!!busy()}
+                  aria-busy={busy() === "rules"}
+                  onClick={() => void importRules()}
+                >
+                  {language.t("herdr.rules.import")}
+                </Button>
+                <Show when={choice()}>
+                  {(file) => (
+                    <div
+                      role="group"
+                      aria-label={language.t("herdr.rules.import")}
+                      class="flex max-w-full flex-wrap items-center gap-2"
+                    >
+                      <bdi class="max-w-48 truncate">{file().name}</bdi>
+                      <Button size="small" variant="outline" onClick={() => applyRules(file().text)}>
+                        {language.t("herdr.rules.replace")}
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="outline"
+                        onClick={() =>
+                          applyRules(
+                            props.value.rules?.trim() ? `${props.value.rules}\n\n${file().text}` : file().text,
+                          )
+                        }
+                      >
+                        {language.t("herdr.rules.append")}
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="ghost"
+                        onClick={() => {
+                          setError(undefined)
+                          setPending(undefined)
+                        }}
+                      >
+                        {language.t("common.cancel")}
+                      </Button>
+                    </div>
+                  )}
+                </Show>
+                <ImportAlert kind="rules" />
+              </div>
+            </Show>
+          </>
         )}
       </For>
       <Show when={props.value.importedSkills?.length || (server.isLocal && platform.importHerdrSkill)}>
@@ -664,21 +844,15 @@ function InstructionFields(props: {
               <Button
                 size="small"
                 variant="outline"
-                disabled={busy() || (props.value.importedSkills?.length ?? 0) >= Herdr.maxImportedSkills}
-                aria-busy={busy()}
+                disabled={!!busy() || (props.value.importedSkills?.length ?? 0) >= Herdr.maxImportedSkills}
+                aria-busy={busy() === "skills"}
                 onClick={() => void importFolder()}
               >
-                {language.t(busy() ? "herdr.skill.importing" : "herdr.skill.import")}
+                {language.t(busy() === "skills" ? "herdr.skill.importing" : "herdr.skill.import")}
               </Button>
             </Show>
           </div>
-          <Show when={error()?.owner === props.owner ? error()?.status : undefined}>
-            {(status) => (
-              <p role="alert" class="text-v2-text-text-danger">
-                {language.t(`herdr.skill.error.${status()}`)}
-              </p>
-            )}
-          </Show>
+          <ImportAlert kind="skills" />
           <For each={props.value.importedSkills}>
             {(skill) => (
               <div class="flex min-w-0 items-center justify-between gap-2 border-t border-v2-border-border-base pt-1">

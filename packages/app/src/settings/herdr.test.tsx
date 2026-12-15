@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
 import { createRequire } from "node:module"
 import { createComponent, createSignal } from "solid-js"
 import { render } from "solid-js/web"
+import type { Platform } from "@/runtime/platform/platform"
 
 // Bun does not compile Solid JSX. Compile the real components with the same presets as Vite.
 const require = createRequire(import.meta.url)
@@ -71,10 +72,17 @@ const loaded: ModelListOutput["data"] = [
 // Undefined while the catalog is loading, and after its request failed.
 const [catalog, setCatalog] = createSignal<ModelListOutput["data"]>()
 
+const [serverKey, setServerKey] = createSignal("local")
+
 // The server, data, provider catalog and server switcher need a connected app runtime. Settings, language and
 // platform are the real providers, so every assertion reads what the product actually saved.
 mock.module("@/runtime/server/current", () => ({
-  useServer: () => ({ key: "local", isLocal: true }),
+  useServer: () => ({
+    get key() {
+      return serverKey()
+    },
+    isLocal: true,
+  }),
   useData: () => ({
     location: {
       flags: { list: () => undefined, sync: async () => {} },
@@ -109,6 +117,20 @@ const { default: SettingsHerdr } = await import("./herdr")
 
 const removeHerdrSkill = mock(async () => {})
 
+type PickerOptions = Parameters<NonNullable<Platform["openAttachmentPickerDialog"]>>[0]
+
+// What the user picks in the native dialogs. Undefined and null are a cancelled dialog.
+const pickRules = mock((_options: PickerOptions): Promise<File | undefined> => Promise.resolve(undefined))
+
+const pickSkill = mock((): Promise<Herdr.SkillImport | null> => Promise.resolve(null))
+
+// Like the Desktop picker: it waits for the callback, and rejects when the callback does.
+const openAttachmentPickerDialog: NonNullable<Platform["openAttachmentPickerDialog"]> = async (options, onFile) => {
+  const file = await pickRules(options)
+
+  if (file) await onFile(file)
+}
+
 const skill = (digit: string, name: string) => ({
   id: `${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`,
   name,
@@ -122,8 +144,11 @@ const disposers: (() => void)[] = []
 
 beforeEach(() => {
   setCatalog(loaded)
+  setServerKey("local")
   localStorage.clear()
   removeHerdrSkill.mockClear()
+  pickRules.mockClear()
+  pickSkill.mockClear()
 })
 
 afterEach(() => {
@@ -151,6 +176,8 @@ function setup() {
             restart: async () => {},
             notify: async () => {},
             removeHerdrSkill,
+            importHerdrSkill: () => pickSkill(),
+            openAttachmentPickerDialog,
           },
           get children() {
             return createComponent(LanguageProvider, {
@@ -214,6 +241,8 @@ function setup() {
     clickText: (text: string) => click((button) => button.textContent?.trim() === text),
     clickLabel: (label: string) => click((button) => button.getAttribute("aria-label") === label),
     expandWorker: () => click((button) => button.hasAttribute("aria-expanded")),
+    openWorker: (name: string) =>
+      click((button) => button.hasAttribute("aria-expanded") && !!button.textContent?.startsWith(name)),
   }
 }
 
@@ -381,5 +410,321 @@ describe("Herdr Settings worker model", () => {
 
     expect(view.saved()?.planning?.workers[0]?.model).toEqual(ref("anthropic", "claude"))
     expect(view.warning()).toBeUndefined()
+  })
+})
+
+type Target = "coordinator" | "worker"
+
+const team = (target: Target, fields: Herdr.Instructions): Herdr.Profile => {
+  const one = { id: "worker-one", name: "One", engine: "opencode" } as const
+  const two = { id: "worker-two", name: "Two", engine: "opencode" } as const
+
+  if (target === "coordinator") return { ...fields, workers: [one, two] }
+
+  return { workers: [{ ...one, ...fields }, two] }
+}
+
+function openFields(target: Target, fields: Herdr.Instructions) {
+  const view = setup()
+  view.settings.herdr.set("local", "planning", () => team(target, fields))
+
+  if (target === "worker") view.openWorker("One")
+
+  const area = () => {
+    const element = document.querySelector(
+      target === "coordinator" ? 'section[aria-label="Coordinator model"]' : '[role="group"][aria-label="One"]',
+    )
+
+    if (!element) throw new Error(`${target} fields not found`)
+
+    return element
+  }
+
+  const button = (text: string) => [...area().querySelectorAll("button")].find((item) => item.textContent === text)
+
+  const press = (text: string) => {
+    const element = button(text)
+
+    if (!element) throw new Error(`button not found: ${text}`)
+
+    element.click()
+  }
+
+  return {
+    view,
+    press,
+    asks: () => !!button("Replace") && !!button("Append"),
+    alert: () => area().querySelector('[role="alert"]')?.textContent,
+    text: () => area().textContent,
+    rulesField: () => area().querySelector("textarea")?.value,
+    saved: () => view.saved()?.planning,
+    importRules: async (content: string | Uint8Array<ArrayBuffer>) => {
+      pickRules.mockImplementationOnce(() => Promise.resolve(new File([content], "rules.md")))
+      press("Import rules")
+      await settle()
+    },
+    importSkill: async (result: Herdr.SkillImport) => {
+      pickSkill.mockImplementationOnce(() => Promise.resolve(result))
+      press("Import skill folder")
+      await settle()
+    },
+  }
+}
+
+// An import only chains promises after its dialog answers, so all of it has run by the next task.
+const settle = () => Bun.sleep(0)
+
+const invalidRules = "Choose a non-empty UTF-8 text file."
+
+const tooLargeRules = "Not imported. Rules can have up to 8,000 characters in total."
+
+const overBudget = "Not imported. The rules, skills, and imported skills of one persona can total up to 64 KB."
+
+const sizedSkill = (bytes: number) => ({ ...skill("3", "sized-skill"), bytes })
+
+const targets: Target[] = ["coordinator", "worker"]
+
+describe.each(targets)("Herdr Settings rules import for a %s", (target) => {
+  test("fills empty rules without asking", async () => {
+    const fields = openFields(target, { skills: "Keep" })
+
+    await fields.importRules("Be brief.")
+
+    expect(pickRules.mock.calls[0]?.[0]).toMatchObject({ extensions: ["md", "txt"], multiple: false })
+    expect(fields.saved()).toEqual(team(target, { rules: "Be brief.", skills: "Keep" }))
+    expect(fields.rulesField()).toBe("Be brief.")
+    expect(fields.asks()).toBe(false)
+    expect(fields.alert()).toBeUndefined()
+  })
+
+  test.each([
+    ["Replace", "New"],
+    ["Append", "Old\n\nNew"],
+  ])("changes existing rules only after %s", async (action, rules) => {
+    const fields = openFields(target, { rules: "Old" })
+
+    await fields.importRules("New")
+
+    expect(fields.asks()).toBe(true)
+    expect(fields.saved()).toEqual(team(target, { rules: "Old" }))
+
+    fields.press(action)
+
+    expect(fields.saved()).toEqual(team(target, { rules }))
+    expect(fields.asks()).toBe(false)
+    expect(fields.alert()).toBeUndefined()
+  })
+
+  test("cancelling the picker changes nothing", async () => {
+    const fields = openFields(target, { rules: "Old" })
+
+    fields.press("Import rules")
+    await settle()
+
+    expect(pickRules).toHaveBeenCalledTimes(1)
+    expect(fields.saved()).toEqual(team(target, { rules: "Old" }))
+    expect(fields.asks()).toBe(false)
+    expect(fields.alert()).toBeUndefined()
+  })
+
+  test("cancelling the choice changes nothing", async () => {
+    const fields = openFields(target, { rules: "Old" })
+
+    await fields.importRules("New")
+    fields.press("Cancel")
+
+    expect(fields.saved()).toEqual(team(target, { rules: "Old" }))
+    expect(fields.asks()).toBe(false)
+    expect(fields.alert()).toBeUndefined()
+  })
+
+  test.each([
+    ["invalid UTF-8", new Uint8Array([0x41, 0xff, 0x42])],
+    ["a NUL byte", new Uint8Array([0x41, 0x00, 0x42])],
+    ["no bytes", new Uint8Array()],
+    ["only whitespace", new Uint8Array([0x20, 0x0a])],
+  ])("refuses a file with %s", async (_, content) => {
+    const fields = openFields(target, { rules: "Old" })
+
+    await fields.importRules(content)
+
+    expect(fields.alert()).toBe(invalidRules)
+    expect(fields.asks()).toBe(false)
+    expect(fields.saved()).toEqual(team(target, { rules: "Old" }))
+  })
+
+  test("reports a file that cannot be read", async () => {
+    const fields = openFields(target, { rules: "Old" })
+    pickRules.mockImplementationOnce(() => Promise.reject(new Error("denied")))
+
+    fields.press("Import rules")
+    await settle()
+
+    expect(fields.alert()).toBe("Could not read the rules file.")
+    expect(fields.saved()).toEqual(team(target, { rules: "Old" }))
+  })
+
+  test.each([[undefined], ["Old"]])("refuses a file over the length limit when the rules are %p", async (rules) => {
+    const fields = openFields(target, { rules })
+
+    await fields.importRules("a".repeat(Herdr.maxInstructionLength + 1))
+
+    expect(fields.alert()).toBe(tooLargeRules)
+    expect(fields.asks()).toBe(false)
+    expect(fields.saved()).toEqual(team(target, { rules }))
+  })
+
+  test("refuses a small append that takes the rules over the length limit and still offers Replace", async () => {
+    const rules = "a".repeat(Herdr.maxInstructionLength - 1)
+    const fields = openFields(target, { rules })
+
+    await fields.importRules("New")
+    fields.press("Append")
+
+    expect(fields.alert()).toBe(tooLargeRules)
+    expect(fields.saved()).toEqual(team(target, { rules }))
+
+    fields.press("Replace")
+
+    expect(fields.alert()).toBeUndefined()
+    expect(fields.saved()).toEqual(team(target, { rules: "New" }))
+  })
+
+  test("refuses rules that take the persona over its budget", async () => {
+    const importedSkills = [sizedSkill(Herdr.maxPersonaBytes - 4)]
+    const fields = openFields(target, { rules: "Old", importedSkills })
+
+    await fields.importRules("Newer")
+    fields.press("Replace")
+
+    expect(fields.alert()).toBe(overBudget)
+    expect(fields.saved()).toEqual(team(target, { rules: "Old", importedSkills }))
+
+    fields.press("Append")
+
+    expect(fields.alert()).toBe(overBudget)
+    expect(fields.saved()).toEqual(team(target, { rules: "Old", importedSkills }))
+  })
+
+  test("asks before touching rules typed while the file was being read", async () => {
+    const fields = openFields(target, {})
+    const picked = Promise.withResolvers<File | undefined>()
+    pickRules.mockImplementationOnce(() => picked.promise)
+
+    fields.press("Import rules")
+    fields.view.settings.herdr.set("local", "planning", () => team(target, { rules: "Typed" }))
+    picked.resolve(new File(["New"], "rules.md"))
+    await settle()
+
+    expect(fields.asks()).toBe(true)
+    expect(fields.saved()).toEqual(team(target, { rules: "Typed" }))
+  })
+})
+
+describe.each(targets)("Herdr Settings skill budget for a %s", (target) => {
+  test("accepts a skill that exactly fills the budget and refuses one byte more", async () => {
+    const before = { rules: "Keep", importedSkills: [coordinatorSkill] }
+    const fields = openFields(target, before)
+
+    await fields.importSkill({ status: "imported", skill: sizedSkill(Herdr.maxPersonaBytes - 3) })
+
+    expect(fields.alert()).toBe(overBudget)
+    expect(fields.saved()).toEqual(team(target, before))
+    expect(removeHerdrSkill).toHaveBeenCalledTimes(0)
+
+    const fitting = sizedSkill(Herdr.maxPersonaBytes - 4)
+    await fields.importSkill({ status: "imported", skill: fitting })
+
+    expect(fields.alert()).toBeUndefined()
+    expect(fields.saved()).toEqual(team(target, { ...before, importedSkills: [coordinatorSkill, fitting] }))
+  })
+
+  test("keeps a legacy skill without a recorded size", async () => {
+    const fields = openFields(target, { importedSkills: [workerSkill] })
+
+    expect(fields.text()).toContain("worker-skill")
+    expect(fields.alert()).toBeUndefined()
+
+    await fields.importRules("New")
+    await fields.importSkill({ status: "imported", skill: sizedSkill(10) })
+
+    expect(fields.alert()).toBeUndefined()
+    expect(fields.saved()).toEqual(team(target, { rules: "New", importedSkills: [workerSkill, sizedSkill(10)] }))
+  })
+})
+
+describe("Herdr Settings import that ends after its owner was left", () => {
+  const before: Herdr.Instructions = { skills: "Keep", importedSkills: [coordinatorSkill] }
+
+  const leave = {
+    server: (_view: ReturnType<typeof setup>) => void setServerKey("other"),
+    team: (view: ReturnType<typeof setup>) => {
+      view.clickText("Programming")
+      view.openWorker("One")
+    },
+    worker: (view: ReturnType<typeof setup>) => view.openWorker("Two"),
+  }
+
+  const cases: [Target, keyof typeof leave][] = [
+    ["coordinator", "server"],
+    ["coordinator", "team"],
+    ["worker", "server"],
+    ["worker", "team"],
+    ["worker", "worker"],
+  ]
+
+  // Rules start empty, so an unguarded import would write them without asking.
+  const start = (target: Target) => {
+    const fields = openFields(target, before)
+    fields.view.settings.herdr.set("local", "programming", () => team(target, before))
+    fields.view.settings.herdr.set("other", "planning", () => team(target, before))
+
+    return fields
+  }
+
+  const expectUnchanged = (target: Target, view: ReturnType<typeof setup>) => {
+    expect(view.settings.herdr.get("local")?.planning).toEqual(team(target, before))
+    expect(view.settings.herdr.get("local")?.programming).toEqual(team(target, before))
+    expect(view.settings.herdr.get("other")?.planning).toEqual(team(target, before))
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+  }
+
+  test.each(cases)("drops %s rules after a switch of %s", async (target, change) => {
+    const fields = start(target)
+    const picked = Promise.withResolvers<File | undefined>()
+    pickRules.mockImplementationOnce(() => picked.promise)
+
+    fields.press("Import rules")
+    leave[change](fields.view)
+    picked.resolve(new File(["New"], "rules.md"))
+    await settle()
+
+    expect(pickRules).toHaveBeenCalledTimes(1)
+    expectUnchanged(target, fields.view)
+  })
+
+  test.each(cases)("drops a %s skill after a switch of %s", async (target, change) => {
+    const fields = start(target)
+    const picked = Promise.withResolvers<Herdr.SkillImport | null>()
+    pickSkill.mockImplementationOnce(() => picked.promise)
+
+    fields.press("Import skill folder")
+    leave[change](fields.view)
+    picked.resolve({ status: "imported", skill: sizedSkill(10) })
+    await settle()
+
+    expect(pickSkill).toHaveBeenCalledTimes(1)
+    expectUnchanged(target, fields.view)
+  })
+
+  test("hides a waiting choice from the other owner", async () => {
+    const fields = openFields("coordinator", { rules: "Old" })
+    fields.view.settings.herdr.set("local", "programming", () => team("coordinator", { rules: "Other" }))
+
+    await fields.importRules("New")
+    fields.view.clickText("Programming")
+
+    expect(fields.asks()).toBe(false)
+    expect(fields.view.saved()?.programming).toEqual(team("coordinator", { rules: "Other" }))
   })
 })
