@@ -12,7 +12,13 @@ import { VoiceComposer } from "@/voice/composer"
 import { useComposerState } from "@/composer/persistence"
 import { createComposerControls } from "@/composer/selection"
 import { Herdr } from "@opencode/schema/herdr"
-import { activeHerdrPersonas, buildSessionHerdrMetadata, readHerdrMembership } from "@/herdr/session"
+import {
+  activeHerdrPersonas,
+  buildSessionHerdrMetadata,
+  herdrMembershipJson,
+  herdrWorkerStates,
+  readHerdrMembership,
+} from "@/herdr/session"
 import { HerdrWorkflowPanel } from "@/herdr/workflow-panel"
 import { useSettings } from "@/settings/model"
 import { setCursorPosition } from "@/composer/editor/dom"
@@ -128,6 +134,39 @@ export function createActiveSessionRegion(input: {
         })
       })
   }
+
+  // Turning a worker off or on in Settings reaches the team this session already runs, so a worker that is out of
+  // usage stops holding the team up without restarting it. The activation stays, so the other workers keep their state.
+  createEffect(
+    on(
+      () => {
+        const member = herdrMember()
+
+        return member && herdrAvailable()
+          ? herdrWorkerStates(member, settings.herdr.get(currentServer.key))
+          : undefined
+      },
+      (next) => {
+        const info = input.session.data.info()
+
+        if (!next || !info) return
+
+        void server.api.session
+          .update({ sessionID: info.id, metadata: { ...info.metadata, herdr: herdrMembershipJson(next) } })
+          .then(async () => {
+            data.session.invalidate(info.id)
+            await data.session.sync(info.id)
+          })
+          .catch((error: Error) => {
+            showToast({
+              variant: "error",
+              title: language.t("herdr.worker.syncFailed"),
+              description: errorMessage(error, language.t("common.requestFailed")),
+            })
+          })
+      },
+    ),
+  )
 
   const controls = createComposerControls({
     sessionID: () => input.session.identity.params.id,

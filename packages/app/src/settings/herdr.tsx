@@ -420,6 +420,9 @@ export default function SettingsHerdr(props: { directory?: string }) {
                     {language.t("herdr.worker.add")}
                   </Button>
                 </div>
+                <Show when={workers().length > 0}>
+                  <p class="text-v2-text-text-muted">{language.t("herdr.worker.offDescription")}</p>
+                </Show>
                 <For each={workers()}>
                   {(id) => {
                     const worker = () => profile().workers.find((item) => item.id === id)
@@ -450,9 +453,25 @@ export default function SettingsHerdr(props: { directory?: string }) {
                                 aria-expanded={selected() === id}
                                 onClick={() => setState("worker", selected() === id ? undefined : id)}
                               >
-                                <span class="text-v2-text-text-base">{label(persona())}</span>
-                                <span class="text-v2-text-text-muted">{engineLabel()}</span>
+                                <span
+                                  classList={{
+                                    "text-v2-text-text-base": !persona().disabled,
+                                    "text-v2-text-text-muted": !!persona().disabled,
+                                  }}
+                                >
+                                  {label(persona())}
+                                </span>
+                                <span class="text-v2-text-text-muted">
+                                  {persona().disabled ? language.t("herdr.worker.off") : engineLabel()}
+                                </span>
                               </button>
+                              <Switch
+                                hideLabel
+                                checked={!persona().disabled}
+                                onChange={(checked) => changeWorker(id, { disabled: checked ? undefined : true })}
+                              >
+                                {language.t("herdr.worker.enabledNamed", { name: label(persona()) })}
+                              </Switch>
                               <Button
                                 size="small"
                                 variant="ghost-danger"

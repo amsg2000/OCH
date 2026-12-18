@@ -44,6 +44,38 @@ export function buildSessionHerdrMetadata(
   return next ? { ...rest, herdr: herdrMembershipJson({ ...next, activation: uuid() }) } : rest
 }
 
+/**
+ * The session's team with each worker turned on or off as Settings has it now, or undefined when nothing differs.
+ * Everything else in the team stays as it was when the session chose it.
+ */
+export function herdrWorkerStates(member: Herdr.Membership, saved: Herdr.Settings | undefined) {
+  const mode = member.mode ?? "programming"
+  const custom = Herdr.customPersona(member.settings, mode)
+  const fixed = mode === "planning" || mode === "programming" ? member.settings[mode] : undefined
+
+  const savedTeam = custom
+    ? Herdr.customPersona(saved, custom.id)
+    : fixed && Herdr.profile(saved, mode === "planning" ? "planning" : "programming")
+
+  const persona = custom && Herdr.withWorkerStates(custom, savedTeam)
+  const team = fixed && Herdr.withWorkerStates(fixed, savedTeam)
+  const planning = member.planning && Herdr.withWorkerStates(member.planning.profile, Herdr.profile(saved, "planning"))
+
+  if (persona === custom && team === fixed && planning === member.planning?.profile) return
+
+  return {
+    ...member,
+    settings: {
+      ...member.settings,
+      ...(persona && {
+        personas: member.settings.personas?.map((entry) => (entry.id === persona.id ? persona : entry)),
+      }),
+      ...(team && { [mode]: team }),
+    },
+    ...(member.planning && planning && { planning: { ...member.planning, profile: planning } }),
+  }
+}
+
 function teamCatalog(catalog: Herdr.Settings["catalog"], profile: Herdr.Profile) {
   if (!catalog) return
 

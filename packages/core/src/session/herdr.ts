@@ -27,7 +27,7 @@ export function membership(session: Session.Info): Herdr.Membership | undefined 
   if (
     value.worker &&
     session.id === workerID(session.parentID, value.worker, value.activation, value.epoch) &&
-    profile(value).workers.some((worker) => worker.id === value.worker)
+    configured(value).workers.some((worker) => worker.id === value.worker)
   )
     return value
   if (
@@ -38,8 +38,22 @@ export function membership(session: Session.Info): Herdr.Membership | undefined 
     return value
 }
 
-export const profile = (member: Herdr.Membership) =>
+/** The team as configured, including the workers the user turned off. */
+export const configured = (member: Herdr.Membership) =>
   Herdr.customPersona(member.settings, member.mode) ?? Herdr.profile(member.settings, behavior(member))
+
+/** The team the coordinator works with: workers the user turned off are left out. */
+export function profile(member: Herdr.Membership) {
+  const team = configured(member)
+
+  return team.workers.some((worker) => worker.disabled)
+    ? { ...team, workers: team.workers.filter((worker) => !worker.disabled) }
+    : team
+}
+
+/** The IDs of the workers the user turned off. */
+export const disabledWorkers = (member: Herdr.Membership) =>
+  configured(member).workers.flatMap((worker) => (worker.disabled ? [worker.id] : []))
 
 export function behavior(member: Herdr.Membership): Herdr.Mode {
   if (!member.mode) return "programming"

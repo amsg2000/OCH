@@ -37,6 +37,11 @@ export const dict = {
   "herdr.worker.add": "Add worker",
   "herdr.worker.remove": "Remove worker",
   "herdr.worker.removeNamed": "Remove worker {{name}}",
+  "herdr.worker.enabledNamed": "Use worker {{name}}",
+  "herdr.worker.off": "Off",
+  "herdr.worker.offDescription":
+    "Turn a worker off while its subscription is out of usage. The team keeps its settings and stops waiting for it, also in running sessions.",
+  "herdr.worker.syncFailed": "Could not update this session’s workers",
   "herdr.worker.name": "Persona name",
   "herdr.worker.model": "Worker model",
   "herdr.persona.rules": "Rules",

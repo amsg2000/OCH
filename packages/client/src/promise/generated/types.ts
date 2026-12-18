@@ -5406,6 +5406,7 @@ export type ExperimentalHerdrImportProjectInput = {
           readonly cliModel?: string | null
           readonly effort?: "low" | "medium" | "high" | "xhigh" | "max" | null
           readonly autoApprove?: boolean | null
+          readonly disabled?: boolean | null
         }>
       } | null
       readonly programming?: {
@@ -5433,6 +5434,7 @@ export type ExperimentalHerdrImportProjectInput = {
           readonly cliModel?: string | null
           readonly effort?: "low" | "medium" | "high" | "xhigh" | "max" | null
           readonly autoApprove?: boolean | null
+          readonly disabled?: boolean | null
         }>
       } | null
       readonly personas?: ReadonlyArray<{
@@ -5462,6 +5464,7 @@ export type ExperimentalHerdrImportProjectInput = {
           readonly cliModel?: string | null
           readonly effort?: "low" | "medium" | "high" | "xhigh" | "max" | null
           readonly autoApprove?: boolean | null
+          readonly disabled?: boolean | null
         }>
       }> | null
       readonly catalog?: ReadonlyArray<{
@@ -5503,6 +5506,7 @@ export type ExperimentalHerdrImportProjectInput = {
           readonly cliModel?: string | null
           readonly effort?: "low" | "medium" | "high" | "xhigh" | "max" | null
           readonly autoApprove?: boolean | null
+          readonly disabled?: boolean | null
         }>
       }
       readonly catalog?: ReadonlyArray<{

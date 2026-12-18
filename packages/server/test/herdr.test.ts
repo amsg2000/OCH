@@ -510,6 +510,39 @@ describe("Herdr worker status", () => {
       expect(available.workers).toEqual([...native, reviewer, custom])
     }),
   )
+
+  it.live("approves a plan without the agreement of a worker the user turned off", () =>
+    Effect.gen(function* () {
+      const coordinator = info({
+        id: "ses_herdr_disabled_worker",
+        metadata: {
+          herdr: {
+            mode: "programming",
+            settings: {
+              programming: {
+                workers: [
+                  { id: "implementer", engine: "opencode" },
+                  { id: "reviewer", engine: "opencode", disabled: true },
+                ],
+              },
+            },
+          },
+        },
+      })
+      const test = fixture([coordinator])
+      const herdr = yield* test.herdr
+      const plan = agreed(submitted(undefined, [pkg("1.1.1.1")]), ["implementer"])
+      yield* test.seed(coordinator.id, plan)
+
+      const response = yield* herdr.workflow(coordinator.id)
+      expect(response.requiredPeers).toEqual(["implementer"])
+      expect(response.missingAgreements).toEqual([])
+      expect(response.workers.map((worker) => worker.id)).toEqual(["implementer"])
+
+      const approved = yield* herdr.approve(coordinator.id)
+      expect(approved.state?.approved?.fingerprint).toBe(plan.fingerprint)
+    }),
+  )
 })
 
 // Through the production router: the handler's services as the server wires them, and the JSON wire format.

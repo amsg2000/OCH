@@ -124,6 +124,10 @@ export const Plugin = {
                     message: "Choose another team member",
                   })
                 const persona = profile.workers.find((worker) => worker.id === target.to)
+                if (target.to !== "coordinator" && !persona && HerdrSession.disabledWorkers(team).includes(target.to))
+                  return yield* new ToolFailure({
+                    message: `The user turned off the worker ${target.to}. Continue with the active team.`,
+                  })
                 if (target.to !== "coordinator" && !persona)
                   return yield* new ToolFailure({
                     message: `The worker ${target.to} is not part of the active Herdr persona ${label}`,
@@ -419,7 +423,19 @@ export const Plugin = {
               }
               const description = "Herdr planning consultation"
               const promptID = SessionMessage.ID.make(`msg_herdr_${context.messageID.replace(/^msg_/, "")}`)
+              // A reused consultation keeps the team it started with, except for which workers the user turned off.
+              const reused = previous && HerdrSession.membership(previous)
+              const reusedPlanning = reused?.settings.planning
+              const syncedPlanning = reusedPlanning && Herdr.withWorkerStates(reusedPlanning, planningProfile)
               yield* Effect.gen(function* () {
+                if (previous && reused && syncedPlanning && syncedPlanning !== reusedPlanning)
+                  yield* sessions.setMetadata({
+                    sessionID: childID,
+                    metadata: {
+                      ...previous.metadata,
+                      herdr: { ...reused, settings: { ...reused.settings, planning: syncedPlanning } },
+                    },
+                  })
                 if (!previous)
                   yield* sessions.create({
                     id: childID,

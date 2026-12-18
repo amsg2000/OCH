@@ -770,6 +770,26 @@ describe("Herdr Settings import that ends after its owner was left", () => {
   })
 })
 
+describe("Herdr Settings worker switch", () => {
+  const toggle = () =>
+    [...document.querySelectorAll('[data-component="switch"]')]
+      .find((item) => item.textContent?.includes("Use worker One"))
+      ?.querySelector("input")
+
+  test("turns a worker off and back on and keeps its settings", () => {
+    const view = setup()
+    view.settings.herdr.set("local", "planning", () => profile)
+
+    expect(toggle()?.checked).toBe(true)
+    toggle()?.click()
+    expect(view.saved()?.planning?.workers).toEqual([{ ...profile.workers[0], disabled: true }])
+    expect(document.body.textContent).toContain("Off")
+    toggle()?.click()
+    expect(view.saved()?.planning?.workers[0]?.disabled).toBeUndefined()
+    expect(view.saved()?.planning?.workers[0]?.importedSkills).toEqual([workerSkill])
+  })
+})
+
 describe("Herdr Settings Claude auto mode", () => {
   const team = (engine: Herdr.Persona["engine"]): Herdr.Profile => ({
     workers: [{ id: "worker-one", name: "One", engine }],

@@ -3291,6 +3291,7 @@ export type ExperimentalHerdrImportProjectInput = {
               readonly cliModel?: string | undefined
               readonly effort?: "low" | "medium" | "high" | "xhigh" | "max" | undefined
               readonly autoApprove?: boolean | undefined
+              readonly disabled?: boolean | undefined
             }>
           }
         | undefined
@@ -3316,6 +3317,7 @@ export type ExperimentalHerdrImportProjectInput = {
               readonly cliModel?: string | undefined
               readonly effort?: "low" | "medium" | "high" | "xhigh" | "max" | undefined
               readonly autoApprove?: boolean | undefined
+              readonly disabled?: boolean | undefined
             }>
           }
         | undefined
@@ -3343,6 +3345,7 @@ export type ExperimentalHerdrImportProjectInput = {
               readonly cliModel?: string | undefined
               readonly effort?: "low" | "medium" | "high" | "xhigh" | "max" | undefined
               readonly autoApprove?: boolean | undefined
+              readonly disabled?: boolean | undefined
             }>
           }>
         | undefined
@@ -3384,6 +3387,7 @@ export type ExperimentalHerdrImportProjectInput = {
               readonly cliModel?: string | undefined
               readonly effort?: "low" | "medium" | "high" | "xhigh" | "max" | undefined
               readonly autoApprove?: boolean | undefined
+              readonly disabled?: boolean | undefined
             }>
           }
           readonly catalog?:

@@ -91,6 +91,10 @@ export const Persona = Schema.Struct({
   // Claude only: run in its "auto" permission mode, which decides by itself which commands may run. Unset, Claude asks
   // the user about each command it does not already allow.
   autoApprove: Schema.optional(Schema.Boolean),
+  // Turned off by the user, for example while its subscription is out of usage. The team keeps its settings, but the
+  // coordinator neither assigns it work nor waits for its agreement. Unlike the rest of a worker's settings, this
+  // reaches teams that are already running.
+  disabled: Schema.optional(Schema.Boolean),
 })
 export type Persona = typeof Persona.Type
 
@@ -168,6 +172,27 @@ export function coordinator(settings: Settings | undefined) {
 
 export function customPersona(settings: Settings | undefined, id: Selection | undefined) {
   return settings?.personas?.find((persona) => persona.id === id)
+}
+
+/**
+ * `team` with each worker turned on or off as the worker with the same ID is in `source`. Workers `source` does not
+ * have keep their state. Returns `team` itself when nothing changes.
+ */
+export function withWorkerStates<T extends Profile>(team: T, source: Profile | undefined): T {
+  const state = (worker: Persona) => {
+    const match = source?.workers.find((item) => item.id === worker.id)
+
+    return match ? match.disabled : worker.disabled
+  }
+
+  if (team.workers.every((worker) => !state(worker) === !worker.disabled)) return team
+
+  return {
+    ...team,
+    workers: team.workers.map((worker) =>
+      !state(worker) === !worker.disabled ? worker : { ...worker, disabled: state(worker) || undefined },
+    ),
+  }
 }
 
 export function profile(settings: Settings | undefined, mode: Mode): Profile {

@@ -111,7 +111,9 @@ export function personaRevision(input: Herdr.Instructions) {
 
 export function make(member: Herdr.Membership, storage?: Storage): Instructions.List {
   const profile = HerdrSession.profile(member)
-  const worker = profile.workers.find((item) => item.id === member.worker)
+  // A worker reads its own settings even when the coordinator's team has since turned it off.
+  const worker = HerdrSession.configured(member).workers.find((item) => item.id === member.worker)
+  const disabled = HerdrSession.disabledWorkers(member).join(", ")
   const label = JSON.stringify(HerdrSession.label(member))
   const scope =
     HerdrSession.behavior(member) === "planning"
@@ -126,6 +128,8 @@ export function make(member: Herdr.Membership, storage?: Storage): Instructions.
       ? `You are worker "${worker.id}" for the active Herdr team ${label}. ${scope}`
       : `You coordinate the active Herdr team ${label}. ${scope}`,
     roster && `The worker IDs available to the herdr tool are: ${roster}.`,
+    disabled &&
+      `The user turned off these workers for now: ${disabled}. Do not contact them or wait for them; continue with the active team.`,
     worker
       ? "Use herdr to contact an active teammate, or send a concise question to coordinator when blocked. When reviewing a submitted plan, inspect it with herdr_workflow (action: status) and record your own agree or object directly. Skip acknowledgements. Your assignment results are reported to the coordinator."
       : "Handle simple requests yourself. Delegate focused work only when needed. Native workers report asynchronously. Subscription CLI workers run as persistent sessions (and on hc can run in parallel and message each other directly) and return their result in the tool response. Do not poll native workers or resend work that is still running.",
