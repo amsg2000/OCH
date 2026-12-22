@@ -23,6 +23,7 @@ import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionCompactionBackground } from "@opencode/core/session/compaction-background"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { SessionCompactionSubagents } from "@opencode/core/session/compaction-subagents"
+import { HerdrSession } from "@opencode/core/session/herdr"
 import type { SessionContext } from "@opencode/core/session/context"
 import { MessageDecodeError } from "@opencode/core/session/error"
 import { SessionEvent } from "@opencode/core/session/event"
@@ -1831,6 +1832,49 @@ flagged.effect("compaction lists a Code Mode agent() child only while the parent
     expect(yield* subagentsOf(parent.id)).toMatchObject([
       { id: "ses_cm_continued_1", status: "running" },
       { id: "ses_sub_real_cm", status: "idle" },
+    ])
+  }),
+)
+
+flagged.effect("compaction filters out retired Herdr activation and older workerEpoch children", () =>
+  Effect.gen(function* () {
+    const active = "37c238f5-737d-4e04-83a5-75d20af30b90"
+    const retired = "11111111-2222-4333-8444-555555555555"
+    const team = { workers: [{ id: "implementer", engine: "opencode" }] }
+    const parent = yield* insertSession(Session.ID.make("ses_herdr_compact_parent"), {
+      metadata: { herdr: { mode: "programming", activation: active, settings: { programming: team } } },
+    })
+    const staleActivationID = HerdrSession.workerID(parent.id, "implementer", retired)
+    const oldEpochID = HerdrSession.workerID(parent.id, "implementer", active)
+    const currentEpochID = HerdrSession.workerID(parent.id, "implementer", active, 1)
+    yield* child(parent.id, staleActivationID, 50, {
+      metadata: {
+        herdr: { mode: "programming", activation: retired, worker: "implementer", settings: { programming: team } },
+      },
+    })
+    yield* child(parent.id, oldEpochID, 60, {
+      metadata: {
+        herdr: { mode: "programming", activation: active, worker: "implementer", settings: { programming: team } },
+      },
+    })
+    yield* child(parent.id, currentEpochID, 70, {
+      metadata: {
+        herdr: {
+          mode: "programming",
+          activation: active,
+          epoch: 1,
+          worker: "implementer",
+          settings: { programming: team },
+        },
+      },
+    })
+    yield* child(parent.id, "ses_sub_plain_alongside", 40)
+    const messages = [textUser("Question")]
+    yield* storeMessages(parent.id, messages)
+    expect(yield* compactManually(parent, messages)).toEqual({ status: "completed" })
+    expect(yield* subagentsOf(parent.id)).toMatchObject([
+      { id: currentEpochID, status: "idle" },
+      { id: "ses_sub_plain_alongside", status: "idle" },
     ])
   }),
 )

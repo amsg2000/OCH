@@ -1,6 +1,7 @@
 // The parts of the SDK only the app's built-in plugins use, for workspace imports only: `tsconfig.build.json` leaves it
 // out of `dist`, and `script/pack.ts` exports it as `null`. Public SDK modules never import it.
 
+import type { HerdrWorkflowResponse } from "@opencode/client/promise"
 import type { Schema } from "effect"
 import type { Context } from "./context.js"
 import { Registry, type Catalog, type Cleanup, type Contract, type Messages, type Persisted, type StoreDeclaration, type StoreFrom } from "./core.js"
@@ -406,6 +407,26 @@ export interface BuiltinHerdr {
     /** The coordinator session, as a reactive getter. */
     readonly session: SessionRef
   }): JSX.Element
+  /**
+   * Shares the workflow snapshots a pane loads with the app's own strip above the composer. Until it is closed, the
+   * strip shows those snapshots and loads none of its own, so the server answers one poll, not two.
+   *
+   * @param session - The coordinator session the snapshots belong to.
+   * @returns The feed to publish to and close.
+   */
+  feed(session: SessionRef): HerdrFeed
+}
+
+/** One pane's snapshots of a coordinator's workflow. */
+export interface HerdrFeed {
+  /**
+   * Shows a new snapshot in the app's own views.
+   *
+   * @param workflow - The snapshot the pane loaded.
+   */
+  publish(workflow: HerdrWorkflowResponse): void
+  /** The pane loads no more; the app polls for itself again. */
+  close(): void
 }
 
 /** The window context as the app's host builds it for every plugin, with the members only built-ins use. */

@@ -55,6 +55,11 @@ export interface Interface {
     readonly promotable?: Promotable
     /** Why the execution is being interrupted, once it is: `"user"` when someone stopped it. */
     readonly interruption?: () => "user" | "shutdown" | undefined
+    /** Runs other Sessions, for a CLI worker that asks a teammate. */
+    readonly execution?: {
+      readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, RunError>
+      readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+    }
   }) => Effect.Effect<DrainResult, RunError>
 }
 

@@ -27,6 +27,10 @@ export const WorkerStatus = Schema.Struct({
   name: Schema.optional(Schema.String),
   engine: Herdr.Engine,
   interactive: Schema.Boolean,
+  /**
+   * A worker with a session reports `running`, `done` (its last task ended), `stopped` (that task failed or was
+   * interrupted), `idle` or `not_started`; one in an hc terminal reports what hc does.
+   */
   status: Schema.String,
   sessionID: Schema.optional(Session.ID),
   terminalName: Schema.optional(Schema.String),
@@ -62,9 +66,20 @@ export const RenderedNote = Schema.Struct({
 }).annotate({ identifier: "Herdr.RenderedNote" })
 export type RenderedNote = typeof RenderedNote.Type
 
+/** What a worker last reported to the user or the coordinator, as it wrote it. */
+export const WorkerReport = Schema.Struct({
+  worker: Herdr.Worker,
+  name: Schema.optional(Schema.String),
+  at: Schema.Number,
+  contentHash: Schema.String,
+  markdown: Schema.String,
+}).annotate({ identifier: "Herdr.WorkerReport" })
+export type WorkerReport = typeof WorkerReport.Type
+
 export const WorkflowArtifacts = Schema.Struct({
   plan: Schema.optional(RenderedPlan),
   reports: Schema.Array(RenderedReport),
+  answers: Schema.Array(WorkerReport),
   notes: Schema.Array(RenderedNote),
 }).annotate({ identifier: "Herdr.WorkflowArtifacts" })
 export type WorkflowArtifacts = typeof WorkflowArtifacts.Type
@@ -115,6 +130,11 @@ export const ArtifactRef = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("report"),
     reportID: Schema.String.check(Schema.isMinLength(1)),
+    contentHash: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("answer"),
+    worker: Herdr.Worker,
     contentHash: Schema.optional(Schema.String),
   }),
   Schema.Struct({
@@ -239,7 +259,7 @@ export const HerdrEndpoints = [
       identifier: "experimental.herdr.translate",
       summary: "Translate a Herdr artifact",
       description:
-        "Translate a stored Herdr plan, report, or note of a coordinator session into another language with the given model only, or without one with a free OpenCode model, trying the next when one is unavailable. It runs in a short-lived session of its own, without the coordinator's history. The translation is returned only: the coordinator's messages, the stored workflow, and project files are not changed, and the coordinator's run is not steered. A stale content hash is rejected. Experimental: may change without compatibility guarantees.",
+        "Translate a Herdr plan, report, worker's report, or note of a coordinator session into another language with the given model only, or without one with a free OpenCode model, trying the next when one is unavailable. It runs in a short-lived session of its own, without the coordinator's history. The translation is returned only: the coordinator's messages, the stored workflow, and project files are not changed, and the coordinator's run is not steered. A stale content hash is rejected. Experimental: may change without compatibility guarantees.",
       transform: (operation) => ({ ...operation, tags: ["experimental"] }),
     }),
   ),

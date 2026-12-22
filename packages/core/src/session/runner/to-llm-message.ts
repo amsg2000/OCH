@@ -16,6 +16,7 @@ import { SessionMessage } from "../message.js"
 import { SessionCompactionBackground } from "../compaction-background.js"
 import { SessionCompactionSubagents } from "../compaction-subagents.js"
 import { SessionHistory } from "../history.js"
+import { HerdrSession } from "../herdr.js"
 import { SessionRecentText } from "../recent-text.js"
 import type { FileAttachment } from "@opencode/schema/prompt"
 
@@ -290,6 +291,7 @@ function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, providerMe
         }),
       ]
     case "assistant":
+      if (HerdrSession.isAnswer(message.id)) return herdrAnswer(message)
       return assistant(message, model, providerMetadataKey)
     case "compaction": {
       if (message.status !== "completed") return []
@@ -339,3 +341,17 @@ export const toLLMMessages = (
   model: Model.Ref,
   providerMetadataKey: string = model.providerID,
 ) => messages.flatMap((message) => toLLMMessage(message, model, providerMetadataKey))
+
+/** A worker's answer to the user, which the coordinator model must not take for its own words. */
+const herdrAnswer = (message: SessionMessage.Assistant) => {
+  const text = message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n")
+  return text
+    ? [
+        Message.make({
+          id: message.id,
+          role: "user",
+          content: `<herdr-message from="${message.agent}" to="user">\n${text}\n</herdr-message>`,
+        }),
+      ]
+    : []
+}

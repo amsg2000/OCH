@@ -3,8 +3,11 @@ export * as SessionCompactionSubagents from "./compaction-subagents.js"
 import { Automation } from "@opencode/schema/automation"
 import { CodeModeAgents } from "../codemode/agents.js"
 import { DateTime, Effect, Option, Schema } from "effect"
+import { HerdrWorkflowEngine } from "../herdr/workflow.js"
 import type { Job } from "../job.js"
+import type { KV } from "../kv.js"
 import { SessionBackground } from "./background.js"
+import { HerdrSession } from "./herdr.js"
 import type { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
 import type { SessionStore } from "./store.js"
@@ -35,9 +38,31 @@ export const collect = Effect.fnUntraced(function* (
   store: Pick<SessionStore.Interface, "list" | "get">,
   jobs: Pick<Job.Interface, "runningBackground">,
   sessionID: SessionSchema.ID,
+  kv?: KV.Interface,
 ): Effect.fn.Return<readonly Entry[]> {
   const children = yield* store.list({ parentID: sessionID, archived: false, order: "desc" })
   if (children.length === 0) return []
+  const parent = yield* store.get(sessionID)
+  const parentTeam = parent ? HerdrSession.membership(parent) : undefined
+  const activeEpoch =
+    parentTeam && !parentTeam.worker && kv ? (yield* HerdrWorkflowEngine.load(kv, sessionID))?.workerEpoch : undefined
+  const latestRoleEpoch = new Map<string, number>()
+  if (parentTeam && !parentTeam.worker && activeEpoch === undefined) {
+    children.forEach((child) => {
+      const member = HerdrSession.membership(child)
+      if (!member?.worker || member.activation !== parentTeam.activation) return
+      const prev = latestRoleEpoch.get(member.worker) ?? 0
+      if ((member.epoch ?? 0) > prev) latestRoleEpoch.set(member.worker, member.epoch ?? 0)
+    })
+  }
+  const currentHerdrChild = (child: SessionSchema.Info) => {
+    if (!parentTeam || parentTeam.worker) return true
+    const member = HerdrSession.membership(child)
+    if (!member?.worker) return true
+    if (member.activation !== parentTeam.activation) return false
+    const expectedEpoch = activeEpoch ?? latestRoleEpoch.get(member.worker) ?? 0
+    return (member.epoch ?? 0) === expectedEpoch
+  }
   // A child that went idle with its own shell or subagent still running has not finished its work.
   const outstanding = yield* SessionBackground.outstanding(jobs, store, sessionID)
   const working = new Set(
@@ -50,7 +75,8 @@ export const collect = Effect.fnUntraced(function* (
   const entries = children
     .filter(
       (child) =>
-        (!Automation.isRunSession(child.id) && CodeModeAgents.sessionMarker(child.id, child.metadata) === undefined) ||
+        ((!Automation.isRunSession(child.id) && CodeModeAgents.sessionMarker(child.id, child.metadata) === undefined) &&
+          (currentHerdrChild(child) || working.has(child.id))) ||
         delegated.has(child.id),
     )
     .map((child): Entry => {

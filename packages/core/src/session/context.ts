@@ -46,6 +46,16 @@ import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
 
 const consultationTools = new Set(["read", "glob", "grep", "list", "skill", HerdrSession.tool])
+const planningHiddenTools = [
+  "cd",
+  "generate_image",
+  "generate_video",
+  "automation",
+  "automation_create",
+  "automation_pause",
+  "automation_resume",
+  "automation_delete",
+] as const
 
 export interface Selection {
   readonly session: SessionSchema.Info
@@ -183,12 +193,22 @@ const layer = Layer.effect(
       const agent = yield* agents.select(session.agent)
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
       const herdr = agent.id === Agent.conversationID ? undefined : HerdrSession.membership(session)
+      const herdrEnabled = herdr !== undefined && flags.current().herdr.enabled
       const consultation = herdr?.consultation !== undefined
+      const herdrPlanning = herdrEnabled && HerdrSession.behavior(herdr) === "planning"
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(
         agent.info.permissions,
         session.permissions ?? [],
-        consultation ? [{ action: "execute", resource: "*", effect: "deny" }] : [],
+        consultation
+          ? [{ action: "execute", resource: "*", effect: "deny" }]
+          : herdrPlanning
+            ? [
+                { action: "execute", resource: "*", effect: "deny" },
+                { action: "edit", resource: "*", effect: "deny" },
+                { action: "shell", resource: "*", effect: "deny" },
+              ]
+            : [],
       )
       const [selected, hasWebSearch, fullCodeMode, opencodeApi, agentsFlag, agentsImplementation] = yield* Effect.all(
         [
@@ -201,7 +221,6 @@ const layer = Layer.effect(
         ],
         { concurrency: "unbounded" },
       )
-      const herdrEnabled = herdr !== undefined && flags.current().herdr.enabled
       // The Herdr tool reuses each role's native worker session across assignments.
       const codeModeAgents = !herdrEnabled && agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
@@ -216,6 +235,7 @@ const layer = Layer.effect(
       if (herdrEnabled) {
         toolPolicy.hidden.add("subagent")
         if (herdr.worker) toolPolicy.hidden.add("question")
+        if (herdrPlanning) for (const name of planningHiddenTools) toolPolicy.hidden.add(name)
       }
       const tools = yield* registry.snapshot(policy, {
         mode,

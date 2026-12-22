@@ -397,6 +397,14 @@ export type HerdrRenderedReport = {
   markdown: string
 }
 
+export type HerdrWorkerReport = {
+  worker: string
+  name?: string | undefined
+  at: number
+  contentHash: string
+  markdown: string
+}
+
 export type HerdrRenderedNote = { id: string; title: string; updatedAt: number; contentHash: string; markdown: string }
 
 export type MachineTransport =
@@ -1176,6 +1184,7 @@ export type ArtifactInfo = {
 export type HerdrWorkflowArtifacts = {
   plan?: HerdrRenderedPlan | undefined
   reports: Array<HerdrRenderedReport>
+  answers: Array<HerdrWorkerReport>
   notes: Array<HerdrRenderedNote>
 }
 
@@ -2615,6 +2624,17 @@ export type HerdrWorkflowResponse = {
           verdict?: "PASS" | "FAIL" | undefined
           findings: Array<{ id: string; message: string; resolution?: string | undefined }>
           preReviewSourceHash?: string | undefined
+          preReviewCheck?:
+            | {
+                command: string
+                status: "passed" | "failed" | "manual"
+                exitCode?: number | undefined
+                output: string
+                sourceHash: string
+                error?: string | undefined
+                at: number
+              }
+            | undefined
           check?:
             | {
                 command: string
@@ -2673,6 +2693,17 @@ export type HerdrWorkflowResponse = {
           verdict?: "PASS" | "FAIL" | undefined
           findings: Array<{ id: string; message: string; resolution?: string | undefined }>
           preReviewSourceHash?: string | undefined
+          preReviewCheck?:
+            | {
+                command: string
+                status: "passed" | "failed" | "manual"
+                exitCode?: number | undefined
+                output: string
+                sourceHash: string
+                error?: string | undefined
+                at: number
+              }
+            | undefined
           check?:
             | {
                 command: string
@@ -5366,6 +5397,7 @@ export type ExperimentalHerdrTranslateInput = {
   readonly artifact:
     | { readonly kind: "plan"; readonly contentHash?: string | null }
     | { readonly kind: "report"; readonly reportID: string; readonly contentHash?: string | null }
+    | { readonly kind: "answer"; readonly worker: string; readonly contentHash?: string | null }
     | { readonly kind: "note"; readonly noteID: string; readonly contentHash?: string | null }
   readonly targetLanguage: string
   readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null | undefined
@@ -5389,6 +5421,8 @@ export type ExperimentalHerdrImportProjectInput = {
           readonly name: string
           readonly bytes?: number | null
         }> | null
+        readonly relay?: boolean | null
+        readonly lead?: string | null
         readonly coordinator?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null
         readonly workers: ReadonlyArray<{
           readonly rules?: string | null
@@ -5417,6 +5451,8 @@ export type ExperimentalHerdrImportProjectInput = {
           readonly name: string
           readonly bytes?: number | null
         }> | null
+        readonly relay?: boolean | null
+        readonly lead?: string | null
         readonly coordinator?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null
         readonly workers: ReadonlyArray<{
           readonly rules?: string | null
@@ -5445,6 +5481,8 @@ export type ExperimentalHerdrImportProjectInput = {
           readonly name: string
           readonly bytes?: number | null
         }> | null
+        readonly relay?: boolean | null
+        readonly lead?: string | null
         readonly id: string
         readonly name?: string | null
         readonly behavior?: "planning" | "programming" | null
@@ -5489,6 +5527,8 @@ export type ExperimentalHerdrImportProjectInput = {
           readonly name: string
           readonly bytes?: number | null
         }> | null
+        readonly relay?: boolean | null
+        readonly lead?: string | null
         readonly coordinator?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null
         readonly workers: ReadonlyArray<{
           readonly rules?: string | null

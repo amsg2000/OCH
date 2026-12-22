@@ -2671,6 +2671,17 @@ export type ExperimentalHerdrWorkflowOutput = {
             readonly resolution?: string | undefined
           }>
           readonly preReviewSourceHash?: string | undefined
+          readonly preReviewCheck?:
+            | {
+                readonly command: string
+                readonly status: "passed" | "failed" | "manual"
+                readonly exitCode?: number | undefined
+                readonly output: string
+                readonly sourceHash: string
+                readonly error?: string | undefined
+                readonly at: number
+              }
+            | undefined
           readonly check?:
             | {
                 readonly command: string
@@ -2733,6 +2744,17 @@ export type ExperimentalHerdrWorkflowOutput = {
             readonly resolution?: string | undefined
           }>
           readonly preReviewSourceHash?: string | undefined
+          readonly preReviewCheck?:
+            | {
+                readonly command: string
+                readonly status: "passed" | "failed" | "manual"
+                readonly exitCode?: number | undefined
+                readonly output: string
+                readonly sourceHash: string
+                readonly error?: string | undefined
+                readonly at: number
+              }
+            | undefined
           readonly check?:
             | {
                 readonly command: string
@@ -2805,6 +2827,13 @@ export type ExperimentalHerdrWorkflowOutput = {
       readonly active: boolean
       readonly closedAt?: number | undefined
       readonly imported?: boolean | undefined
+      readonly markdown: string
+    }>
+    readonly answers: ReadonlyArray<{
+      readonly worker: string
+      readonly name?: string | undefined
+      readonly at: number
+      readonly contentHash: string
       readonly markdown: string
     }>
     readonly notes: ReadonlyArray<{
@@ -2862,6 +2891,17 @@ export type ExperimentalHerdrApproveOutput = {
             readonly resolution?: string | undefined
           }>
           readonly preReviewSourceHash?: string | undefined
+          readonly preReviewCheck?:
+            | {
+                readonly command: string
+                readonly status: "passed" | "failed" | "manual"
+                readonly exitCode?: number | undefined
+                readonly output: string
+                readonly sourceHash: string
+                readonly error?: string | undefined
+                readonly at: number
+              }
+            | undefined
           readonly check?:
             | {
                 readonly command: string
@@ -2924,6 +2964,17 @@ export type ExperimentalHerdrApproveOutput = {
             readonly resolution?: string | undefined
           }>
           readonly preReviewSourceHash?: string | undefined
+          readonly preReviewCheck?:
+            | {
+                readonly command: string
+                readonly status: "passed" | "failed" | "manual"
+                readonly exitCode?: number | undefined
+                readonly output: string
+                readonly sourceHash: string
+                readonly error?: string | undefined
+                readonly at: number
+              }
+            | undefined
           readonly check?:
             | {
                 readonly command: string
@@ -2996,6 +3047,13 @@ export type ExperimentalHerdrApproveOutput = {
       readonly active: boolean
       readonly closedAt?: number | undefined
       readonly imported?: boolean | undefined
+      readonly markdown: string
+    }>
+    readonly answers: ReadonlyArray<{
+      readonly worker: string
+      readonly name?: string | undefined
+      readonly at: number
+      readonly contentHash: string
       readonly markdown: string
     }>
     readonly notes: ReadonlyArray<{
@@ -3082,6 +3140,17 @@ export type ExperimentalHerdrSaveNoteOutput = {
             readonly resolution?: string | undefined
           }>
           readonly preReviewSourceHash?: string | undefined
+          readonly preReviewCheck?:
+            | {
+                readonly command: string
+                readonly status: "passed" | "failed" | "manual"
+                readonly exitCode?: number | undefined
+                readonly output: string
+                readonly sourceHash: string
+                readonly error?: string | undefined
+                readonly at: number
+              }
+            | undefined
           readonly check?:
             | {
                 readonly command: string
@@ -3144,6 +3213,17 @@ export type ExperimentalHerdrSaveNoteOutput = {
             readonly resolution?: string | undefined
           }>
           readonly preReviewSourceHash?: string | undefined
+          readonly preReviewCheck?:
+            | {
+                readonly command: string
+                readonly status: "passed" | "failed" | "manual"
+                readonly exitCode?: number | undefined
+                readonly output: string
+                readonly sourceHash: string
+                readonly error?: string | undefined
+                readonly at: number
+              }
+            | undefined
           readonly check?:
             | {
                 readonly command: string
@@ -3218,6 +3298,13 @@ export type ExperimentalHerdrSaveNoteOutput = {
       readonly imported?: boolean | undefined
       readonly markdown: string
     }>
+    readonly answers: ReadonlyArray<{
+      readonly worker: string
+      readonly name?: string | undefined
+      readonly at: number
+      readonly contentHash: string
+      readonly markdown: string
+    }>
     readonly notes: ReadonlyArray<{
       readonly id: string
       readonly title: string
@@ -3252,6 +3339,7 @@ export type ExperimentalHerdrTranslateInput = {
   readonly artifact:
     | { readonly kind: "plan"; readonly contentHash?: string | undefined }
     | { readonly kind: "report"; readonly reportID: string; readonly contentHash?: string | undefined }
+    | { readonly kind: "answer"; readonly worker: string; readonly contentHash?: string | undefined }
     | { readonly kind: "note"; readonly noteID: string; readonly contentHash?: string | undefined }
   readonly targetLanguage: string
   readonly model?: Model.Ref | undefined
@@ -3276,6 +3364,8 @@ export type ExperimentalHerdrImportProjectInput = {
             readonly importedSkills?:
               | ReadonlyArray<{ readonly id: string; readonly name: string; readonly bytes?: number | undefined }>
               | undefined
+            readonly relay?: boolean | undefined
+            readonly lead?: string | undefined
             readonly coordinator?: Model.Ref | undefined
             readonly workers: ReadonlyArray<{
               readonly rules?: string | undefined
@@ -3302,6 +3392,8 @@ export type ExperimentalHerdrImportProjectInput = {
             readonly importedSkills?:
               | ReadonlyArray<{ readonly id: string; readonly name: string; readonly bytes?: number | undefined }>
               | undefined
+            readonly relay?: boolean | undefined
+            readonly lead?: string | undefined
             readonly coordinator?: Model.Ref | undefined
             readonly workers: ReadonlyArray<{
               readonly rules?: string | undefined
@@ -3328,6 +3420,8 @@ export type ExperimentalHerdrImportProjectInput = {
             readonly importedSkills?:
               | ReadonlyArray<{ readonly id: string; readonly name: string; readonly bytes?: number | undefined }>
               | undefined
+            readonly relay?: boolean | undefined
+            readonly lead?: string | undefined
             readonly id: string
             readonly name?: string | undefined
             readonly behavior?: "planning" | "programming" | undefined
@@ -3372,6 +3466,8 @@ export type ExperimentalHerdrImportProjectInput = {
             readonly importedSkills?:
               | ReadonlyArray<{ readonly id: string; readonly name: string; readonly bytes?: number | undefined }>
               | undefined
+            readonly relay?: boolean | undefined
+            readonly lead?: string | undefined
             readonly coordinator?: Model.Ref | undefined
             readonly workers: ReadonlyArray<{
               readonly rules?: string | undefined

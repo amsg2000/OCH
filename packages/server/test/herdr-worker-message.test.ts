@@ -26,13 +26,13 @@ import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
 import { makeHerdr } from "../src/handlers/herdr"
 
-// A native implementer and tester, and a built-in CLI reviewer. `satisfies` keeps the inferred mutable arrays, so the
+// A native implementer and tester, and a reviewer on a custom CLI. `satisfies` keeps the inferred mutable arrays, so the
 // metadata stays a JSON value for the generated client.
 const team = {
   workers: [
     { id: "implementer", engine: "opencode", name: "Builder" },
     { id: "tester", engine: "opencode", name: "Checker" },
-    { id: "reviewer", engine: "claude", name: "Critic" },
+    { id: "reviewer", engine: "custom", name: "Critic" },
   ],
 } satisfies Herdr.Profile
 const settings = { programming: team }
@@ -404,7 +404,7 @@ describe("Herdr worker message handler", () => {
       expect(yield* reject({ sessionID: coordinator.id, worker: "implementer", childSessionID: otherWorker.id })).toBe(
         "InvalidRequestError",
       )
-      // A built-in CLI worker is answered in its terminal.
+      // A worker on a custom CLI has no conversation to reply to.
       expect(
         yield* reject({
           sessionID: coordinator.id,

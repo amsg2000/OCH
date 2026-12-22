@@ -1718,7 +1718,7 @@ const withFakeHc = <A, E, R>(
         {
           PATH: `${dir.path}${path.delimiter}${process.env.PATH}`,
           FAKE_HC_DIR: dir.path,
-          OPENCODE_HERDR_HC: undefined,
+          OPENCODE_HERDR_HC: "1",
         },
         () =>
           Effect.gen(function* () {

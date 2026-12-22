@@ -61,7 +61,7 @@ export const Plugin = define({
       })
 
       editor.update(Agent.conversationID, (item) => {
-        item.name = Agent.Name.make("Conversation")
+        item.name = Agent.Name.make("Chat")
         item.description =
           "Direct OpenCode agent isolated from Herdr teams for general conversation, translation, and commands."
         item.mode = "primary"

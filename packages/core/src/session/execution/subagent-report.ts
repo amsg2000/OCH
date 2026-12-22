@@ -23,7 +23,7 @@ export type Period = {
 }
 
 export type Deps = {
-  readonly store: Pick<SessionStore.Interface, "get" | "lastAssistantAfter" | "release">
+  readonly store: Pick<SessionStore.Interface, "get" | "context" | "lastAssistantAfter" | "release">
   readonly jobs: Job.Interface
   readonly inbox: Inbox
   readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
@@ -67,7 +67,13 @@ export const make = (deps: Deps) => {
     const assistant = yield* deps.store.lastAssistantAfter({ sessionID, afterSeq: startedSeq }).pipe(Effect.result)
     if (Result.isFailure(assistant)) return { status: "error", body: assistant.failure.message }
     if (assistant.success !== undefined) {
-      return { status: "completed", body: SubagentCompletion.text(assistant.success) }
+      const child = yield* deps.store.get(sessionID)
+      // A Herdr worker may have answered a teammate last, which is not what it reports.
+      const own =
+        child && HerdrSession.membership(child)?.worker
+          ? HerdrSession.lastReport(yield* deps.store.context(sessionID).pipe(Effect.orElseSucceed(() => [])))
+          : undefined
+      return { status: "completed", body: SubagentCompletion.text(own ?? assistant.success) }
     }
     // An empty wake or control-only period has no result to report unless a Job promised one.
     if (mode === "background") return { status: "completed", body: SubagentCompletion.NO_TEXT }

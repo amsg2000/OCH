@@ -79,6 +79,7 @@ export const PackageRun = Schema.Struct({
   verdict: Schema.optional(Verdict),
   findings: Schema.Array(Finding),
   preReviewSourceHash: Schema.optional(Schema.String),
+  preReviewCheck: Schema.optional(CheckRecord),
   check: Schema.optional(CheckRecord),
   seal: Schema.optional(ReviewSeal),
   closedAt: Schema.optional(Schema.Number),

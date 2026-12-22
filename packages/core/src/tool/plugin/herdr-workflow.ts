@@ -16,6 +16,7 @@ import { HerdrDaemon } from "../../persistent-pty/herdr.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
 import { HerdrSession } from "../../session/herdr.js"
+import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { toolFailure } from "../runtime.js"
 
 const conversationAgent = Agent.ID.make("conversation")
@@ -44,6 +45,8 @@ export const workflowInput = Schema.Struct({
     "save_note",
   ]),
   packages: Schema.optional(Schema.Array(HerdrWorkflow.WorkPackage)),
+  upsertPackages: Schema.optional(Schema.Array(HerdrWorkflow.WorkPackage)),
+  removePackageIDs: Schema.optional(Schema.Array(HerdrWorkflow.PackageID)),
   packageIDs: Schema.optional(Schema.Array(HerdrWorkflow.PackageID)),
   worker: Schema.optional(Herdr.Worker),
   reason: Schema.optional(Schema.String),
@@ -61,6 +64,7 @@ export const workflowInput = Schema.Struct({
     }),
   ),
   report: Schema.optional(Schema.String),
+  reportFromWorker: Schema.optional(Herdr.Worker),
   resolutions: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   verdict: Schema.optional(HerdrWorkflow.Verdict),
   findings: Schema.optional(Schema.Array(Schema.String)),
@@ -129,6 +133,40 @@ function advanceBatchOnClose(
   return { state: closedState, next }
 }
 
+const resolveReportText = (
+  deps: WorkflowDeps,
+  coordinator: Session.Info,
+  team: Herdr.Membership,
+  profile: Herdr.Profile,
+  state: HerdrWorkflow.State,
+  input: { readonly action: string; readonly report?: string; readonly reportFromWorker?: Herdr.Worker },
+) =>
+  Effect.gen(function* () {
+    if (input.report?.trim()) return input.report.trim()
+    if (!input.reportFromWorker)
+      return yield* new ToolFailure({ message: `report or reportFromWorker is required for ${input.action}` })
+    const persona = profile.workers.find((item) => item.id === input.reportFromWorker)
+    if (!persona)
+      return yield* new ToolFailure({ message: "Specify a valid active worker ID for reportFromWorker" })
+    if (HerdrSession.hasSession(persona)) {
+      const childID = HerdrSession.workerID(coordinator.id, persona.id, team.activation, state.workerEpoch)
+      const messages = yield* deps.sessions
+        .context(childID)
+        .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.succeed([])))
+      const last = HerdrSession.lastReport(messages)
+      const text = SubagentCompletion.text(last).trim()
+      if (!last || text === SubagentCompletion.NO_TEXT || !text)
+        return yield* new ToolFailure({ message: `No assistant report found in worker "${persona.id}" session` })
+      return text
+    }
+    const stored = yield* HerdrWorkflowEngine.loadWorkerOutput(deps.kv, coordinator.id, state.workerEpoch, persona.id)
+    if (!stored?.trim())
+      return yield* new ToolFailure({
+        message: `No recorded output found for CLI worker "${persona.id}" in the current package epoch`,
+      })
+    return stored.trim()
+  })
+
 export const makeExecute = (deps: WorkflowDeps) => (input: typeof workflowInput.Type, context: Tool.Context) =>
   Effect.gen(function* () {
     const caller = yield* deps.sessions.get(context.sessionID)
@@ -156,6 +194,9 @@ export const makeExecute = (deps: WorkflowDeps) => (input: typeof workflowInput.
           }))
           if (!current || !HerdrWorkflowEngine.hasPlan(current))
             return { output: JSON.stringify({ status: "no_plan", hasPlan: false, requiredPeers, notes }) }
+          const requestedIDs = [
+            ...new Set([...(input.packageID ? [input.packageID] : []), ...(input.packageIDs ?? [])]),
+          ]
           return {
             output: JSON.stringify({
               hasPlan: HerdrWorkflowEngine.hasPlan(current),
@@ -174,6 +215,9 @@ export const makeExecute = (deps: WorkflowDeps) => (input: typeof workflowInput.
                 retries: pkg.retries,
                 dependsOn: pkg.dependsOn,
               })),
+              ...(requestedIDs.length > 0
+                ? { selectedPackages: current.packages.filter((pkg) => requestedIDs.includes(pkg.id)) }
+                : {}),
             }),
           }
         }
@@ -223,8 +267,20 @@ export const makeExecute = (deps: WorkflowDeps) => (input: typeof workflowInput.
           return yield* new ToolFailure({ message: `Only the coordinator may run ${input.action}` })
 
         if (input.action === "submit_plan") {
-          if (!input.packages) return yield* new ToolFailure({ message: "packages is required for submit_plan" })
-          const res = HerdrWorkflowEngine.submitPlan(current, input.packages)
+          const hasFull = input.packages !== undefined
+          const hasPartial = input.upsertPackages !== undefined || input.removePackageIDs !== undefined
+          if (hasFull && hasPartial)
+            return yield* new ToolFailure({
+              message: "Pass either packages (full plan) or upsertPackages/removePackageIDs (partial update), not both",
+            })
+          if (!hasFull && !hasPartial)
+            return yield* new ToolFailure({ message: "packages or upsertPackages is required for submit_plan" })
+          const res = input.packages
+            ? HerdrWorkflowEngine.submitPlan(current, input.packages)
+            : HerdrWorkflowEngine.upsertPlan(current, {
+                upsertPackages: input.upsertPackages,
+                removePackageIDs: input.removePackageIDs,
+              })
           if (!res.ok) return yield* new ToolFailure({ message: res.error })
           yield* HerdrWorkflowEngine.save(deps.kv, coordinator.id, res.state)
           return {
@@ -309,34 +365,38 @@ export const makeExecute = (deps: WorkflowDeps) => (input: typeof workflowInput.
         }
 
         if (input.action === "submit_report") {
-          if (!input.report?.trim())
-            return yield* new ToolFailure({ message: "report is required for submit_report" })
+          const reportText = yield* resolveReportText(deps, coordinator, team, profile, current, input)
           const activeID = current.active?.packageID
           const pkg = current.packages.find((item) => item.id === activeID)
-          if (pkg?.acceptanceCommand && pkg.acceptanceCommand.trim() !== "-") {
-            const precheck = yield* HerdrWorkflowEngine.runAcceptance(
-              pkg.acceptanceCommand,
-              coordinator.location.directory,
-              deps.processes,
-            )
-            if (precheck.status === "failed") {
-              return {
-                output: JSON.stringify({
-                  status: "acceptance_failed",
-                  packageID: pkg.id,
-                  message:
-                    "Acceptance command failed before review. Fix the failure with the implementer before invoking the reviewer.",
-                  check: precheck,
-                }),
-              }
+          const normalizedCmd = HerdrWorkflowEngine.normalizeAcceptanceCommand(pkg?.acceptanceCommand)
+          const precheck =
+            pkg && normalizedCmd !== "-"
+              ? yield* HerdrWorkflowEngine.runAcceptance(
+                  pkg.acceptanceCommand,
+                  coordinator.location.directory,
+                  deps.processes,
+                )
+              : undefined
+          if (precheck?.status === "failed") {
+            return {
+              output: JSON.stringify({
+                status: "acceptance_failed",
+                packageID: pkg?.id,
+                message:
+                  "Acceptance command failed before review. Fix the failure with the implementer before invoking the reviewer.",
+                check: precheck,
+              }),
             }
           }
-          const snapshot = yield* HerdrWorkflowEngine.sourceSnapshot(coordinator.location.directory, deps.processes)
+          const snapshot =
+            precheck?.sourceHash ??
+            (yield* HerdrWorkflowEngine.sourceSnapshot(coordinator.location.directory, deps.processes))
           const res = HerdrWorkflowEngine.submitExecutorReport(
             current,
-            input.report.trim(),
+            reportText,
             input.resolutions ?? {},
             snapshot,
+            precheck,
           )
           if (!res.ok) return yield* new ToolFailure({ message: res.error })
           yield* HerdrWorkflowEngine.save(deps.kv, coordinator.id, res.state)
@@ -350,20 +410,37 @@ export const makeExecute = (deps: WorkflowDeps) => (input: typeof workflowInput.
         }
 
         if (input.action === "submit_review") {
-          if (!input.verdict || !input.report?.trim())
-            return yield* new ToolFailure({ message: "verdict and report are required for submit_review" })
+          if (!input.verdict) return yield* new ToolFailure({ message: "verdict is required for submit_review" })
+          const reportText = yield* resolveReportText(deps, coordinator, team, profile, current, input)
           const activeID = current.active?.packageID
           const pkg = current.packages.find((item) => item.id === activeID)
           if (!pkg) return yield* new ToolFailure({ message: "No active work package in review." })
           const postHash = yield* HerdrWorkflowEngine.sourceSnapshot(coordinator.location.directory, deps.processes)
-          const check = yield* HerdrWorkflowEngine.runAcceptance(
-            pkg.acceptanceCommand,
-            coordinator.location.directory,
-            deps.processes,
-          )
+          const normalizedCmd = HerdrWorkflowEngine.normalizeAcceptanceCommand(pkg.acceptanceCommand)
+          const precheck = current.active?.preReviewCheck
+          const check =
+            precheck &&
+            precheck.status === "passed" &&
+            current.active?.preReviewSourceHash === postHash &&
+            precheck.sourceHash === postHash &&
+            precheck.command === normalizedCmd
+              ? precheck
+              : normalizedCmd === "-"
+                ? {
+                    command: "-" as const,
+                    status: "manual" as const,
+                    output: "",
+                    sourceHash: postHash,
+                    at: Date.now(),
+                  }
+                : yield* HerdrWorkflowEngine.runAcceptance(
+                    pkg.acceptanceCommand,
+                    coordinator.location.directory,
+                    deps.processes,
+                  )
           const res = HerdrWorkflowEngine.submitReview(current, {
             verdict: input.verdict,
-            report: input.report.trim(),
+            report: reportText,
             findings: input.findings,
             postReviewSourceHash: postHash,
             check,

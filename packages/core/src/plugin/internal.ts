@@ -89,6 +89,7 @@ import { ArtifactTools } from "../tool/plugin/artifact.js"
 import { AutomationTools } from "../tool/plugin/automation.js"
 import { SessionInterruptTool } from "../tool/plugin/session-interrupt.js"
 import { HerdrTool } from "../tool/plugin/herdr.js"
+import { HerdrWorkers } from "../herdr/workers.js"
 import { SessionSearchTools } from "../tool/plugin/session-search.js"
 import { ShellTool } from "../tool/plugin/shell.js"
 import { SkillTool } from "../tool/plugin/skill.js"
@@ -154,6 +155,7 @@ const nodes = [
   FileSystem.node,
   FSUtil.node,
   Global.node,
+  HerdrWorkers.node,
   httpClient,
   httpFetch,
   Image.node,

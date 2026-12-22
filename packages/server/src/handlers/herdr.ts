@@ -24,6 +24,7 @@ import type {
   RenderedReport,
   TranslateResponse,
   WorkerMessageResponse,
+  WorkerReport,
   WorkerStatus,
   WorkflowArtifacts,
   WorkflowResponse,
@@ -134,7 +135,7 @@ export const makeHerdr = Effect.gen(function* () {
     const members = HerdrSession.profile(team).workers
     // Live status is advisory: approve and saveNote have already committed when it is read, so an unavailable
     // execution snapshot reports started workers as idle instead of failing the response.
-    const active = members.some((worker) => worker.engine === "opencode")
+    const active = members.some(HerdrSession.hasSession)
       ? yield* sessions.active.pipe(Effect.catchDefect(() => Effect.succeed(new Set<Session.ID>())))
       : new Set<Session.ID>()
     return yield* Effect.forEach(
@@ -145,14 +146,18 @@ export const makeHerdr = Effect.gen(function* () {
           engine: worker.engine,
           ...(worker.name === undefined ? {} : { name: worker.name }),
         }
-        if (worker.engine === "opencode") {
+        if (HerdrSession.hasSession(worker)) {
           const sessionID = HerdrSession.workerID(coordinator.id, worker.id, team.activation, state?.workerEpoch)
-          const started = yield* sessions.get(sessionID).pipe(
-            Effect.as(true),
-            Effect.catchTag("Session.NotFoundError", () => Effect.succeed(false)),
-          )
-          if (!started) return { ...base, interactive: true, status: "not_started" }
-          return { ...base, interactive: true, status: active.has(sessionID) ? "running" : "idle", sessionID }
+          const session = yield* sessions
+            .get(sessionID)
+            .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.succeed(undefined)))
+          if (!session) return { ...base, interactive: true, status: "not_started" }
+          return {
+            ...base,
+            interactive: true,
+            status: active.has(sessionID) ? "running" : ended(session.outcome),
+            sessionID,
+          }
         }
         if (
           worker.engine === "custom" ||
@@ -172,6 +177,50 @@ export const makeHerdr = Effect.gen(function* () {
     )
   })
 
+  // What each worker with a session last reported. A session's report changes only when its work ends, so the
+  // messages are read once per ending, however often the app asks.
+  const answers = Effect.fn("HerdrHandler.answers")(function* (members: readonly WorkerStatus[]) {
+    const reports = yield* Effect.forEach(
+      members,
+      Effect.fnUntraced(function* (worker): Effect.fn.Return<WorkerReport | undefined> {
+        if (!worker.sessionID) return
+        const session = yield* sessions
+          .get(worker.sessionID)
+          .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.succeed(undefined)))
+        if (!session?.time.idle) return
+        const at = DateTime.toEpochMillis(session.time.idle)
+        const cached = answerCache.get(session.id)
+        const known =
+          cached?.at === at
+            ? cached
+            : {
+                at,
+                markdown: HerdrSession.reportText(
+                  yield* sessions.context(session.id).pipe(
+                    // The report is an extra: a message that cannot be read must not hide the plan and the team.
+                    Effect.catchCause(() => Effect.succeed([])),
+                  ),
+                ),
+              }
+        if (known !== cached) {
+          if (answerCache.size >= MAX_ANSWER_CACHE) {
+            const oldest = answerCache.keys().next().value
+            if (oldest !== undefined) answerCache.delete(oldest)
+          }
+          answerCache.set(session.id, known)
+        }
+        if (!known.markdown) return
+        return {
+          worker: worker.id,
+          ...(worker.name === undefined ? {} : { name: worker.name }),
+          at,
+          ...rendered(known.markdown),
+        }
+      }),
+    )
+    return reports.filter((item) => item !== undefined)
+  })
+
   const respond = Effect.fn("HerdrHandler.respond")(function* (
     coordinator: Session.Info,
     requiredPeers: readonly string[],
@@ -179,6 +228,7 @@ export const makeHerdr = Effect.gen(function* () {
   ) {
     const terminals = daemon ? yield* daemon.listSession(coordinator.id) : []
     const lockError = state ? HerdrWorkflowEngine.verifyLock(state) : undefined
+    const members = yield* workers(coordinator, state, terminals)
     return {
       state: state ? withoutUndefined(state) : null,
       hasPlan: HerdrWorkflowEngine.hasPlan(state),
@@ -187,8 +237,8 @@ export const makeHerdr = Effect.gen(function* () {
       objections: state ? HerdrWorkflowEngine.currentObjections(state) : [],
       ...(lockError === undefined ? {} : { lockError }),
       terminals: [...terminals],
-      workers: yield* workers(coordinator, state, terminals),
-      artifacts: artifacts(state),
+      workers: members,
+      artifacts: { ...artifacts(state), answers: yield* answers(members) },
     } satisfies WorkflowResponse
   })
 
@@ -276,9 +326,10 @@ export const makeHerdr = Effect.gen(function* () {
             sessionID: translator.id,
             awaitPlugins: false,
             model,
-            // A chosen model may charge for its input, so it gets the document without the session's own instructions.
+            // Neither chosen nor free translation needs the session's own tools, AGENTS.md or history.
+            history: false,
             ...(chosen
-              ? { history: false, system: instructions, prompt: markdown }
+              ? { system: instructions, prompt: markdown }
               : { policy: "free-opencode", prompt: `${instructions}\n\nThe document:\n\n${markdown}` }),
           }),
         (translator) => sessions.remove(translator.id).pipe(Effect.ignore),
@@ -310,7 +361,7 @@ export const makeHerdr = Effect.gen(function* () {
     })
   })
 
-  // The exact live native worker the reply targets: an ID from an older activation or worker epoch is stale even
+  // The exact live worker session the reply targets: an ID from an older activation or worker epoch is stale even
   // when a replacement child for the same role is already live.
   const liveWorker = Effect.fn("HerdrHandler.liveWorker")(function* (input: {
     readonly sessionID: Session.ID
@@ -326,9 +377,9 @@ export const makeHerdr = Effect.gen(function* () {
     const persona = HerdrSession.profile(team).workers.find((item) => item.id === input.worker)
     if (!persona)
       return yield* new InvalidRequestError({ message: `The ${input.worker} is not a worker of this Herdr team.` })
-    if (persona.engine !== "opencode")
+    if (!HerdrSession.hasSession(persona))
       return yield* new InvalidRequestError({
-        message: `The ${input.worker} runs in a CLI terminal; reply to it there.`,
+        message: `The ${input.worker} has no conversation to reply to; ask the coordinator to send it the message.`,
       })
     const epoch = (yield* HerdrWorkflowEngine.load(kv, coordinator.id))?.workerEpoch
     const childID = HerdrSession.workerID(coordinator.id, input.worker, team.activation, epoch)
@@ -503,7 +554,14 @@ export const makeHerdr = Effect.gen(function* () {
       }).pipe(instances.value.provide(coordinator), locationErrors)
       if (!location.enabled) return yield* new InvalidRequestError({ message: "Herdr is not enabled." })
       // The same canonical English markdown and hash the workflow response serves.
-      const source = find(artifacts(yield* HerdrWorkflowEngine.load(kv, coordinator.id)), input.artifact)
+      const state = yield* HerdrWorkflowEngine.load(kv, coordinator.id)
+      const source = find(
+        {
+          ...artifacts(state),
+          answers: input.artifact.kind === "answer" ? yield* answers(yield* workers(coordinator, state, [])) : [],
+        },
+        input.artifact,
+      )
       if (!source) return yield* new InvalidRequestError({ message: `The Herdr ${input.artifact.kind} was not found.` })
       if (input.artifact.contentHash !== undefined && input.artifact.contentHash !== source.contentHash)
         return yield* new InvalidRequestError({
@@ -645,12 +703,37 @@ export const makeHerdr = Effect.gen(function* () {
   }
 })
 
-function artifacts(state: HerdrWorkflow.State | undefined): WorkflowArtifacts {
+const MAX_ARTIFACT_CACHE = 32
+const artifactCache = new Map<string, Omit<WorkflowArtifacts, "answers">>()
+const MAX_ANSWER_CACHE = 256
+const answerCache = new Map<Session.ID, { readonly at: number; readonly markdown: string }>()
+
+function ended(outcome: Session.Info["outcome"]) {
+  if (!outcome) return "idle"
+  return outcome === "succeeded" ? "done" : "stopped"
+}
+
+function artifacts(state: HerdrWorkflow.State | undefined): Omit<WorkflowArtifacts, "answers"> {
   if (!state) return { reports: [], notes: [] }
+  const cacheKey = createHash("sha256")
+    .update(
+      JSON.stringify([
+        state.packages,
+        state.fingerprint,
+        state.approved ?? null,
+        state.history ?? null,
+        state.active ?? null,
+        state.notes ?? null,
+        state.imported ?? null,
+      ]),
+    )
+    .digest("hex")
+  const cached = artifactCache.get(cacheKey)
+  if (cached) return cached
   const active = state.active
   const pkg = active && state.packages.find((item) => item.id === active.packageID)
   // Absent optional fields stay absent: the JSON codec would send an explicit undefined as null.
-  return {
+  const built: Omit<WorkflowArtifacts, "answers"> = {
     ...(HerdrWorkflowEngine.hasPlan(state) ? { plan: rendered(HerdrWorkflowEngine.renderPlanMarkdown(state)) } : {}),
     reports: [
       ...(state.history ?? []).map((run, index) =>
@@ -674,10 +757,17 @@ function artifacts(state: HerdrWorkflow.State | undefined): WorkflowArtifacts {
       ...rendered(HerdrWorkflowEngine.renderNoteMarkdown(note)),
     })),
   }
+  if (artifactCache.size >= MAX_ARTIFACT_CACHE) {
+    const oldest = artifactCache.keys().next().value
+    if (oldest !== undefined) artifactCache.delete(oldest)
+  }
+  artifactCache.set(cacheKey, built)
+  return built
 }
 
 function find(all: WorkflowArtifacts, ref: ArtifactRef) {
   if (ref.kind === "plan") return all.plan
+  if (ref.kind === "answer") return all.answers.find((item) => item.worker === ref.worker)
   if (ref.kind === "report") return all.reports.find((item) => item.id === ref.reportID)
   return all.notes.find((item) => item.id === ref.noteID)
 }

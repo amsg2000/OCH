@@ -120,6 +120,11 @@ export interface SessionPanelMenuItem extends MenuItemBase {
    * that are not already open. Omit it for an ordinary launcher item.
    */
   readonly primary?: true
+  /**
+   * Runs this item when the side region opens with no tabs, in place of the host's New tab view. The first landing item
+   * in `order` whose tab is not already open wins. Omit it for an ordinary launcher item.
+   */
+  readonly landing?: true
   /** Runs the item. */
   run(): void
 }

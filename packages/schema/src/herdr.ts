@@ -98,8 +98,17 @@ export const Persona = Schema.Struct({
 })
 export type Persona = typeof Persona.Type
 
+const Relay = {
+  // Sends the user's messages to `lead` and shows the workers' answers unmodified, without the coordinator model.
+  // Unset, a team with an active subscription CLI worker relays.
+  relay: Schema.optional(Schema.Boolean),
+  // Unset, or while this worker is turned off, the first active subscription CLI worker leads.
+  lead: Schema.optional(Worker),
+}
+
 export const Profile = Schema.Struct({
   ...Instructions.fields,
+  ...Relay,
   // Older profiles stored their own coordinator model.
   coordinator: Schema.optional(Model.Ref),
   workers: Schema.Array(Persona).check(Schema.isMaxLength(maxWorkers)),
@@ -108,6 +117,7 @@ export type Profile = typeof Profile.Type
 
 export const CustomPersona = Schema.Struct({
   ...Instructions.fields,
+  ...Relay,
   id: PersonaID,
   name: Schema.optional(Schema.String.check(Schema.isMaxLength(80))),
   behavior: Schema.optional(Mode),
@@ -119,7 +129,8 @@ export const Settings = Schema.Struct({
   coordinator: Schema.optional(Model.Ref),
   implementer: Schema.optional(Model.Ref),
   reviewer: Schema.optional(Model.Ref),
-  // Translates plans, reports and notes. Unset, only free OpenCode models do. Never part of a Session's membership.
+  // Translates plans, reports and notes, which only free OpenCode models do while it is unset. A Session's membership
+  // holds it for relayed messages, which the coordinator model translates while it is unset.
   translator: Schema.optional(Model.Ref),
   planning: Schema.optional(Profile),
   programming: Schema.optional(Profile),
@@ -193,6 +204,18 @@ export function withWorkerStates<T extends Profile>(team: T, source: Profile | u
       !state(worker) === !worker.disabled ? worker : { ...worker, disabled: state(worker) || undefined },
     ),
   }
+}
+
+/** The worker the user's messages go to, or undefined for a team whose coordinator model answers them. */
+export function lead(team: Profile, relays: (worker: Persona) => boolean = (worker) => worker.engine !== "custom") {
+  if (team.relay === false) return
+
+  const workers = team.workers.filter((worker) => !worker.disabled && relays(worker))
+  const cli = workers.find((worker) => worker.engine !== "opencode")
+
+  if (!cli && !team.relay) return
+
+  return workers.find((worker) => worker.id === team.lead) ?? cli ?? workers[0]
 }
 
 export function profile(settings: Settings | undefined, mode: Mode): Profile {

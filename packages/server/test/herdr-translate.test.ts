@@ -278,6 +278,7 @@ describe("Herdr artifact translation", () => {
         expect(input).toMatchObject({
           sessionID: `ses_translator_${index + 1}`,
           awaitPlugins: false,
+          history: false,
           model: freeA,
           policy: "free-opencode",
         })
@@ -766,6 +767,7 @@ describe("Herdr translate route", () => {
       const request = requests[0]
       if (!request) throw new Error("No request dispatched")
       expect(String(request.model.id)).toBe("route-free-b")
+      expect(request.tools).toEqual([])
       const prompt = request.messages.map((item) => Message.text(item)).join("\n")
       expect(prompt).toContain('"French"')
       expect(prompt.endsWith(`${documentStart}${plan.markdown}`)).toBe(true)
