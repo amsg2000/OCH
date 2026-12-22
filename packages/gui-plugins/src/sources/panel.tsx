@@ -15,7 +15,7 @@ export default function SourcesTab(props: { session: MountedSession; from: strin
 
   const open = (url: string) => {
     if (/^file:/i.test(url)) {
-      ctx.links.open({href:url, exact:true, session: props.session})
+      ctx.links.open({ href: url, exact: true, session: props.session })
 
       return
     }
@@ -27,7 +27,7 @@ export default function SourcesTab(props: { session: MountedSession; from: strin
   }
 
   return (
-    <div class="flex h-full min-h-0 flex-col bg-v2-background-bg-base" data-slot="session-sources-panel">
+    <div class="flex h-full min-h-0 flex-col" data-slot="session-sources-panel">
       <div class="min-h-0 flex-1 overflow-y-auto" data-scrollable>
         <SourcesPanel sources={sources()} icons={sourcesExperiment.icons} onOpen={open} />
       </div>

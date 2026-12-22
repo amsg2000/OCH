@@ -214,7 +214,7 @@
   [data-slot="tabs-v2-trigger-wrapper"] {
   width: 100%;
   height: 28px;
-  border-radius: 4px;
+  border-radius: var(--glass-radius-row);
   box-sizing: border-box;
   color: var(--v2-text-text-muted);
 }
@@ -232,13 +232,14 @@
 [data-component="tabs-v2"][data-variant="settings"][data-orientation="vertical"]
   > [data-slot="tabs-v2-list"]
   [data-slot="tabs-v2-trigger-wrapper"]:hover:not(:disabled):not(:has([data-selected])) {
-  background-color: var(--v2-background-bg-layer-03);
+  background-color: var(--v2-overlay-simple-overlay-hover);
   color: var(--v2-text-text-base);
 }
 
 [data-component="tabs-v2"][data-variant="settings"][data-orientation="vertical"]
   > [data-slot="tabs-v2-list"]
   [data-slot="tabs-v2-trigger-wrapper"]:has([data-selected]) {
-  background-color: var(--v2-background-bg-layer-03);
+  background-color: var(--glass-control);
+  box-shadow: var(--glass-shadow-control);
   color: var(--v2-text-text-base);
 }

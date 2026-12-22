@@ -4,10 +4,10 @@ export default {
   "action.checking": "Ստուգում…",
   "action.downloading": "Ներբեռնվում է…",
   "action.installRestart": "Տեղադրել և վերագործարկել",
-  "action.download": "Ներբեռնել OpenCode-ը",
+  "action.download": "Ներբեռնել OCH-ը",
   "action.installing": "Տեղադրվում է…",
   "toast.latest.title": "Դուք արդի եք",
-  "toast.latest.description": "Դուք օգտագործում եք OpenCode-ի վերջին տարբերակը։",
+  "toast.latest.description": "Դուք օգտագործում եք OCH-ի վերջին տարբերակը։",
   "migration.title": "Beta-ից անցնել Stable-ի",
   "migration.description":
     "Առայժմ OpenCode Beta-ն անցնում է OpenCode Stable-ի։ Ներբեռնեք {{version}} տարբերակը, ապա տեղադրեք OpenCode-ը սկավառակի պատկերից՝ թարմացումները շարունակելու համար։",
@@ -32,8 +32,7 @@ export default {
   "action.reload": "Վերբեռնել՝ թարմացնելու համար",
   "action.reloading": "Վերբեռնվում է…",
   "web.ready.title": "Թարմացումը պատրաստ է",
-  "web.ready.message":
-    "OpenCode-ի նոր տարբերակը պատրաստ է։ Վերբեռնեք՝ այն բոլոր բաց պատուհաններում օգտագործելու համար։",
+  "web.ready.message": "OCH-ի նոր տարբերակը պատրաստ է։ Վերբեռնեք՝ այն բոլոր բաց պատուհաններում օգտագործելու համար։",
   "web.reload": "Վերբեռնել",
   "web.reset.title": "Վերբեռնել սերվերից",
   "web.reset.description": "Մաքրել հավելվածի պահված պատճենը և բեռնել սերվերի ընթացիկ տարբերակը",

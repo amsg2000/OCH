@@ -10,6 +10,7 @@ import { useServerSDK } from "@/runtime/server/client"
 import { formatServerError } from "@/runtime/server/errors"
 import { showToast } from "@/shell/notifications/toast"
 import { toaster } from "@opencode/ui/toast"
+import type { ComposerControls } from "@/composer/adapter"
 import { createConfigReloadState, transitionConfigReload, type ConfigReloadEvent } from "@/composer/reload-machine"
 
 const withCategory = (category: string) => {
@@ -19,7 +20,7 @@ const withCategory = (category: string) => {
   })
 }
 
-export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+export const useComposerCommands = (input: { model?: ModelSelection; agents: () => ComposerControls["agents"] }) => {
   const command = useCommand()
   const dialog = useDialog()
   const language = useLanguage()
@@ -34,6 +35,15 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
   const providerCommand = withCategory(language.t("command.category.provider"))
   const viewCommand = withCategory(language.t("command.category.view"))
   const serverCommand = withCategory(language.t("command.category.server"))
+
+  // Steps through the composer's own menu, so a Herdr team follows the choice like a click does.
+  const cycleAgent = (direction: 1 | -1) => {
+    const agents = input.agents()
+    const ids = agents.items.map((item) => item.id)
+    const index = ids.indexOf(agents.selectedItem)
+
+    agents.select(ids.at(index < 0 ? 0 : (index + direction) % ids.length))
+  }
 
   // Mirrors the TUI's `/connect`, which the Console's setup steps tell people to run.
   const connectProvider = async () => {
@@ -161,7 +171,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       keybind: "mod+.",
       slash: "agent",
       disabled: !local.agent.visible(),
-      onSelect: () => local.agent.move(1),
+      onSelect: () => cycleAgent(1),
     }),
     agentCommand({
       id: "agent.cycle.reverse",
@@ -169,7 +179,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       description: language.t("command.agent.cycle.reverse.description"),
       keybind: "shift+mod+.",
       disabled: !local.agent.visible(),
-      onSelect: () => local.agent.move(-1),
+      onSelect: () => cycleAgent(-1),
     }),
   ])
 }

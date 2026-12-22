@@ -35,13 +35,13 @@ export default {
   "move.recovery.remove": "Izbriši worktree",
   "mcp.manage": "Upravljaj MCP serverima",
   timedOut: "Server je predugo odgovarao",
-  "setup.mcp": "Dodaj server uz OpenCode",
+  "setup.mcp": "Dodaj server uz OCH",
   "setup.mcp.prompt":
     "Pomozi mi da dodam MCP server u svoju globalnu OpenCode konfiguraciju. Pitaj me koji servis želim povezati, zatim ga podesi i provjeri da li se povezuje.",
-  "setup.plugins": "Dodaj dodatak uz OpenCode",
+  "setup.plugins": "Dodaj dodatak uz OCH",
   "setup.plugins.prompt":
     "Pomozi mi da dodam dodatak u svoju globalnu OpenCode konfiguraciju. Pitaj me šta želim da radi, predloži dodatak, zatim ga dodaj.",
-  "setup.skills": "Nova vještina uz OpenCode",
+  "setup.skills": "Nova vještina uz OCH",
   "setup.skills.prompt":
     "Pomozi mi da napišem novu OpenCode vještinu u svojoj globalnoj konfiguraciji. Pitaj me šta bi te trebala naučiti, zatim napiši njen SKILL.md.",
   changesFailed: "Učitavanje promjena nije uspjelo",

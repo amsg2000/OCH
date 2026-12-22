@@ -16,7 +16,7 @@ import {
   activeHerdrPersonas,
   buildSessionHerdrMetadata,
   herdrMembershipJson,
-  herdrWorkerStates,
+  herdrLiveSettings,
   readHerdrMembership,
 } from "@/herdr/session"
 import { HerdrWorkflowPanel } from "@/herdr/workflow-panel"
@@ -135,16 +135,15 @@ export function createActiveSessionRegion(input: {
       })
   }
 
-  // Turning a worker off or on in Settings reaches the team this session already runs, so a worker that is out of
-  // usage stops holding the team up without restarting it. The activation stays, so the other workers keep their state.
+  // Turning a worker off or on in Settings, or changing where messages go, reaches the team this session already runs,
+  // so a worker that is out of usage stops holding the team up without restarting it. The activation stays, so the
+  // other workers keep their state.
   createEffect(
     on(
       () => {
         const member = herdrMember()
 
-        return member && herdrAvailable()
-          ? herdrWorkerStates(member, settings.herdr.get(currentServer.key))
-          : undefined
+        return member && herdrAvailable() ? herdrLiveSettings(member, settings.herdr.get(currentServer.key)) : undefined
       },
       (next) => {
         const info = input.session.data.info()
@@ -175,9 +174,6 @@ export function createActiveSessionRegion(input: {
       enabled: () => Boolean(herdrAvailable() && herdrMode()),
       mode: herdrMode,
       personas: herdrPersonas,
-      planningLabel: () => language.t("herdr.mode.planning"),
-      programmingLabel: () => language.t("herdr.mode.programming"),
-      unnamedLabel: () => language.t("herdr.team.unnamed"),
       onSelect: selectHerdrMode,
     },
   })
@@ -412,7 +408,7 @@ export function createActiveSessionRegion(input: {
       server.api.session.inbox.cancel({ sessionID, inboxID: messageID }).then(() => undefined, notifyFailed),
   }
 
-  useComposerCommands()
+  useComposerCommands({ agents: () => controls().agents })
   useSessionCommands({
     session: input.session,
     region: input.region,

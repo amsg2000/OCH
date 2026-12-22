@@ -16,6 +16,7 @@ import {
 type Region = {
   session?: string
   sideOpen?: boolean
+  landing?: boolean
   regionActive?: string
   side?: PaneTabSnapshot
   split?: PaneTabSnapshot
@@ -32,6 +33,7 @@ function snapshot(region: Region): RegionTabSnapshot {
     empty: Object.values(panes).every((pane) => pane.keys.length === 0),
     regionActive: region.regionActive,
     sideOpen: region.sideOpen ?? false,
+    landing: region.landing ?? false,
     panes,
   }
 }
@@ -43,9 +45,13 @@ function run(events: NewTabsEvent[], state: NewTabsState = createNewTabsState())
     (current, event) => {
       const next = transitionNewTabs(current.state, event)
 
-      return { state: next.state, emptied: current.emptied + next.effects.length }
+      return {
+        state: next.state,
+        emptied: current.emptied + next.effects.filter((effect) => effect.type === "emptied").length,
+        landed: current.landed + next.effects.filter((effect) => effect.type === "land").length,
+      }
     },
-    { state, emptied: 0 },
+    { state, emptied: 0, landed: 0 },
   )
 }
 
@@ -54,6 +60,42 @@ function shown(state: NewTabsState, region: Region, pane: SessionPane) {
 }
 
 describe("new tab machine", () => {
+  test("an empty side region lands on the plugin's tab, which replaces the New tab", () => {
+    const open: Region = { sideOpen: true, landing: true }
+    const landed: Region = { sideOpen: true, regionActive: "agents", side: { active: "agents", keys: ["agents"] } }
+    const result = run([sync({}), sync(open), sync(open), sync(landed)])
+
+    expect(result.landed).toBe(1)
+    expect(selectHasNewTabs(result.state)).toBe(false)
+  })
+
+  test("a landing tab offered after the region opened still takes the New tab it opened by itself", () => {
+    expect(run([sync({ sideOpen: true }), sync({ sideOpen: true, landing: true })]).landed).toBe(1)
+  })
+
+  test("closing the landing tab does not open it again, and opening the region anew does", () => {
+    const landed: Region = { sideOpen: true, regionActive: "agents", side: { active: "agents", keys: ["agents"] } }
+    const closed = run([sync({}), sync(landed), sync({ sideOpen: true, landing: true })])
+
+    expect(closed.landed).toBe(0)
+
+    const reopened = run([sync({ landing: true }), sync({ sideOpen: true, landing: true })], closed.state)
+
+    expect(reopened.landed).toBe(1)
+  })
+
+  test("a New tab the user opened stays when a landing tab is offered", () => {
+    const events = [sync({ sideOpen: true }), { type: "open", pane: "side" } as const]
+
+    expect(run([...events, sync({ sideOpen: true, landing: true })]).landed).toBe(0)
+  })
+
+  test("a side region with tabs does not land", () => {
+    const region: Region = { sideOpen: true, landing: true, regionActive: "a", side: { active: "a", keys: ["a"] } }
+
+    expect(run([sync({}), sync(region)]).landed).toBe(0)
+  })
+
   test("closing a tab in another pane keeps the side pane's New tab", () => {
     // The side pane falls back to README while the split pane's terminal holds the region's selection.
     const before: Region = {
@@ -213,7 +255,12 @@ describe("new tab machine", () => {
     expect(shown(empty, { sideOpen: true }, "side")).toBe("new:1")
     expect(selectNewTabFocus(empty, "side")).toBe(true)
 
-    const tab: Region = { sideOpen: true, regionActive: "file://a.ts", side: { active: "file://a.ts", keys: ["file://a.ts"] } }
+    const tab: Region = {
+      sideOpen: true,
+      regionActive: "file://a.ts",
+      side: { active: "file://a.ts", keys: ["file://a.ts"] },
+    }
+
     const onTab = run([sync({ ...tab, sideOpen: false }), { type: "focus.requested", pane: "side" }, sync(tab)]).state
 
     expect(selectNewTabFocus(onTab, "side")).toBe(false)

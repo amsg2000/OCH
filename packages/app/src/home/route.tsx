@@ -89,8 +89,7 @@ export function HomeView(props: {
     <div
       data-slot="home-panel"
       class={`
-        mx-[var(--shell-inline-inset,8px)] mb-[var(--shell-bottom-inset,8px)] mt-[var(--shell-top-inset,8px)] flex min-h-0 flex-1 flex-col self-stretch overflow-hidden rounded-[10px]
-        bg-v2-background-bg-base shadow-[var(--v2-elevation-raised)]
+        mx-[var(--shell-inline-inset,8px)] mb-[var(--shell-bottom-inset,8px)] mt-[var(--shell-top-inset,8px)] flex min-h-0 flex-1 flex-col self-stretch overflow-hidden glass-panel
       `}
     >
       <Show when={mobile() && !props.projectScope}>
@@ -181,7 +180,7 @@ function HomeProviderTipContent() {
       <div
         aria-hidden="true"
         data-visible={tip.visible()}
-        class="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-v2-background-bg-base from-40% to-transparent opacity-0 transition-opacity duration-[250ms] ease-[cubic-bezier(0.215,0.61,0.355,1)] data-[visible=true]:opacity-100 motion-reduce:transition-none"
+        class="pointer-events-none absolute inset-x-0 bottom-0 h-16 [backdrop-filter:var(--glass-filter-bar)] [mask-image:linear-gradient(to_top,black_40%,transparent)] opacity-0 transition-opacity duration-[250ms] ease-[cubic-bezier(0.215,0.61,0.355,1)] data-[visible=true]:opacity-100 motion-reduce:transition-none"
       />
       <ProviderTip tip={tip} />
     </>

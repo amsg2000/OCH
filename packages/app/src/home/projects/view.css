@@ -22,21 +22,17 @@
    The actions carry a tab-style background with a fade on the left, and the
    label fades out where it slides underneath. Mirrors tab-nav.css. */
 [data-home-row] {
-  --home-row-surface: var(--v2-background-bg-base);
-  --home-row-background: color-mix(
-    in srgb,
-    var(--home-row-surface) var(--home-row-opacity, 100%),
-    var(--v2-background-bg-base)
-  );
+  --home-row-surface: transparent;
+  --home-row-background: color-mix(in srgb, var(--home-row-surface) var(--home-row-opacity, 100%), transparent);
   background: var(--home-row-background);
 }
 
 [data-home-row]:is(:hover, :focus-within, :has([data-menu="true"])) {
-  --home-row-surface: var(--v2-background-bg-layer-01);
+  --home-row-surface: var(--v2-overlay-simple-overlay-hover);
 }
 
 [data-home-row][data-selected] {
-  --home-row-surface: var(--v2-background-bg-layer-03);
+  --home-row-surface: var(--v2-overlay-simple-overlay-pressed);
 }
 
 [data-home-row][data-dimmed="true"] {

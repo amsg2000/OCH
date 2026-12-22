@@ -35,13 +35,13 @@ export default {
   "move.recovery.remove": "Kustuta tööpuu",
   "mcp.manage": "Halda MCP-servereid",
   timedOut: "Server ei vastanud piisavalt kiiresti",
-  "setup.mcp": "Lisa server OpenCode'iga",
+  "setup.mcp": "Lisa server OCH'iga",
   "setup.mcp.prompt":
     "Aita mul lisada MCP-server minu globaalsesse OpenCode'i konfiguratsiooni. Küsi, millist teenust tahan ühendada, seejärel seadista see ja kontrolli, et ühendus töötab.",
-  "setup.plugins": "Lisa plugin OpenCode'iga",
+  "setup.plugins": "Lisa plugin OCH'iga",
   "setup.plugins.prompt":
     "Aita mul lisada plugin minu globaalsesse OpenCode'i konfiguratsiooni. Küsi, mida see peaks tegema, soovita pluginat ja lisa see.",
-  "setup.skills": "Uus oskus OpenCode'iga",
+  "setup.skills": "Uus oskus OCH'iga",
   "setup.skills.prompt":
     "Aita mul kirjutada uus OpenCode'i oskus minu globaalsesse konfiguratsiooni. Küsi, mida see peaks sulle õpetama, ja kirjuta selle SKILL.md.",
   changesFailed: "Muudatusi ei õnnestunud laadida",

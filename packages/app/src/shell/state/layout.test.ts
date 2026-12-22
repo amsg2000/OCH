@@ -7,9 +7,12 @@ import { createSignal } from "solid-js"
 import { createSessionKeyReader, ensureSessionKey, pruneSessionKeys, sessionKeyOpen } from "./helpers"
 import { ServerScope, SessionRouteKey, SessionStateKey } from "@/runtime/server/scope"
 
-test.each(["automations", "settings", "connect"] as const)("%s has its own layout route", (type) => {
-  expect(currentRoute(`/${type}`, "")).toEqual({ type })
-})
+test.each(["automations", "projects", "library", "settings", "connect"] as const)(
+  "%s has its own layout route",
+  (type) => {
+    expect(currentRoute(`/${type}`, "")).toEqual({ type })
+  },
+)
 
 describe("layout persistence", () => {
   const schema = Persistence.withInitial(layoutPersistence, initialLayout(ServerConnection.Key.make("local")))

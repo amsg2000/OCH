@@ -4,10 +4,10 @@ export default {
   "action.checking": "S'està comprovant…",
   "action.downloading": "S'està baixant…",
   "action.installRestart": "Instal·leu i reinicieu",
-  "action.download": "Baixa l’OpenCode",
+  "action.download": "Baixa l’OCH",
   "action.installing": "S'està instal·lant…",
   "toast.latest.title": "Estàs al dia",
-  "toast.latest.description": "Esteu executant la darrera versió de OpenCode.",
+  "toast.latest.description": "Esteu executant la darrera versió de OCH.",
   "migration.title": "Passa de Beta a Estable",
   "migration.description":
     "De moment, OpenCode Beta passa a OpenCode Estable. Baixeu la versió {{version}} i instal·leu l’OpenCode des de la imatge de disc per continuar rebent actualitzacions.",
@@ -33,7 +33,7 @@ export default {
   "action.reloading": "S'està tornant a carregar…",
   "web.ready.title": "Actualització a punt",
   "web.ready.message":
-    "Hi ha una versió nova d'OpenCode a punt. Torneu a carregar per utilitzar-la a totes les finestres obertes.",
+    "Hi ha una versió nova d'OCH a punt. Torneu a carregar per utilitzar-la a totes les finestres obertes.",
   "web.reload": "Torna a carregar",
   "web.reset.title": "Torna a carregar des del servidor",
   "web.reset.description": "Esborra la còpia desada de l'aplicació i carrega la versió actual del servidor",

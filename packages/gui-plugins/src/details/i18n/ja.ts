@@ -35,13 +35,13 @@ export default {
   "move.recovery.remove": "ワークツリーを削除",
   "mcp.manage": "MCPサーバーを管理",
   timedOut: "サーバーの応答に時間がかかりすぎました",
-  "setup.mcp": "OpenCodeでサーバーを追加",
+  "setup.mcp": "OCHでサーバーを追加",
   "setup.mcp.prompt":
     "グローバルのOpenCode設定にMCPサーバーを追加するのを手伝ってください。接続したいサービスを私に確認してから設定し、接続できることを確認してください。",
-  "setup.plugins": "OpenCodeでプラグインを追加",
+  "setup.plugins": "OCHでプラグインを追加",
   "setup.plugins.prompt":
     "グローバルのOpenCode設定にプラグインを追加するのを手伝ってください。何をさせたいかを私に確認し、プラグインを提案してから追加してください。",
-  "setup.skills": "OpenCodeで新しいスキルを作成",
+  "setup.skills": "OCHで新しいスキルを作成",
   "setup.skills.prompt":
     "グローバル設定に新しいOpenCodeスキルを書くのを手伝ってください。何を教えるべきかを私に確認してから、そのSKILL.mdを書いてください。",
   changesFailed: "変更を読み込めませんでした",

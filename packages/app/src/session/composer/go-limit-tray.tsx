@@ -91,7 +91,7 @@ export function SessionGoLimitTray(props: {
         <div
           data-component="session-go-limit-tray"
           role="status"
-          class="relative z-0 -mb-3 flex items-center gap-2.5 rounded-xl bg-v2-background-bg-base ps-3 pe-1.5 pt-1.5 pb-[18px] shadow-[inset_0_0_0_0.5px_var(--v2-border-border-base)]"
+          class="relative z-0 -mb-3 flex items-center gap-2.5 rounded-[var(--glass-radius-raised)] bg-[var(--glass-inset)] ps-3 pe-1.5 pt-1.5 pb-[18px] shadow-[inset_0_0_0_0.5px_var(--v2-border-border-base)]"
         >
           <div class="min-w-0 flex-1 truncate text-[13px] font-[440] leading-[var(--line-height-compact)] text-v2-text-text-muted [font-variant-numeric:tabular-nums]">
             <span class="font-[530] text-v2-text-text-base">{title()}</span>

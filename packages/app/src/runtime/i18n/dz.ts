@@ -3,7 +3,7 @@ import en from "./en"
 type Keys = keyof typeof en
 
 export const dict = {
-  "desktop.menu.app": "OpenCode",
+  "desktop.menu.app": "OCH",
   "desktop.menu.file": "ཡིག༌སྣོད",
   "desktop.menu.edit": "ཞུན༌དག",
   "desktop.menu.view": "བསམ༌འཆར",
@@ -47,7 +47,7 @@ export const dict = {
   "desktop.menu.supportForum": "རྒྱབ་སྐྱོར་གླེང་སྟེགས།",
   "desktop.menu.shareFeedback": "བསམ་འཆར་བརྗེ་རེས།",
   "desktop.menu.reportBug": "རྐྱེན་ཅིག་སྙན་ཞུ་འབད།",
-  "desktop.menu.ariaLabel": "OpenCode དཀར་ཆག།",
+  "desktop.menu.ariaLabel": "OCH དཀར་ཆག།",
   "desktop.cli.installed.title": "CLI གཞི་བཙུགས་འབད་ཡོདཔ།",
   "desktop.cli.installed.message":
     "CLI འདི་ {{path}} ལུ་གཞི་བཙུགས་འབད་ཡི།\n\n'opencode2' བརྡ་བཀོད་ལག་ལེན་འཐབ་ནིའི་དོན་ལུ་ ཊར་མི་ནཱལ་ལོག་འགོ་བཙུགས།",
@@ -57,9 +57,9 @@ export const dict = {
   "desktop.recovery.action.exportLogs": "ཕྱིར་འདྲེན་དྲན་དེབ་ཚུ།",
   "desktop.recovery.action.keepWaiting": "བསྒུག་སྡོད།",
   "desktop.recovery.action.quit": "བཞག༌ནི",
-  "desktop.recovery.loadFailed": "OpenCode མངོན་གསལ་འབད་ནི་ལུ་འཐུས་ཤོར་བྱུང་ཡོདཔ།",
-  "desktop.recovery.terminated": "OpenCode སྒོ་སྒྲིག་འདི་ རེ་བ་མེད་པར་ མཇུག་བསྡུ་ཡོདཔ།",
-  "desktop.recovery.unresponsive": "OpenCodeགིས་ ལན་གསལ་འབད་མི་བཏུབ།",
+  "desktop.recovery.loadFailed": "OCH མངོན་གསལ་འབད་ནི་ལུ་འཐུས་ཤོར་བྱུང་ཡོདཔ།",
+  "desktop.recovery.terminated": "OCH སྒོ་སྒྲིག་འདི་ རེ་བ་མེད་པར་ མཇུག་བསྡུ་ཡོདཔ།",
+  "desktop.recovery.unresponsive": "OCHགིས་ ལན་གསལ་འབད་མི་བཏུབ།",
   "desktop.recovery.unresponsive.detail":
     "ཁྱོད་ཀྱིས་གློག་རིམ་འདི་ལོག་སྟེ་འགོ་བཙུགས་ཚུགས། དྲན་ཐོ་ཚུ་ཁ་ཕྱེ་ཚུགས། ཡང་ན་བསྒུག་སྡོད་ཚུགས།",
   "desktop.recovery.loadFailed.detail": "སྒོ་སྒྲིག་: {{window}}\nURL: {{url}}\nའཛོལ་བ་: {{code}} {{description}}",
@@ -300,7 +300,7 @@ export const dict = {
   "error.chain.modelNotFound": "དཔེ་ཚད་འཚོལ་མ་ཐོབ།: {{provider}}/{{model}}",
   "error.chain.checkConfig": "ཁྱོད་ཀྱི་རིམ་སྒྲིག་ (opencode.json) བྱིན་མི་/དཔེ་ཚད་མིང་ཚུ་ཞིབ་དཔྱད་འབད།",
   "error.chain.mcpFailed":
-    'MCP སར་བར་ "{{name}}" འཐུས་ཤོར་བྱུང་ཡོདཔ། དྲན་འཛིན་ OpenCode གིས་ ད་ལྟོ་ཡང་ MCP བདེན་བཤད་ལུ་རྒྱབ་སྐྱོར་མི་འབད།',
+    'MCP སར་བར་ "{{name}}" འཐུས་ཤོར་བྱུང་ཡོདཔ། དྲན་འཛིན་ OCH གིས་ ད་ལྟོ་ཡང་ MCP བདེན་བཤད་ལུ་རྒྱབ་སྐྱོར་མི་འབད།',
   "error.chain.providerAuthFailed": "བྱིན་མི་བདེན་བཤད་འཐུས་ཤོར་བྱུང་ཡོདཔ།({{provider}}): {{message}}",
   "error.chain.providerInitFailed":
     'བྱིན་མི་ "{{provider}}" འགོ་བཙུགས་ནི་ལུ་འཐུས་ཤོར་འབྱུང་ཡོདཔ། ངོ་རྟགས་དང་རིམ་སྒྲིག་ཞིབ་དཔྱད་འབད།',
@@ -403,16 +403,16 @@ export const dict = {
   "settings.general.section.notifications": "རིམ་ལུགས་བརྡ་བསྐུལ་ཚུ།",
   "settings.general.section.sounds": "སྒྲའི་ནུས་པ།",
   "settings.general.row.language.title": "སྐད༌ཡིག",
-  "settings.general.row.language.description": "OpenCodeགི་དོན་ལུ་ བཀྲམ་སྟོན་སྐད་ཡིག་བསྒྱུར་བཅོས་འབད།",
+  "settings.general.row.language.description": "OCHགི་དོན་ལུ་ བཀྲམ་སྟོན་སྐད་ཡིག་བསྒྱུར་བཅོས་འབད།",
   "settings.general.row.shell.title": "ཊར་མི་ནཱལ་ Shell",
   "settings.general.row.shell.description": "ཊར་མི་ནཱལ་དང་ལས་ཚབ་ལག་ཆས་ཚུ་གིས་ལག་ལེན་འཐབ་མི་ Shell",
   "settings.general.row.shell.autoDefault": "རང་བཞིན་ (སྔོན་སྒྲིག)",
   "settings.general.row.shell.terminalOnly": "ཊར་མི་ནཱལ་རྐྱངམ་ཅིག།",
   "settings.general.row.colorScheme.title": "ཚོས་གཞིའི་འཆར་གཞི།",
   "settings.general.row.colorScheme.description":
-    "OpenCode གིས་ རིམ་ལུགས་དང་ འོད་ ཡང་ན་ གནགཔོ་གི་བརྗོད་དོན་ལུ་ རྗེས་སུ་འཇུག་ནི་ཨིན་ན་ གདམ་ཁ་རྐྱབས།",
+    "OCH གིས་ རིམ་ལུགས་དང་ འོད་ ཡང་ན་ གནགཔོ་གི་བརྗོད་དོན་ལུ་ རྗེས་སུ་འཇུག་ནི་ཨིན་ན་ གདམ་ཁ་རྐྱབས།",
   "settings.general.row.theme.title": "བརྗོད༌དོན",
-  "settings.general.row.theme.description": "OpenCodeའདི་བརྗོད་དོན་ག་དེ་སྦེ་ཡོདཔ་ཨིན་ན་སྲོལ་སྒྲིག་འབད།",
+  "settings.general.row.theme.description": "OCHའདི་བརྗོད་དོན་ག་དེ་སྦེ་ཡོདཔ་ཨིན་ན་སྲོལ་སྒྲིག་འབད།",
   "settings.general.row.font.title": "ཨང་རྟགས་ཡིག་གཟུགས།",
   "settings.general.row.font.description": "གསང་གྲངས་སྡེབ་ཚན་ཚུ་ནང་ལག་ལེན་འཐབ་མི་ཡིག་གཟུགས་སྲོལ་སྒྲིག་འབད།",
   "settings.general.row.terminalFont.title": "ཊར་མི་ནཱལ་ཡིག་གཟུགས།",
@@ -764,7 +764,7 @@ export const dict = {
     "ཝེབ་འཚོལ་ཞིབ་འབད་ནི་ལུ་ལག་ལེན་འཐབ་མི་ འཚོལ་ཞིབ་བྱིན་མི་ལས་ཚབ་ཚུ་སེལ་འཐུ་འབད།",
   "settings.projects.search.placeholder": "ལས་གཞི་འཚོལ་ཞིབ་",
   "project.settings.name.title": "ལས་འགུལ་གྱི་མིང་",
-  "project.settings.name.description": "ལས་འགུལ་འདི་གི་དོན་ལུ་ OpenCode ཡོངས་རྫོགས་ནང་སྟོན་ཡོད་པའི་མིང་།",
+  "project.settings.name.description": "ལས་འགུལ་འདི་གི་དོན་ལུ་ OCH ཡོངས་རྫོགས་ནང་སྟོན་ཡོད་པའི་མིང་།",
   "project.settings.icon.description": "གྲོས་འཆར་: ༡༢༨×༡༢༨px. གཟུགས་བརྙན་ཅིག་སྐྱེལ་བཙུགས་འབད་ནི་ལུ་ཨེབ་གཏང་ཡང་ན་འདྲུད།",
   "project.settings.color.description":
     "སྲོལ་སྒྲིག་གཟུགས་བརྙན་གཞི་སྒྲིག་མ་འབད་བའི་སྐབས་ལས་འགུལ་ངོས་དཔར་གྱི་དོན་ལུ་ལག་ལེན་འཐབ་ཡོདཔ་ཨིན།",
@@ -772,11 +772,11 @@ export const dict = {
   "project.settings.worktree.startup.hint.base": "གཞི་རྟེན་ལཱ་ཤིང་གི་དོན་ལུ་ $OPENCODE_WORKTREE_BASE ལག་ལེན་འཐབ།",
   "project.settings.worktree.startup.hint.new": "ལཱ་གི་ཤིང་གསརཔ་གི་དོན་ལུ་ $OPENCODE_WORKTREE_PATH ལག་ལེན་འཐབ།",
   "project.settings.extensions.empty.mcps.title": "ད་ལྟོ་ MCPs མེད།",
-  "project.settings.extensions.empty.mcps.description": "MCPs ལུ་ཐོབ་ཚུགས་པའི་ OpenCode འདི་ན་འབྱུངམ་ཨིན།",
+  "project.settings.extensions.empty.mcps.description": "MCPs ལུ་ཐོབ་ཚུགས་པའི་ OCH འདི་ན་འབྱུངམ་ཨིན།",
   "project.settings.extensions.empty.plugins.title": "ད་ལྟོ་པ་ལག་ཨིནསི་མེད།",
-  "project.settings.extensions.empty.plugins.description": "OpenCode ལུ་ཡོད་པའི་པ་ལག་ཨིན་ཚུ་ ནཱ་ལུ་འབྱུངམ་ཨིན།",
+  "project.settings.extensions.empty.plugins.description": "OCH ལུ་ཡོད་པའི་པ་ལག་ཨིན་ཚུ་ ནཱ་ལུ་འབྱུངམ་ཨིན།",
   "project.settings.extensions.empty.skills.title": "ད་ལྟོ་རིག་རྩལ་མེད།",
-  "project.settings.extensions.empty.skills.description": "OpenCode ལུ་ཡོད་པའི་རིག་རྩལ་ཚུ་ ནཱ་ལུ་འབྱུང་འོང་།",
+  "project.settings.extensions.empty.skills.description": "OCH ལུ་ཡོད་པའི་རིག་རྩལ་ཚུ་ ནཱ་ལུ་འབྱུང་འོང་།",
   "project.settings.extensions.lsp.configured": "རིམ་སྒྲིག་འབད་ཡོད་པའི་སྐད་ཡིག་སར་བར་ཚུ།",
   "project.settings.extensions.lsp.status.enabled": "རིམ་སྒྲིག་ནང་ལུ་ལྕོགས་ཅན་བཟོ་ཡོདཔ།",
   "project.settings.extensions.lsp.status.disabled": "རིམ་སྒྲིག་ནང་ལུ་ལྕོགས་མིན་བཟོ་ཡོདཔ།",
@@ -798,7 +798,7 @@ export const dict = {
   "settings.timeline.collapsed.label": "{{activity}} རྡིབ་སོང་",
   "session.new.workspace.search.empty": "མཐུན་སྒྲིག་ལཱ་ཤིང་མེད།",
   "settings.workspaces.description": "ལཱ་གི་ཤིང་ཚུ་བསྐྱར་ཞིབ་འབད་དེ་ ཌིཀསི་ལག་ལེན་འཛིན་སྐྱོང་འཐབ།",
-  "settings.workspaces.empty.description": "OpenCode ནང་གསར་བསྐྲུན་འབད་ཡོད་པའི་ལཱ་ཤིང་ཚུ་ ནཱ་ལུ་འབྱུངམ་ཨིན།",
+  "settings.workspaces.empty.description": "OCH ནང་གསར་བསྐྲུན་འབད་ཡོད་པའི་ལཱ་ཤིང་ཚུ་ ནཱ་ལུ་འབྱུངམ་ཨིན།",
   "settings.workspaces.sessions.filtered.one": "{{count}} ལཱ་ཡུན་",
   "settings.workspaces.sessions.filtered.other": "{{count}} ལཱ་ཡུན་ཚུ་",
   "settings.workspaces.deleteAll.confirm.one":
@@ -851,22 +851,22 @@ export const dict = {
   "voice.captions.hide": "ཡིག་བཀོད་སྦ་བཞག",
   "voice.connecting": "མཐུད་དོ…",
   "voice.you": "ཁྱོད:",
-  "voice.assistant": "OpenCode:",
+  "voice.assistant": "OCH:",
   "voice.failure.unavailable": "སྐད་འབོད་ཀྱི་དོན་ལུ་ སར་བར་འདི་གུ་ OpenAI API ལྡེ་མིག་དགོཔ་ཨིན།",
   "voice.failure.microphone": "འབོད་ནིའི་དོན་ལུ་ སྒྲ་དུང་འཛུལ་སྤྱོད་དགོཔ་ཨིན།",
   "voice.failure.dropped": "སྐད་འབོད་འདི་ མཐུད་ལམ་ཆད་སོང་།",
   "voice.failure.connection": "སྐད་འབོད་མཐུད་མ་ཚུགས།",
-  "desktop.microphoneUsage": "OpenCode གིས་ སྐད་འབོད་ཀྱི་དོན་ལུ་ ཁྱོད་ཀྱི་སྒྲ་དུང་ལག་ལེན་འཐབ་ཨིན།",
+  "desktop.microphoneUsage": "OCH གིས་ སྐད་འབོད་ཀྱི་དོན་ལུ་ ཁྱོད་ཀྱི་སྒྲ་དུང་ལག་ལེན་འཐབ་ཨིན།",
   "desktop.documentsFolderUsage":
-    "OpenCode གིས་ ཁྱོད་ཀྱིས་ཁ་ཕྱེ་མི་ལས་གཞི་དང་ དེ་ནང་གཡོག་བཀོལ་མི་བརྡ་བཀོད་ཚུ་གི་དོན་ལུ་ ཁྱོད་ཀྱི་ Documents སྣོད་འཛིན་ནང་གི་ཡིག་སྣོད་ཚུ་ལག་ལེན་འཐབ་ཨིན།",
+    "OCH གིས་ ཁྱོད་ཀྱིས་ཁ་ཕྱེ་མི་ལས་གཞི་དང་ དེ་ནང་གཡོག་བཀོལ་མི་བརྡ་བཀོད་ཚུ་གི་དོན་ལུ་ ཁྱོད་ཀྱི་ Documents སྣོད་འཛིན་ནང་གི་ཡིག་སྣོད་ཚུ་ལག་ལེན་འཐབ་ཨིན།",
   "desktop.desktopFolderUsage":
-    "OpenCode གིས་ ཁྱོད་ཀྱིས་ཁ་ཕྱེ་མི་ལས་གཞི་དང་ དེ་ནང་གཡོག་བཀོལ་མི་བརྡ་བཀོད་ཚུ་གི་དོན་ལུ་ ཁྱོད་ཀྱི་ Desktop གུ་གི་ཡིག་སྣོད་ཚུ་ལག་ལེན་འཐབ་ཨིན།",
+    "OCH གིས་ ཁྱོད་ཀྱིས་ཁ་ཕྱེ་མི་ལས་གཞི་དང་ དེ་ནང་གཡོག་བཀོལ་མི་བརྡ་བཀོད་ཚུ་གི་དོན་ལུ་ ཁྱོད་ཀྱི་ Desktop གུ་གི་ཡིག་སྣོད་ཚུ་ལག་ལེན་འཐབ་ཨིན།",
   "desktop.downloadsFolderUsage":
-    "OpenCode གིས་ ཁྱོད་ཀྱིས་ཁ་ཕྱེ་མི་ལས་གཞི་དང་ དེ་ནང་གཡོག་བཀོལ་མི་བརྡ་བཀོད་ཚུ་གི་དོན་ལུ་ ཁྱོད་ཀྱི་ Downloads སྣོད་འཛིན་ནང་གི་ཡིག་སྣོད་ཚུ་ལག་ལེན་འཐབ་ཨིན།",
+    "OCH གིས་ ཁྱོད་ཀྱིས་ཁ་ཕྱེ་མི་ལས་གཞི་དང་ དེ་ནང་གཡོག་བཀོལ་མི་བརྡ་བཀོད་ཚུ་གི་དོན་ལུ་ ཁྱོད་ཀྱི་ Downloads སྣོད་འཛིན་ནང་གི་ཡིག་སྣོད་ཚུ་ལག་ལེན་འཐབ་ཨིན།",
   "desktop.networkVolumesUsage":
-    "OpenCode གིས་ ཁྱོད་ཀྱིས་ཁ་ཕྱེ་མི་ལས་གཞི་དང་ དེ་ནང་གཡོག་བཀོལ་མི་བརྡ་བཀོད་ཚུ་གི་དོན་ལུ་ ཡོངས་འབྲེལ་བམ་པོ་གུ་གི་ཡིག་སྣོད་ཚུ་ལག་ལེན་འཐབ་ཨིན།",
+    "OCH གིས་ ཁྱོད་ཀྱིས་ཁ་ཕྱེ་མི་ལས་གཞི་དང་ དེ་ནང་གཡོག་བཀོལ་མི་བརྡ་བཀོད་ཚུ་གི་དོན་ལུ་ ཡོངས་འབྲེལ་བམ་པོ་གུ་གི་ཡིག་སྣོད་ཚུ་ལག་ལེན་འཐབ་ཨིན།",
   "desktop.removableVolumesUsage":
-    "OpenCode གིས་ ཁྱོད་ཀྱིས་ཁ་ཕྱེ་མི་ལས་གཞི་དང་ དེ་ནང་གཡོག་བཀོལ་མི་བརྡ་བཀོད་ཚུ་གི་དོན་ལུ་ བཏོན་བཏུབ་པའི་བམ་པོ་གུ་གི་ཡིག་སྣོད་ཚུ་ལག་ལེན་འཐབ་ཨིན།",
+    "OCH གིས་ ཁྱོད་ཀྱིས་ཁ་ཕྱེ་མི་ལས་གཞི་དང་ དེ་ནང་གཡོག་བཀོལ་མི་བརྡ་བཀོད་ཚུ་གི་དོན་ལུ་ བཏོན་བཏུབ་པའི་བམ་པོ་གུ་གི་ཡིག་སྣོད་ཚུ་ལག་ལེན་འཐབ་ཨིན།",
   "desktop.contextMenu.spellcheck": "ཡིག་སྦྱོར་ཞིབ་དཔྱད།",
   "desktop.contextMenu.spellcheckLanguages": "ཡིག་སྦྱོར་ཞིབ་དཔྱད་སྐད་ཡིག་ཚུ།",
   "session.location.unavailable": "ལཱ་ཡུན་གྱི་ས་གནས་འཐོབ་མི་ཚུགས།",
@@ -908,7 +908,7 @@ export const dict = {
   "palette.group.settings": "སྒྲིག་སྟངས་ཚུ།",
   "palette.session.location": "{{project}} · {{server}}",
   "dialog.provider.title": "མཉམ་བསྡེབ་ཚུ།",
-  "dialog.provider.description": "OpenCode གིས་ལག་ལེན་འཐབ་ཚུགསཔ་སྦེ་ ཞབས་ཏོག་ཚུ་མཐུད།",
+  "dialog.provider.description": "OCH གིས་ལག་ལེན་འཐབ་ཚུགསཔ་སྦེ་ ཞབས་ཏོག་ཚུ་མཐུད།",
   "dialog.provider.group.services": "ཞབས་ཏོག་ཚུ།",
   "dialog.provider.environmentOnly": "མཐའ་འཁོར་རྐྱངམ་ཅིག",
   "dialog.provider.signInRequired": "ནང་བསྐྱོད་དགོ →",
@@ -1120,7 +1120,7 @@ export const dict = {
   "home.sessions.load.timeout": "སར་བར་གྱིས་ལན་སྤྲོད་ནི་ལུ་ དུས་ཚོད་ཧ་ཅང་གིས་ཕུགས་སོང་།",
   "tips.browse.title": "ཁྱོད་ཀྱི་བརའུ་ཟར་ཚད་འཛིན་འབད།",
   "tips.browse.description":
-    "OpenCode གིས་ ཁྱོད་ཀྱི་མཆོང་ལྡེ་དང་ ནང་བསྐྱོད་ རྒྱ་བསྐྱེད་ཚུ་དང་གཅིག་ཁར་ ཁྱོད་ཀྱི་བརའུ་ཟར་ནང་ལཱ་འབད་བཅུག",
+    "OCH གིས་ ཁྱོད་ཀྱི་མཆོང་ལྡེ་དང་ ནང་བསྐྱོད་ རྒྱ་བསྐྱེད་ཚུ་དང་གཅིག་ཁར་ ཁྱོད་ཀྱི་བརའུ་ཟར་ནང་ལཱ་འབད་བཅུག",
   "tips.browse.install": "གཞི་བཙུགས།",
   "tips.hex.title": "ཁྱོད་ཀྱི་སྐད་ལག་ལེན་འཐབ།",
   "tips.hex.description":
@@ -1310,7 +1310,7 @@ export const dict = {
     'སོར་ལྡེ་ཚུ་གིས་ པ་ལག་ཨིན་གྱི་ ཌེཀསི་ཊོཔ་ UI རྐྱངམ་ཅིག་ ཁ་བསྡམསཔ་ཨིན། དེ་གི་སར་བར་ཆ་ཤས་ཁ་བསྡམས་ནིའི་དོན་ལུ་ ཁྱོད་ཀྱི་ སྤྱི་ཁྱབ་ opencode.json ནང་གི་ plugins ལུ་ "-<id>" ཁ་སྐོང་རྐྱབས། ཡང་ན་ དེ་གི་ TUI ཆ་ཤས་ཁ་བསྡམས་ནིའི་དོན་ལུ་ cli.json ནང་གི་ plugins ལུ་ "-" དང་ དེ་གི་ TUI པ་ལག་ཨིན་ ID ཁ་སྐོང་རྐྱབས།',
   "settings.about.copyVersionFailed": "ཐོན་རིམ་འདྲ་བཤུས་འབད་མ་ཚུགས།",
   "settings.about.notices.title": "ཕྱོགས་གསུམ་པའི་བརྡ་དོན་ཚུ།",
-  "settings.about.notices.description": "OpenCode ནང་ འོག་གི་ཐོན་ཁུངས་ཁ་ཕྱེ་ཡོད་པའི་མཉེན་ཆས་ཚུ་ཚུདཔ་ཨིན།",
+  "settings.about.notices.description": "OCH ནང་ འོག་གི་ཐོན་ཁུངས་ཁ་ཕྱེ་ཡོད་པའི་མཉེན་ཆས་ཚུ་ཚུདཔ་ཨིན།",
   "settings.about.notices.license": "ཆོག་ཐམ་ཡིག་ཚིག",
   "settings.about.notices.fonts.title": "Office སྔོན་ལྟ་ནང་གི་ཡིག་གཟུགས་ཚུ།",
   "settings.about.notices.fonts.description":

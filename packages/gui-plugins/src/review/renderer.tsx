@@ -243,7 +243,7 @@ const setup: Plugin.Setup<typeof Review> = (ctx) => {
               <Show
                 when={frame.placement() === "mobile"}
                 fallback={
-                  <div class="flex flex-col h-full overflow-hidden bg-v2-background-bg-base contain-strict">
+                  <div class="flex flex-col h-full overflow-hidden contain-strict">
                     <Show when={model.panelReady()}>
                       <Suspense>
                         <ReviewPanel

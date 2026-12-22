@@ -1,10 +1,11 @@
-import { createEffect, createSignal, onCleanup, untrack } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
 import { useLocation, useNavigate } from "@solidjs/router"
 import { useSettingsSurface } from "@/settings/surface"
 import { useProjectNavigation } from "@/shell/project-navigation"
 import { tabHref, useTabs } from "@/shell/tabs/tabs"
 import {
   INITIAL_TITLEBAR_HISTORY_STATE,
+  selectTitlebarHistory,
   transitionTitlebarHistory,
   type TitlebarHistoryEffect,
   type TitlebarHistoryEvent,
@@ -50,7 +51,10 @@ export function createTitlebarHistory() {
 
   onCleanup(() => dispatch({ type: "disposed" }))
 
+  const available = createMemo(() => selectTitlebarHistory(historyState()))
+
   return {
+    available,
     back: () => {
       if (!projectNavigation() || !settings.active()) return dispatch({ type: "back" })
       const source = settings.route()

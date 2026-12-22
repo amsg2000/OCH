@@ -4,10 +4,10 @@ export default {
   "action.checking": "Vérification…",
   "action.downloading": "Téléchargement…",
   "action.installRestart": "Installer et redémarrer",
-  "action.download": "Télécharger OpenCode",
+  "action.download": "Télécharger OCH",
   "action.installing": "Installation…",
   "toast.latest.title": "Vous êtes à jour",
-  "toast.latest.description": "Vous utilisez la dernière version d'OpenCode.",
+  "toast.latest.description": "Vous utilisez la dernière version d'OCH.",
   "migration.title": "Passer de la version bêta à la version stable",
   "migration.description":
     "Pour le moment, OpenCode Beta passe à OpenCode Stable. Téléchargez la version {{version}}, puis installez OpenCode depuis l’image disque pour continuer à recevoir les mises à jour.",
@@ -33,7 +33,7 @@ export default {
   "action.reloading": "Rechargement…",
   "web.ready.title": "Mise à jour prête",
   "web.ready.message":
-    "Une nouvelle version d’OpenCode est prête. Rechargez pour l’utiliser dans toutes les fenêtres ouvertes.",
+    "Une nouvelle version d’OCH est prête. Rechargez pour l’utiliser dans toutes les fenêtres ouvertes.",
   "web.reload": "Recharger",
   "web.reset.title": "Recharger depuis le serveur",
   "web.reset.description": "Effacer la copie enregistrée de l’application et charger la version actuelle du serveur",

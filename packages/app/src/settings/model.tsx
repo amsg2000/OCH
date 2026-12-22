@@ -199,7 +199,7 @@ const workspacesSchema = Persistence.struct({
 
 const rowItemsSchema = Persistence.array(Schema.Literals(ROW_ITEMS))
 
-// The New navigation experiment. Every field is optional and decodes on its own, so one bad value falls back to its
+// New navigation. Every field is optional and decodes on its own, so one bad value falls back to its
 // default (`DEFAULT_NAVIGATION`) without resetting the rest.
 const navigationSchema = Persistence.struct({
   enabled: Persistence.optional(Schema.Boolean),
@@ -398,14 +398,6 @@ export function recentSessionsAvailable(platform: "web" | "desktop", channel: Im
   return platform === "desktop" && (channel === "local" || channel === "dev")
 }
 
-/**
- * Local and dev builds, and any dev server (`bun dev`, which sets no channel), offer the New navigation experiment, on
- * desktop and web alike: unlike the Recent and Consolidated prototypes it needs nothing desktop-only.
- */
-export function newNavigationAvailable(channel: ImportMetaEnv["VITE_OPENCODE_CHANNEL"], dev = false) {
-  return channel === "local" || channel === "dev" || dev
-}
-
 /** Stored New navigation settings over their defaults, with row actions in their fixed order. */
 export function resolveNavigation(stored: Settings["navigation"]): NavigationSettings {
   const rowActions = stored?.rowActions ?? DEFAULT_NAVIGATION.rowActions
@@ -456,18 +448,21 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
 
     const questionComposer = questionComposerAvailable(import.meta.env.VITE_OPENCODE_CHANNEL)
 
-    // Fixture builds offer it too, so e2e can switch it on. It stays off until switched on.
-    const navigationAvailable =
-      newNavigationAvailable(import.meta.env.VITE_OPENCODE_CHANNEL, import.meta.env.DEV) ||
-      import.meta.env.VITE_OPENCODE_TEST_FIXTURES === "1"
+    const navigationDefaulted = () =>
+      store.navigation?.enabled === undefined && import.meta.env.VITE_OPENCODE_TEST_FIXTURES !== "1"
 
-    const navigation = createMemo(() => resolveNavigation(store.navigation))
+    // Fixture builds keep the plain tabs until a test switches it on.
+    const navigation = createMemo(() => {
+      const resolved = resolveNavigation(store.navigation)
+
+      return { ...resolved, enabled: store.navigation?.enabled ?? navigationDefaulted() }
+    })
 
     const sidebarOrganizeOptions: SidebarOrganize[] = prototypes
       ? ["list", "customize", "recent", "consolidated"]
       : ["list", "customize"]
 
-    const newNavigation = createMemo(() => navigationAvailable && navigation().enabled)
+    const newNavigation = createMemo(() => navigation().enabled)
 
     // While New navigation is on, Tab groups, Organize vertical sidebar and the Inbox layout read as off, here and in
     // `tabGroups` and `tabLayout`, so their readers need no check. Their stored values stay for when it turns off.
@@ -630,8 +625,7 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         setQuestionComposer(value: boolean) {
           setStore("general", "questionComposer", value)
         },
-        newNavigationAvailable: navigationAvailable,
-        /** The New navigation experiment is on: switched on and offered by this build. */
+        /** New navigation is on: the default, unless it was switched off. */
         newNavigation,
         sidebarOrganizeOptions,
         sidebarOrganize,
@@ -663,6 +657,8 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
       navigation: {
         /** Every New navigation setting, defaults filled in. Read the effective switch with `general.newNavigation()`. */
         get: navigation,
+        /** On because it is the default: nobody switched it on or off. */
+        defaulted: navigationDefaulted,
         set(value: Partial<NavigationSettings>) {
           // Whole values per key from a fresh copy, so a list replaces the stored one and never aliases a constant.
           setStore("navigation", (current) => ({ ...current, ...structuredClone(unwrap(value)) }))

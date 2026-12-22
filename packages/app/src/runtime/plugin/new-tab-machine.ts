@@ -16,6 +16,8 @@ export type RegionTabSnapshot = {
   readonly regionActive: string | undefined
   /** The side region is open on screen, after the layout loaded. */
   readonly sideOpen: boolean
+  /** A plugin offers a landing tab for an empty side region, which shows in place of the New tab. */
+  readonly landing: boolean
   readonly panes: Readonly<Record<SessionPane, PaneTabSnapshot>>
 }
 
@@ -35,6 +37,16 @@ export type NewTabsState = {
   readonly session: string
   /** The current session is in an open-and-empty span of the side region, which opened its New tab once. */
   readonly openedEmpty: boolean
+  /**
+   * The New tab the side region opened by itself. A landing tab still replaces it while it shows, since a plugin may
+   * only know that it has one once the session's data loads.
+   */
+  readonly automatic: string | undefined
+  /**
+   * The side region opened empty and has not shown the landing tab yet. A region that loses its last tab while it is open
+   * does not land: that would undo the close.
+   */
+  readonly landable: boolean
   readonly panes: Readonly<Record<SessionPane, PaneNewTabs>>
   /**
    * The pane whose New tab the person just asked for, with + or ⌘T or by opening the side region: it gives the keyboard
@@ -64,8 +76,11 @@ export type NewTabsEvent =
   /** The New tab gave the keyboard to its field. */
   | { readonly type: "focus.taken" }
 
-/** The last New tab of a strip with no tabs closed: the region closes, as closing its last tab does. */
-export type NewTabsEffect = { readonly type: "emptied" }
+export type NewTabsEffect =
+  /** The last New tab of a strip with no tabs closed: the region closes, as closing its last tab does. */
+  | { readonly type: "emptied" }
+  /** The side region opened with no tabs: the plugin's landing tab opens in it. */
+  | { readonly type: "land" }
 
 export type NewTabsTransition = {
   readonly state: NewTabsState
@@ -73,11 +88,20 @@ export type NewTabsTransition = {
 }
 
 export function createNewTabsState(): NewTabsState {
-  return { serial: 0, session: "", openedEmpty: false, panes: emptyPanes(), focus: undefined, snapshot: undefined }
+  return {
+    serial: 0,
+    session: "",
+    openedEmpty: false,
+    automatic: undefined,
+    landable: false,
+    panes: emptyPanes(),
+    focus: undefined,
+    snapshot: undefined,
+  }
 }
 
 export function transitionNewTabs(state: NewTabsState, event: NewTabsEvent): NewTabsTransition {
-  if (event.type === "sync") return { state: sync(state, event.snapshot), effects: [] }
+  if (event.type === "sync") return land(sync(state, event.snapshot), event.snapshot)
 
   if (event.type === "open") return { state: { ...open(state, event.pane), focus: event.pane }, effects: [] }
 
@@ -149,10 +173,19 @@ export function selectHasNewTabs(state: NewTabsState) {
 function sync(state: NewTabsState, snapshot: RegionTabSnapshot): NewTabsState {
   // Another session starts with none, and opens one when it routes into an open, empty side region.
   if (snapshot.session !== state.session) {
-    const reset = { ...state, session: snapshot.session, panes: emptyPanes(), focus: undefined, snapshot }
+    const reset = {
+      ...state,
+      session: snapshot.session,
+      automatic: undefined,
+      landable: snapshot.sideOpen && snapshot.empty,
+      panes: emptyPanes(),
+      focus: undefined,
+      snapshot,
+    }
+
     const openedEmpty = snapshot.sideOpen && snapshot.empty
 
-    return openedEmpty ? open({ ...reset, openedEmpty }, "side") : { ...reset, openedEmpty }
+    return openedEmpty ? openAutomatic({ ...reset, openedEmpty }) : { ...reset, openedEmpty }
   }
 
   const previous = state.snapshot
@@ -180,6 +213,7 @@ function sync(state: NewTabsState, snapshot: RegionTabSnapshot): NewTabsState {
 
   const synced: NewTabsState = {
     ...state,
+    landable: snapshot.sideOpen && snapshot.empty && (!previous?.sideOpen || state.landable),
     panes: changed ? panes : state.panes,
     snapshot: previous && sameSnapshot(previous, snapshot) ? previous : snapshot,
   }
@@ -191,7 +225,7 @@ function sync(state: NewTabsState, snapshot: RegionTabSnapshot): NewTabsState {
 
   const opening =
     opened && selectShownNewTab(synced, "side", snapshot.panes.side.active) === undefined
-      ? open({ ...synced, openedEmpty: true }, "side")
+      ? openAutomatic({ ...synced, openedEmpty: true })
       : { ...synced, openedEmpty: want }
 
   // A request whose pane shows a tab rather than a New tab is over: the person opened the region onto a tab, or picked
@@ -208,6 +242,7 @@ function sync(state: NewTabsState, snapshot: RegionTabSnapshot): NewTabsState {
   if (
     result.panes === state.panes &&
     result.openedEmpty === state.openedEmpty &&
+    result.landable === state.landable &&
     result.focus === state.focus &&
     result.snapshot === previous
   )
@@ -235,6 +270,27 @@ function replacedBy(
     (before.active === undefined || next.keys.includes(before.active)) &&
     (regionActive === undefined || listed.has(regionActive))
   )
+}
+
+/** Swaps the New tab the side region opened by itself for the plugin's landing tab, once one is offered. */
+function land(state: NewTabsState, snapshot: RegionTabSnapshot): NewTabsTransition {
+  if (
+    !snapshot.landing ||
+    !state.landable ||
+    !snapshot.empty ||
+    state.automatic === undefined ||
+    selectShownNewTab(state, "side", snapshot.panes.side.active) !== state.automatic
+  )
+    return { state, effects: [] }
+
+  // The landing tab selects itself, which replaces the New tab it shows over.
+  return { state: { ...state, automatic: undefined, landable: false }, effects: [{ type: "land" }] }
+}
+
+function openAutomatic(state: NewTabsState): NewTabsState {
+  const next = open(state, "side")
+
+  return { ...next, automatic: next.panes.side.chosen }
 }
 
 function open(state: NewTabsState, pane: SessionPane): NewTabsState {
@@ -266,6 +322,7 @@ function sameSnapshot(a: RegionTabSnapshot, b: RegionTabSnapshot) {
     a.empty === b.empty &&
     a.regionActive === b.regionActive &&
     a.sideOpen === b.sideOpen &&
+    a.landing === b.landing &&
     SESSION_PANES.every(
       (pane) =>
         a.panes[pane].active === b.panes[pane].active &&

@@ -413,7 +413,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const NewTabRecent = lazy(() => import("./new-tab").then((module) => ({ default: module.NewTabRecent })))
   onCleanup(onIdle(() => void NewTabBar.preload()))
 
-  const openable = (session: SessionRef) => !!model()?.available(session) && !!model()?.openable(session)
+  const openable = (session: SessionRef) =>
+    !!ctx.stores.preferences.value.enabled && !!model()?.available(session) && !!model()?.openable(session)
 
   // The page's tab opens in this New tab's pane and replaces the New tab.
   const opener = (input: { session: SessionRef; target(plugin: string): void }) => (url: string) => {
@@ -464,6 +465,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     match: (link) =>
       link.origin === undefined &&
       /^https?:\/\//i.test(link.href) &&
+      !!ctx.stores.preferences.value.enabled &&
       ctx.stores.preferences.value.links &&
       !!link.session &&
       !!model()?.available(link.session),
@@ -482,7 +484,16 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     get entries() {
       return [
-        { id: "settings-browser-links", title: ctx.t("settings.links.title"), keywords: "links open system default browser opencode's browser web shift click" },
+        {
+          id: "settings-browser-enabled",
+          title: ctx.t("settings.enabled.title"),
+          keywords: "browser on off enable disable show hide new tab",
+        },
+        {
+          id: "settings-browser-links",
+          title: ctx.t("settings.links.title"),
+          keywords: "links open system default browser opencode's browser web shift click",
+        },
         {
           id: "settings-browser-agent-pages",
           title: ctx.t("settings.agentPages.title"),

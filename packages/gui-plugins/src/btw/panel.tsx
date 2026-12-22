@@ -102,7 +102,7 @@ export default function SessionBtwPanel(props: { btw: BtwModel; session: Mounted
   const answerMeta = createMemo(() => [agentLabel(), modelLabel(), durationLabel()].filter(Boolean).join(" \u00B7 "))
 
   return (
-    <div class="flex h-full min-h-0 flex-col bg-v2-background-bg-base" data-slot="session-btw-panel">
+    <div class="flex h-full min-h-0 flex-col" data-slot="session-btw-panel">
       <div class="min-h-0 flex-1 overflow-y-auto" data-scrollable>
         <div class="min-w-0 w-full max-w-full px-4 pt-6 pb-8 md:max-w-session md:mx-auto md:px-6">
           <div data-component="user-message">

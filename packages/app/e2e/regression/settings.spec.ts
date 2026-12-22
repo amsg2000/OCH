@@ -123,13 +123,13 @@ test("Herdr settings stay visible while the server capability loads", async ({ p
   try {
     await flags.arrived
     await expect(page.getByRole("heading", { name: "Herdr settings", exact: true })).toBeVisible()
-    await expect(page.getByRole("button", { name: "Planning", exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Plan", exact: true })).toBeVisible()
     await expect(page.getByText("Herdr is unavailable on this server.")).toBeHidden()
   } finally {
     flags.release()
   }
 
-  await expect(page.getByRole("button", { name: "Programming", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Build", exact: true })).toBeVisible()
 })
 
 test("saved Herdr settings stay in navigation when the active server flag is off", async ({ page }) => {

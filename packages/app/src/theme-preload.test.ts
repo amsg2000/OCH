@@ -4,6 +4,7 @@ const src = await Bun.file(new URL("../public/oc-theme-preload.js", import.meta.
 
 const run = () => Function(src)()
 
+// SAFETY: the preload script reads only `matches`.
 const setSystemDark = (matches: boolean) =>
   Object.defineProperty(window, "matchMedia", {
     value: () => ({ matches }) as MediaQueryList,
@@ -21,10 +22,10 @@ beforeEach(() => {
 
 describe("theme preload", () => {
   test.each([
-    { stored: undefined, systemDark: false, scheme: "light", background: "#fafafa" },
-    { stored: "dark", systemDark: false, scheme: "dark", background: "#080808" },
-    { stored: "light", systemDark: true, scheme: "light", background: "#fafafa" },
-    { stored: "system", systemDark: true, scheme: "dark", background: "#080808" },
+    { stored: undefined, systemDark: false, scheme: "light", background: "#f7f9fc" },
+    { stored: "dark", systemDark: false, scheme: "dark", background: "#070910" },
+    { stored: "light", systemDark: true, scheme: "light", background: "#f7f9fc" },
+    { stored: "system", systemDark: true, scheme: "dark", background: "#070910" },
   ])(
     "paints the default theme in $scheme for stored scheme $stored (system dark: $systemDark)",
     ({ stored, systemDark, scheme, background }) => {

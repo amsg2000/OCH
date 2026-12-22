@@ -4,10 +4,10 @@ export default {
   "action.checking": "Tekshirilmoqda…",
   "action.downloading": "Yuklab olinmoqda…",
   "action.installRestart": "O'rnating va qayta ishga tushiring",
-  "action.download": "OpenCode-ni yuklab olish",
+  "action.download": "OCH-ni yuklab olish",
   "action.installing": "Oʻrnatilmoqda…",
   "toast.latest.title": "Siz yangilangansiz",
-  "toast.latest.description": "Siz OpenCode oxirgi versiyasini ishga tushiryapsiz.",
+  "toast.latest.description": "Siz OCH oxirgi versiyasini ishga tushiryapsiz.",
   "migration.title": "Beta-dan Stable-ga o‘tish",
   "migration.description":
     "Hozircha OpenCode Beta OpenCode Stable-ga o‘tmoqda. Yangilanishlarni olishda davom etish uchun {{version}} versiyasini yuklab oling, so‘ng OpenCode-ni disk tasviridan o‘rnating.",
@@ -32,8 +32,7 @@ export default {
   "action.reload": "Yangilash uchun qayta yuklash",
   "action.reloading": "Qayta yuklanmoqda…",
   "web.ready.title": "Yangilanish tayyor",
-  "web.ready.message":
-    "OpenCode’ning yangi versiyasi tayyor. Uni barcha ochiq oynalarda ishlatish uchun qayta yuklang.",
+  "web.ready.message": "OCH’ning yangi versiyasi tayyor. Uni barcha ochiq oynalarda ishlatish uchun qayta yuklang.",
   "web.reload": "Qayta yuklash",
   "web.reset.title": "Serverdan qayta yuklash",
   "web.reset.description": "Ilovaning saqlangan nusxasini tozalash va serverning joriy versiyasini yuklash",

@@ -79,7 +79,7 @@ export const DEFAULT_ROW_LAYOUT: RowLayout = {
 
 /** Persisted under `settings.v3` → `navigation`. Read with `settings.navigation.get()`, write with `.set(partial)`. */
 export type NavigationSettings = {
-  /** The experiment switch. Read the effective value with `settings.general.newNavigation()`. */
+  /** On unless switched off in Settings. Read the effective value with `settings.general.newNavigation()`. */
   enabled: boolean
   /** First-enable seeding (`seedNavigation`) has run. It never runs again. */
   seeded: boolean
@@ -101,16 +101,19 @@ export type NavigationSettings = {
   autoArchive: AutoArchive
 }
 
-/** What a never-seeded store reads as. Seeding replaces mode and the rest from the current layout on first enable. */
+/**
+ * What a store that never chose reads as: the app's default sidebar, sessions under their projects. Switching it on by
+ * hand after switching it off unseeded seeds mode and the rest from the layout in use then.
+ */
 export const DEFAULT_NAVIGATION: NavigationSettings = {
-  enabled: false,
+  enabled: true,
   seeded: false,
   mode: "sessions",
   tabPosition: "side",
-  groupBy: "none",
+  groupBy: "project",
   rowDetails: "compact",
-  show: "week",
-  rowActions: ["archive"],
+  show: "10",
+  rowActions: [],
   subagents: false,
   archived: false,
   runningAtBottom: false,

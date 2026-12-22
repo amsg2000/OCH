@@ -74,7 +74,7 @@ function knownThemes() {
 
 const names = new Map(
   Object.entries({
-    "oc-2": "OpenCode",
+    "oc-2": "OCH",
     alabaster: "Alabaster",
     amoled: "AMOLED",
     aura: "Aura",
@@ -197,7 +197,7 @@ function getThemeCss(theme: DesktopTheme, mode: ResolvedMode) {
   const v2Tokens = resolveThemeVariantV2(variant, isDark)
   const css = themeToCss(tokens)
   const v2 = themeV2ToCss(v2Tokens)
-  const rootBg = resolveRootHex(v2Tokens, "v2-background-bg-deep", isDark ? "#080808" : "#fafafa")
+  const rootBg = resolveRootHex(v2Tokens, "v2-background-bg-deep", isDark ? "#070910" : "#f7f9fc")
 
   const fullCss = `:root {
   color-scheme: ${mode};

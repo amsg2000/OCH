@@ -237,6 +237,17 @@ function setup() {
       element.value = option.value
       element.dispatchEvent(new Event("change", { bubbles: true }))
     },
+    chosen: (label: string) =>
+      [...select(label).querySelectorAll("option")].find((option) => option.selected)?.textContent,
+    toggle: (label: string) => {
+      const input = [...container.querySelectorAll<HTMLElement>('[role="switch"], input[type="checkbox"]')].find(
+        (item) => (item.closest("[data-component]") ?? item.parentElement)?.textContent?.includes(label),
+      )
+
+      if (!input) throw new Error(`switch not found: ${label}`)
+
+      input.click()
+    },
     warning: () => container.querySelector('[role="status"]')?.textContent,
     saved: () => settings.herdr.get("local"),
     clickText: (text: string) => click((button) => button.textContent?.trim() === text),
@@ -313,7 +324,48 @@ const translatorField = "Translation model"
 
 const automatic = "Free OpenCode models (automatic)"
 
-const translatorWarning = "Each translation sends the file to this model and may cost money or count toward your plan."
+const translatorWarning =
+  "Each translation sends the file or message to this model and may cost money or count toward your plan."
+
+describe("Herdr Settings message relay", () => {
+  const relay = "Send my messages to the workers"
+  const mainWorker = "Main worker"
+
+  const team = (view: ReturnType<typeof setup>) => {
+    view.settings.herdr.set("local", "planning", () => ({
+      workers: [
+        { id: "one", engine: "opencode" },
+        { id: "two", engine: "claude" },
+        { id: "three", engine: "codex" },
+        { id: "four", engine: "custom", cliID: "other" },
+        { id: "five", engine: "codex", disabled: true },
+      ],
+    }))
+  }
+
+  test("goes to the first CLI worker until the user picks one that can take messages", () => {
+    const view = setup()
+    team(view)
+
+    expect(view.ungrouped(mainWorker)).toEqual(["Worker (@one)", "Worker (@two)", "Worker (@three)"])
+    expect(view.chosen(mainWorker)).toBe("Worker (@two)")
+
+    view.choose(mainWorker, "Worker (@three)")
+
+    expect(view.saved()?.planning?.lead).toBe("three")
+    expect(view.chosen(mainWorker)).toBe("Worker (@three)")
+  })
+
+  test("turning it off leaves the messages to the coordinator", () => {
+    const view = setup()
+    team(view)
+
+    view.toggle(relay)
+
+    expect(view.saved()?.planning?.relay).toBe(false)
+    expect(() => view.ungrouped(mainWorker)).toThrow()
+  })
+})
 
 describe("Herdr Settings translation model", () => {
   test("lists every connected provider's models, and starts with the free ones chosen automatically", () => {
@@ -700,7 +752,7 @@ describe("Herdr Settings import that ends after its owner was left", () => {
   const leave = {
     server: (_view: ReturnType<typeof setup>) => void setServerKey("other"),
     team: (view: ReturnType<typeof setup>) => {
-      view.clickText("Programming")
+      view.clickText("Build")
       view.openWorker("One")
     },
     worker: (view: ReturnType<typeof setup>) => view.openWorker("Two"),
@@ -763,7 +815,7 @@ describe("Herdr Settings import that ends after its owner was left", () => {
     fields.view.settings.herdr.set("local", "programming", () => team("coordinator", { rules: "Other" }))
 
     await fields.importRules("New")
-    fields.view.clickText("Programming")
+    fields.view.clickText("Build")
 
     expect(fields.asks()).toBe(false)
     expect(fields.view.saved()?.programming).toEqual(team("coordinator", { rules: "Other" }))
@@ -800,7 +852,7 @@ describe("Herdr Settings Claude auto mode", () => {
   test("is off until the user turns it on, and turning it off removes it", () => {
     const view = setup()
     view.settings.herdr.set("local", "programming", () => team("claude"))
-    view.clickText("Programming")
+    view.clickText("Build")
     view.openWorker("One")
 
     expect(toggle()?.checked).toBe(false)
@@ -817,7 +869,7 @@ describe("Herdr Settings Claude auto mode", () => {
     expect(toggle()).toBeNull()
 
     view.settings.herdr.set("local", "programming", () => team("codex"))
-    view.clickText("Programming")
+    view.clickText("Build")
     view.openWorker("One")
     expect(toggle()).toBeNull()
   })

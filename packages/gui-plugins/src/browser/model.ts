@@ -354,7 +354,7 @@ export function createModel(ctx: SetupContext<typeof definition>) {
   // window that is neither hidden nor minimized.
   const presentation = (drive: Drive) => ({
     sessionKey: drive.ref.key,
-    enabled: ctx.stores.preferences.value.agentPages !== false,
+    enabled: !!ctx.stores.preferences.value.enabled && ctx.stores.preferences.value.agentPages !== false,
     onScreen: sessions.current()?.key === drive.ref.key && document.visibilityState === "visible",
     room: !layout.narrow() && builtinContext(ctx).layout.fitsSide(),
     opened: layout.side.opened(drive.ref),

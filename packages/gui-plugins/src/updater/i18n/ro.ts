@@ -4,10 +4,10 @@ export default {
   "action.checking": "Se verifică…",
   "action.downloading": "Se descarcă…",
   "action.installRestart": "Instalează și repornește",
-  "action.download": "Descarcă OpenCode",
+  "action.download": "Descarcă OCH",
   "action.installing": "Se instalează…",
   "toast.latest.title": "Ești la zi",
-  "toast.latest.description": "Folosești cea mai recentă versiune OpenCode.",
+  "toast.latest.description": "Folosești cea mai recentă versiune OCH.",
   "migration.title": "Treci de la Beta la Stabil",
   "migration.description":
     "Deocamdată, OpenCode Beta trece la OpenCode Stabil. Descarcă versiunea {{version}}, apoi instalează OpenCode din imaginea de disc pentru a continua să primești actualizări.",
@@ -33,7 +33,7 @@ export default {
   "action.reloading": "Se reîncarcă…",
   "web.ready.title": "Actualizare pregătită",
   "web.ready.message":
-    "O versiune nouă de OpenCode este pregătită. Reîncarcă pentru a o folosi în toate ferestrele deschise.",
+    "O versiune nouă de OCH este pregătită. Reîncarcă pentru a o folosi în toate ferestrele deschise.",
   "web.reload": "Reîncarcă",
   "web.reset.title": "Reîncarcă de pe server",
   "web.reset.description": "Șterge copia salvată a aplicației și încarcă versiunea curentă de pe server",

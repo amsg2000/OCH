@@ -444,21 +444,6 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           if (selected) model.set({ providerID: selected.provider.id, modelID: selected.id })
         })
       },
-      move(direction: 1 | -1) {
-        const items = list()
-
-        if (items.length === 0) return
-
-        let next = items.findIndex((item) => item.name === agent.current()?.name) + direction
-
-        if (next < 0) next = items.length - 1
-
-        if (next >= items.length) next = 0
-        const item = items[next]
-
-        if (!item) return
-        agent.set(item.name)
-      },
     }
 
     // The chosen model, kept even when the catalog no longer offers it.

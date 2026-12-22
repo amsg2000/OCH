@@ -61,6 +61,9 @@ import {
 
 export type SessionTab = typeof TabStorage.Session.Type
 
+/** The app's own full screens, each at `/<name>`. */
+export type AppScreen = "automations" | "projects" | "library"
+
 export type DraftTab = typeof TabStorage.Draft.Type
 
 export type Tab = typeof TabStorage.Tab.Type
@@ -961,8 +964,9 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
 
         navigate("/")
       },
-      toggleAutomations(input: { automations: boolean; current?: Tab }) {
-        if (input.automations) {
+      /** Opens one of the app's own screens, or from that screen returns to the last tab. */
+      toggleScreen(input: { screen: AppScreen; open: boolean; current?: Tab }) {
+        if (input.open) {
           const tab = visibleTabs().find((tab) => tabKey(tab) === recentKey())
 
           if (tab) {
@@ -980,7 +984,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
           setRecentKey(tabKey(input.current))
         }
 
-        navigate("/automations")
+        navigate(`/${input.screen}`)
       },
       state<T>(tab: Tab, name: string, init: () => T) {
         return memory.ensure(tabKey(tab), name, init)

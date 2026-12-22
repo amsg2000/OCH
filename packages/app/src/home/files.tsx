@@ -210,7 +210,7 @@ export function HomeFiles(props: { home: Pick<HomeController, "server" | "projec
         {(conn) => (
           <section
             data-slot="home-files"
-            class="flex min-w-0 flex-col gap-2 pb-16 text-[13px] leading-[var(--line-height-base)] text-v2-text-text-base"
+            class="flex min-w-0 flex-col gap-2 pt-8 pb-16 text-[13px] leading-[var(--line-height-base)] text-v2-text-text-base"
           >
             <div class="flex h-7 items-center justify-between gap-2 px-2">
               <h2 class="text-v2-text-text-muted [font-weight:530]">{language.t("herdr.project.files")}</h2>

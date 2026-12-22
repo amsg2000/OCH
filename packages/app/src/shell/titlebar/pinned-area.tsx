@@ -366,7 +366,7 @@ function PinnedGroupView(props: { group: PinGroup; orientation: Orientation }) {
       data-group-color={props.group.color}
       aria-expanded={open()}
       aria-label={props.group.name}
-      class="flex shrink-0 items-center rounded-[6px] focus-visible:-outline-offset-2"
+      class="flex shrink-0 items-center rounded-[var(--glass-radius-row)] focus-visible:-outline-offset-2"
       classList={{
         "size-7 justify-center hover:bg-v2-overlay-simple-overlay-hover": props.orientation === "horizontal",
         "group/toggle h-7 w-full gap-2 ps-2 pe-8 text-start group-hover/row:bg-v2-overlay-simple-overlay-hover":

@@ -312,16 +312,69 @@ test("Show limits each project group, and All lifts the limit", async ({ page })
   await expect(rows).toHaveCount(7)
 })
 
-test("Sessions search lives on All sessions, which opens Home with its search field focused", async ({ page }) => {
-  await mockWorkspace(page, { name: "NavHomeSearch", sessions: dated, seed: sessionsMode() })
+test("the sidebar menu opens search, the app's screens and settings, and Back returns", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "NavMenu",
+    sessions: dated,
+    flags: { herdr: true },
+    seed: sessionsMode(),
+  })
+  await page.goto(sessionHref(a.id))
+  await expectSessionTitle(page, a.title)
+  const sidebar = page.locator('[data-slot="vertical-tabs-sidebar"]')
+  const back = sidebar.getByRole("button", { name: "Navigate back", exact: true })
+  const forward = sidebar.getByRole("button", { name: "Navigate forward", exact: true })
+  await expect(forward).toBeDisabled()
+
+  await sidebar.getByRole("button", { name: "Search sessions", exact: true }).click()
+  const search = page.getByRole("dialog")
+  await expect(search.getByRole("combobox")).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(search).toHaveCount(0)
+
+  await sidebar.getByRole("button", { name: "Projects", exact: true }).click()
+  await expect(page).toHaveURL(/\/projects$/)
+  await expect(page.locator('[data-slot="project-card"]').getByText("NavMenu", { exact: true })).toBeVisible()
+
+  await sidebar.getByRole("button", { name: "Your library", exact: true }).click()
+  await expect(page).toHaveURL(/\/library$/)
+  await expect(page.locator('[data-action="library-project"]')).toContainText("NavMenu")
+
+  await back.click()
+  await expect(page).toHaveURL(/\/projects$/)
+  await expect(forward).toBeEnabled()
+
+  await sidebar.getByRole("button", { name: "More", exact: true }).click()
+  await page.getByRole("menuitem", { name: "All sessions", exact: true }).click()
+  await expect(page.locator('[data-slot="home-session-search-field"] input')).toBeVisible()
+
+  await sidebar.getByRole("button", { name: /^Account and settings/ }).click()
+  await page.getByRole("menuitem", { name: "Appearance", exact: true }).click()
+  await expect(
+    page.getByTestId("settings-screen").getByRole("tab", { name: "Appearance", exact: true }),
+  ).toHaveAttribute("aria-selected", "true")
+})
+
+test("a row's options button opens the row's menu, and a project's plus starts a session there", async ({ page }) => {
+  const seed = sessionsMode()
+  await mockWorkspace(page, {
+    name: "NavRowMenu",
+    sessions: dated,
+    seed: { settings: { ...seed.settings, navigation: { ...seed.settings.navigation, groupBy: "project" } } },
+  })
   await page.goto(sessionHref(a.id))
   await expectSessionTitle(page, a.title)
   const list = page.locator('[data-component="navigation-list"]')
-  await expect(list.locator('[data-action="navigation-search"]')).toHaveCount(0)
+  // The open session keeps its button without a pointer on it.
+  await list.locator('[data-selected] [data-action="navigation-row-menu"]').click()
+  await expect(page.getByRole("menuitem", { name: "Rename", exact: true })).toBeVisible()
+  await page.keyboard.press("Escape")
 
-  await page.locator('[data-action="vertical-tabs-home"]').filter({ hasText: "All sessions" }).click()
-  await expect(page.locator('[data-slot="home-session-search-field"] input')).toBeFocused()
-  // Home picks the project from the search field instead of its project column.
-  await expect(page.getByRole("button", { name: "Projects", exact: true })).toBeVisible()
-  await expect(page.locator('[data-component="home-project-row"]')).toHaveCount(0)
+  const heading = list.locator('[data-section^="project:"]')
+  await heading.getByText("NavRowMenu", { exact: true }).hover()
+  await heading.locator('[data-action="navigation-project-new-session"]').click()
+  await expect(page).toHaveURL(/draft/)
+  await expect(page.locator('[data-component="new-session"] [data-action="prompt-project"]')).toContainText(
+    "NavRowMenu",
+  )
 })

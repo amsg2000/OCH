@@ -12,12 +12,13 @@
   display: inline-flex;
   flex-direction: row;
   align-items: center;
-  padding: 4px 6px;
+  padding: 5px 8px;
   gap: 4px;
 
-  background: var(--v2-background-bg-layer-01);
-  box-shadow: var(--v2-elevation-floating);
-  border-radius: 4px;
+  background: var(--glass-floating);
+  backdrop-filter: var(--glass-filter);
+  box-shadow: var(--glass-shadow-floating);
+  border-radius: 8px;
 
   font-style: normal;
   font-weight: 530;

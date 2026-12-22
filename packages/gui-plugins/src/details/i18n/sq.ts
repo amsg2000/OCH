@@ -35,13 +35,13 @@ export default {
   "move.recovery.remove": "Fshi pemën e punës",
   "mcp.manage": "Menaxho serverët MCP",
   timedOut: "Serveri vonoi shumë të përgjigjej",
-  "setup.mcp": "Shto një server me OpenCode",
+  "setup.mcp": "Shto një server me OCH",
   "setup.mcp.prompt":
     "Më ndihmo të shtoj një server MCP në konfigurimin tim global të OpenCode. Më pyet cilin shërbim dua të lidh, pastaj konfiguroje dhe kontrollo që lidhet.",
-  "setup.plugins": "Shto një shtojcë me OpenCode",
+  "setup.plugins": "Shto një shtojcë me OCH",
   "setup.plugins.prompt":
     "Më ndihmo të shtoj një shtojcë në konfigurimin tim global të OpenCode. Më pyet çfarë dua të bëjë, sugjero një shtojcë, pastaj shtoje.",
-  "setup.skills": "Aftësi e re me OpenCode",
+  "setup.skills": "Aftësi e re me OCH",
   "setup.skills.prompt":
     "Më ndihmo të shkruaj një aftësi të re OpenCode në konfigurimin tim global. Më pyet çfarë duhet të të mësojë, pastaj shkruaj SKILL.md-në e saj.",
   changesFailed: "Ndryshimet nuk mund të ngarkoheshin",

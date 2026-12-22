@@ -25,6 +25,8 @@ export function settingsSearchIndex(input: {
   linux: boolean
   browser: boolean
   mobile: boolean
+  /** New navigation's mode while it is on, which decides the rows its section shows. */
+  navigation?: "tabs" | "sessions"
   translate: ReturnType<typeof useLanguage>["t"]
   plugins?: readonly SettingsSearchPlugin[]
 }) {
@@ -100,6 +102,14 @@ export function settingsSearchIndex(input: {
     if (entry.available === "browser" && !input.browser) return
 
     if (entry.available === "mobile" && !input.mobile) return
+
+    if (entry.available === "navigation" && !input.navigation) return
+
+    if (entry.available === "navigation-off" && input.navigation) return
+
+    if (entry.available === "navigation-tabs" && input.navigation !== "tabs") return
+
+    if (entry.available === "navigation-sessions" && input.navigation !== "sessions") return
     add(entry, { type: "root", tab: entry.tab, target: entry.target }, "")
   })
   plugins.forEach((item) => {

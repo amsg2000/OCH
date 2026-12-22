@@ -122,6 +122,14 @@ export function transitionTitlebarHistory(
   return { state: push(state, current, max), effects }
 }
 
+/** Whether Back and Forward have a visit to go to, counting a traversal still under way as done. */
+export function selectTitlebarHistory(state: TitlebarHistoryState) {
+  if (state.status === "disposed") return { back: false, forward: false }
+  const cursor = state.status === "traversing" ? state.targetIndex : state.index
+
+  return { back: cursor > 0, forward: cursor < state.stack.length - 1 }
+}
+
 type Live = Exclude<TitlebarHistoryState, { status: "disposed" }>
 
 function idle(state: Live, stack: readonly HistoryLocation[], index: number): TitlebarHistoryState {

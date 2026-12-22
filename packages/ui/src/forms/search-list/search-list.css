@@ -11,8 +11,8 @@
 }
 
 [data-component="search-list"] {
-  /* Sticky headers and the top fade paint this, so rows scroll under an opaque band. */
-  --search-list-surface: var(--v2-background-bg-base);
+  /* Sticky headers and the top fade paint this over the rows that scroll under them. */
+  --search-list-surface: var(--glass-bar);
 
   display: flex;
   min-height: 0;
@@ -27,8 +27,8 @@
       width: 100%;
       height: 36px;
       padding-inline-end: 12px;
-      border-radius: 6px;
-      background: color-mix(in srgb, var(--v2-background-bg-layer-02) 60%, transparent);
+      border-radius: var(--glass-radius-control);
+      background: var(--v2-overlay-simple-overlay-hover);
       box-shadow: none;
       transition:
         background-color 120ms ease-in-out,
@@ -36,7 +36,7 @@
     }
 
     [data-component="text-input-v2"]:where(:hover, :focus-within):not([data-disabled], [data-invalid]) {
-      background: var(--v2-background-bg-layer-02);
+      background: var(--v2-overlay-simple-overlay-pressed);
       box-shadow: none;
     }
 
@@ -144,6 +144,7 @@
     margin-inline: -6px;
     padding-inline: 18px;
     background: var(--search-list-surface);
+    backdrop-filter: var(--glass-filter-bar);
     color: var(--v2-text-text-muted);
     font-size: 13px;
     font-weight: 440;
@@ -212,8 +213,6 @@
   }
 
   &[data-popover] {
-    --search-list-surface: var(--v2-background-bg-layer-01);
-
     position: relative;
     flex: none;
 
@@ -224,9 +223,10 @@
       z-index: 12;
       max-height: min(45vh, 480px);
       overflow: hidden;
-      border-radius: 8px;
-      background: var(--search-list-surface);
-      box-shadow: var(--v2-elevation-floating);
+      border-radius: var(--glass-radius-floating);
+      background: var(--glass-dialog);
+      backdrop-filter: var(--glass-filter);
+      box-shadow: var(--glass-shadow-floating);
     }
 
     [data-slot="search-list-body"] > [data-component="menu-scroll"],

@@ -10,9 +10,10 @@
   padding-inline: 10px;
   /* The elevation draws the hairline; a second border would double it. */
   border: 0.5px solid transparent;
-  border-radius: 8px;
-  background: var(--v2-background-bg-base);
-  box-shadow: var(--v2-elevation-raised);
+  border-radius: var(--glass-radius-control);
+  background: var(--glass-floating);
+  backdrop-filter: var(--glass-filter-bar);
+  box-shadow: var(--glass-shadow-raised);
   font-size: 13px;
   font-weight: 440;
   line-height: var(--line-height-compact);
@@ -20,10 +21,6 @@
   white-space: nowrap;
   color: var(--v2-text-text-base);
   outline: none;
-
-  [data-color-scheme="dark"] & {
-    background: var(--v2-background-bg-layer-01);
-  }
 
   &:focus-visible {
     outline: 2px solid var(--v2-border-border-focus);
@@ -69,9 +66,10 @@
 [data-composer-pill-panel] {
   max-width: calc(100vw - 56px);
   border: 0.5px solid transparent;
-  border-radius: 10px;
-  background: var(--v2-background-bg-layer-01);
-  box-shadow: var(--v2-elevation-floating);
+  border-radius: var(--glass-radius-floating);
+  background: var(--glass-floating);
+  backdrop-filter: var(--glass-filter);
+  box-shadow: var(--glass-shadow-floating);
   outline: none;
   transform-origin: var(--kb-popover-content-transform-origin);
   animation: composer-pill-panel-in 150ms ease-out;

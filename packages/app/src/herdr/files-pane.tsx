@@ -3,6 +3,7 @@ import type { SessionRef } from "@opencode/plugin/gui"
 import { createSignal, onCleanup, onMount, Show } from "solid-js"
 import { createArtifactReader, useArtifactTranslate } from "@/herdr/artifact-viewer"
 import { herdrProjectDirectory } from "@/herdr/session"
+import { publishHerdrWorkflow, registerHerdrPoller, subscribeHerdrWorkflow } from "@/herdr/workflow-feed"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { useServer } from "@/runtime/server/current"
@@ -20,6 +21,7 @@ export default function HerdrFilesPane(props: { session: Pick<SessionRef, "key" 
 
 function SessionFiles(props: { sessionID: string }) {
   const server = useServerSDK()
+  const currentServer = useServer()
   const language = useLanguage()
   const [workflow, setWorkflow] = createSignal<HerdrWorkflowResponse>()
   const [failed, setFailed] = createSignal(false)
@@ -27,6 +29,13 @@ function SessionFiles(props: { sessionID: string }) {
   // One load at a time: the next starts POLL_MS after the previous answered. A failed one keeps the last files.
   onMount(() => {
     const closed = new AbortController()
+    const unregister = registerHerdrPoller(currentServer.key, props.sessionID)
+
+    const unsubscribe = subscribeHerdrWorkflow(currentServer.key, props.sessionID, (next) => {
+      setWorkflow(next)
+      setFailed(false)
+    })
+
     let timer: ReturnType<typeof setTimeout> | undefined
 
     const load = async () => {
@@ -36,7 +45,10 @@ function SessionFiles(props: { sessionID: string }) {
 
       if (closed.signal.aborted) return
 
-      if (result) setWorkflow(result)
+      if (result) {
+        setWorkflow(result)
+        publishHerdrWorkflow(currentServer.key, props.sessionID, result)
+      }
 
       setFailed(!result)
       timer = setTimeout(() => void load(), POLL_MS)
@@ -46,6 +58,8 @@ function SessionFiles(props: { sessionID: string }) {
     onCleanup(() => {
       clearTimeout(timer)
       closed.abort()
+      unsubscribe()
+      unregister()
     })
   })
 

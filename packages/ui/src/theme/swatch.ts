@@ -254,8 +254,8 @@ export const BUNDLED_THEME_SWATCHES = {
     light: { sidebar: "#dcdfe5", stage: "#eceff4", surface: "#d4d7de", primary: "#5e81ac", accent: "#bf616a" },
   },
   "oc-2": {
-    dark: { sidebar: "#161616", stage: "#242424", surface: "#2e2e2e", primary: "#e4e5e9", accent: "#3b5cf6" },
-    light: { sidebar: "#f2f2f2", stage: "#ffffff", surface: "#eeeeee", primary: "#034cff", accent: "#171717" },
+    dark: { sidebar: "#12151e", stage: "#1d222e", surface: "#272d3b", primary: "#e4e5e9", accent: "#3b5cf6" },
+    light: { sidebar: "#eef1f7", stage: "#ffffff", surface: "#e8ecf4", primary: "#034cff", accent: "#171717" },
   },
   "one-dark": {
     dark: { sidebar: "#282c34", stage: "#32363e", surface: "#393e46", primary: "#61afef", accent: "#56b6c2" },

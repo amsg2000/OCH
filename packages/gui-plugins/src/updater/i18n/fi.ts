@@ -4,10 +4,10 @@ export default {
   "action.checking": "Tarkistetaan…",
   "action.downloading": "Ladataan…",
   "action.installRestart": "Asenna ja käynnistä uudelleen",
-  "action.download": "Lataa OpenCode",
+  "action.download": "Lataa OCH",
   "action.installing": "Asennetaan…",
   "toast.latest.title": "Olet ajan tasalla",
-  "toast.latest.description": "Käytät OpenCoden uusinta versiota.",
+  "toast.latest.description": "Käytät OCHn uusinta versiota.",
   "migration.title": "Siirry Betasta vakaaseen versioon",
   "migration.description":
     "OpenCode Beta siirtyy toistaiseksi OpenCode Stableen. Lataa versio {{version}} ja asenna sitten OpenCode levykuvasta, jotta saat jatkossakin päivityksiä.",
@@ -32,8 +32,7 @@ export default {
   "action.reload": "Päivitä lataamalla uudelleen",
   "action.reloading": "Ladataan uudelleen…",
   "web.ready.title": "Päivitys valmis",
-  "web.ready.message":
-    "OpenCoden uusi versio on valmis. Lataa uudelleen käyttääksesi sitä kaikissa avoimissa ikkunoissa.",
+  "web.ready.message": "OCHn uusi versio on valmis. Lataa uudelleen käyttääksesi sitä kaikissa avoimissa ikkunoissa.",
   "web.reload": "Lataa uudelleen",
   "web.reset.title": "Lataa palvelimelta uudelleen",
   "web.reset.description": "Tyhjennä sovelluksen tallennettu kopio ja lataa palvelimen nykyinen versio",

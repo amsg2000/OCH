@@ -43,4 +43,6 @@ export default {
   "zoom.percent": "{{percent}}%",
   "link.copy": "نسخ الرابط",
   "history.clear": "مسح السجل",
+  "settings.enabled.title": "استخدام المتصفح المدمج",
+  "settings.enabled.description": "يظهر في علامة تبويب جديدة، وتُفتح فيه الروابط وصفحات الوكيل",
 }

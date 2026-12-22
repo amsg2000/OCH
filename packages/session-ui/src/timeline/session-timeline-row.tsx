@@ -74,6 +74,7 @@ import {
   type ReasoningMode,
 } from "./projection"
 import { IDLE_TURN_PHASE, sameRef, viewTurnPhase } from "./turn-phase-machine"
+import { relayNotice } from "./relay"
 import {
   DISPOSED_STEER_ARRIVAL_EVENT,
   INITIAL_STEER_ARRIVAL_STATE,
@@ -758,6 +759,16 @@ export function createSessionTimelineRowRenderer(input: {
 
     if (message.description === "Continuing after restart")
       return { label: i18n.t("ui.sessionTimeline.notice.restart") }
+    const relay = relayNotice(message)
+
+    if (relay)
+      return {
+        label: i18n.t(relay.key, { actor: relay.actor ?? "" }),
+        data: relay.data,
+        outcome: relay.state,
+        icon: outcomeNoticeIcon(relay.state),
+      }
+
     const source = message.metadata?.source
 
     if (source === "subagent" || source === "shell") {
@@ -897,6 +908,10 @@ export function createSessionTimelineRowRenderer(input: {
 
     const childID = createMemo(() => {
       const value = message()
+
+      const relayed = relayNotice(value)?.childID
+
+      if (relayed) return relayed
 
       if (value?.type !== "synthetic" || value.metadata?.source !== "subagent") return
       const id = value.metadata.childID

@@ -35,13 +35,13 @@ export default {
   "move.recovery.remove": "Hapus worktree",
   "mcp.manage": "Kelola server MCP",
   timedOut: "Server terlalu lama merespons",
-  "setup.mcp": "Tambah server dengan OpenCode",
+  "setup.mcp": "Tambah server dengan OCH",
   "setup.mcp.prompt":
     "Bantu saya menambahkan server MCP ke konfigurasi OpenCode global saya. Tanyakan layanan mana yang ingin saya hubungkan, lalu siapkan dan periksa apakah koneksinya berhasil.",
-  "setup.plugins": "Tambah plugin dengan OpenCode",
+  "setup.plugins": "Tambah plugin dengan OCH",
   "setup.plugins.prompt":
     "Bantu saya menambahkan plugin ke konfigurasi OpenCode global saya. Tanyakan apa yang ingin saya lakukan dengannya, sarankan plugin, lalu tambahkan.",
-  "setup.skills": "Keahlian baru dengan OpenCode",
+  "setup.skills": "Keahlian baru dengan OCH",
   "setup.skills.prompt":
     "Bantu saya menulis keahlian OpenCode baru di konfigurasi global saya. Tanyakan apa yang harus diajarkannya kepada Anda, lalu tulis SKILL.md-nya.",
   changesFailed: "Tidak dapat memuat perubahan",

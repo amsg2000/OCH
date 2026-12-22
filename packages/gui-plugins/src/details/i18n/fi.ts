@@ -35,13 +35,13 @@ export default {
   "move.recovery.remove": "Poista työpuu",
   "mcp.manage": "Hallitse MCP-palvelimia",
   timedOut: "Palvelin ei vastannut ajoissa",
-  "setup.mcp": "Lisää palvelin OpenCoden avulla",
+  "setup.mcp": "Lisää palvelin OCHn avulla",
   "setup.mcp.prompt":
     "Auta minua lisäämään MCP-palvelin globaaleihin OpenCode-määrityksiini. Kysy, minkä palvelun haluan yhdistää, määritä se ja tarkista, että yhteys toimii.",
-  "setup.plugins": "Lisää laajennus OpenCoden avulla",
+  "setup.plugins": "Lisää laajennus OCHn avulla",
   "setup.plugins.prompt":
     "Auta minua lisäämään laajennus globaaleihin OpenCode-määrityksiini. Kysy, mitä haluan sen tekevän, ehdota laajennusta ja lisää se.",
-  "setup.skills": "Uusi taito OpenCoden avulla",
+  "setup.skills": "Uusi taito OCHn avulla",
   "setup.skills.prompt":
     "Auta minua kirjoittamaan uusi OpenCode-taito globaaleihin määrityksiini. Kysy, mitä sen pitäisi opettaa sinulle, ja kirjoita sitten sen SKILL.md.",
   changesFailed: "Muutoksia ei voitu ladata",

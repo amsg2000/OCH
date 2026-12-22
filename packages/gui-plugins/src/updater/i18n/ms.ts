@@ -4,10 +4,10 @@ export default {
   "action.checking": "Menyemak…",
   "action.downloading": "Memuat turun…",
   "action.installRestart": "Pasang dan mulakan semula",
-  "action.download": "Muat turun OpenCode",
+  "action.download": "Muat turun OCH",
   "action.installing": "Sedang memasang…",
   "toast.latest.title": "Anda sudah terkini",
-  "toast.latest.description": "Anda sedang menggunakan versi terkini OpenCode.",
+  "toast.latest.description": "Anda sedang menggunakan versi terkini OCH.",
   "migration.title": "Beralih daripada Beta kepada Stabil",
   "migration.description":
     "Buat masa ini, OpenCode Beta sedang beralih kepada OpenCode Stabil. Muat turun versi {{version}}, kemudian pasang OpenCode daripada imej cakera untuk terus menerima kemas kini.",
@@ -33,7 +33,7 @@ export default {
   "action.reloading": "Memuat semula…",
   "web.ready.title": "Kemas kini sedia",
   "web.ready.message":
-    "Versi baharu OpenCode sudah sedia. Muat semula untuk menggunakannya dalam setiap tetingkap yang terbuka.",
+    "Versi baharu OCH sudah sedia. Muat semula untuk menggunakannya dalam setiap tetingkap yang terbuka.",
   "web.reload": "Muat semula",
   "web.reset.title": "Muat semula daripada pelayan",
   "web.reset.description": "Kosongkan salinan aplikasi yang disimpan dan muatkan versi semasa pelayan",

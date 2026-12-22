@@ -64,6 +64,11 @@ describe("settings search index", () => {
     expect(targets({})).not.toContain("settings-show-project-icon")
     expect(targets({})).not.toContain("settings-mobile-titlebar-bottom")
     expect(targets({ mobile: true })).toContain("settings-mobile-titlebar-bottom")
+    expect(targets({})).not.toContain("settings-navigation-mode")
+    expect(targets({ navigation: "sessions" })).toContain("settings-navigation-group-by")
+    expect(targets({ navigation: "sessions" })).not.toContain("settings-navigation-tab-position")
+    expect(targets({ navigation: "sessions" })).not.toContain("settings-tab-layout")
+    expect(targets({ navigation: "tabs" })).toContain("settings-navigation-tab-position")
   })
 
   test("uses section labels and stable identities independent of translated text", () => {
@@ -116,9 +121,7 @@ describe("settings search ranking", () => {
 
   test("qualifies project settings by project name on the selected server", () => {
     expect(rankSettings("opencode name", index()).map((item) => item.view.target)).toEqual(["settings-project-name"])
-    expect(rankSettings("opencode name", index({ selected: "remote" })).map((item) => item.server)).toEqual([
-      "remote",
-    ])
+    expect(rankSettings("opencode name", index({ selected: "remote" })).map((item) => item.server)).toEqual(["remote"])
     expect(rankSettings("opencode skills", index()).map((item) => item.view.subtab)).toEqual(["skills"])
   })
 

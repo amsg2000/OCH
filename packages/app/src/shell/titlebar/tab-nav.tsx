@@ -454,7 +454,7 @@ export function TabNavItem(
       data-title-overflow={titleOverflowing()}
       data-editing={editing()}
       data-avatar={props.hideAvatar ? "hidden" : undefined}
-      class="group relative flex h-7 w-full min-w-0 select-none flex-row items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-[6px] px-1.5 [container-type:inline-size]"
+      class="group relative flex h-7 w-full min-w-0 select-none flex-row items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-[var(--glass-radius-row)] px-1.5 [container-type:inline-size]"
       classList={{ invisible: props.hidden }}
       data-active={props.active}
       data-status={status()}
@@ -781,7 +781,7 @@ export function DraftTabItem(
         data-active={props.active}
         data-dragging={props.dragging}
         data-state={props.active || props.pressed ? "pressed" : undefined}
-        class="group relative flex h-7 w-full min-w-0 flex-row items-center gap-1.5 overflow-hidden rounded-[6px] px-1.5 [container-type:inline-size] whitespace-nowrap"
+        class="group relative flex h-7 w-full min-w-0 flex-row items-center gap-1.5 overflow-hidden rounded-[var(--glass-radius-row)] px-1.5 [container-type:inline-size] whitespace-nowrap"
         classList={{ invisible: props.hidden }}
         onMouseDown={(event) => {
           if (event.button !== MIDDLE_MOUSE_BUTTON) return

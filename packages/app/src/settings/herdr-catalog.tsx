@@ -7,7 +7,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { defaultCliCatalog } from "./herdr-catalog-data"
 
 export const herdrField =
-  "w-full min-w-0 rounded-md border border-v2-border-border-base bg-[var(--input-base)] px-2 py-1.5 text-v2-text-text-base"
+  "w-full min-w-0 rounded-[var(--glass-radius-field)] bg-[var(--glass-control)] shadow-[var(--glass-shadow-control)] px-2 py-1.5 text-v2-text-text-base"
 
 export function useCliLabels() {
   const language = useLanguage()

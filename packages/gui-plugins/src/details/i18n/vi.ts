@@ -35,13 +35,13 @@ export default {
   "move.recovery.remove": "Xóa worktree",
   "mcp.manage": "Quản lý máy chủ MCP",
   timedOut: "Máy chủ phản hồi quá lâu",
-  "setup.mcp": "Thêm máy chủ với OpenCode",
+  "setup.mcp": "Thêm máy chủ với OCH",
   "setup.mcp.prompt":
     "Giúp tôi thêm một máy chủ MCP vào cấu hình OpenCode toàn cục của tôi. Hãy hỏi tôi muốn kết nối dịch vụ nào, sau đó thiết lập và kiểm tra xem nó có kết nối được không.",
-  "setup.plugins": "Thêm plugin với OpenCode",
+  "setup.plugins": "Thêm plugin với OCH",
   "setup.plugins.prompt":
     "Giúp tôi thêm một plugin vào cấu hình OpenCode toàn cục của tôi. Hãy hỏi tôi muốn plugin làm gì, đề xuất một plugin, sau đó thêm nó.",
-  "setup.skills": "Kỹ năng mới với OpenCode",
+  "setup.skills": "Kỹ năng mới với OCH",
   "setup.skills.prompt":
     "Giúp tôi viết một kỹ năng OpenCode mới trong cấu hình toàn cục của tôi. Hãy hỏi tôi kỹ năng đó nên dạy bạn điều gì, sau đó viết tệp SKILL.md của nó.",
   changesFailed: "Không thể tải thay đổi",

@@ -88,11 +88,14 @@ const session: SessionInfo = {
 // The Project page lists two coordinators, neither of them the session of the workflow bar.
 const coordinators = ["ses_page_first", "ses_page_second"]
 
+// No worker of these workflows waits for the user.
+const requests = { list: () => [], sync: async () => {} }
+
 const server = {
   key: "local",
   ctx: {
     projects: { list: () => [{ id: "proj_git", worktree: directory }] },
-    data: { session: { get: () => session } },
+    data: { session: { get: () => session, permission: requests, form: requests } },
     sdk: {
       api: {
         session: { list: async () => ({ data: [], cursor: {} }) },
@@ -133,6 +136,9 @@ mock.module("@/runtime/server/current", () => ({
   useServer: () => useContext(ServerContext),
   useData: () => undefined,
 }))
+
+// The renderer loads its parser and highlighter in the background. These tests compare the text it is given.
+mock.module("@opencode/session-ui/markdown", () => ({ Markdown: (props: { text: string }) => () => props.text }))
 
 const tabs = await import("@/shell/tabs/tabs")
 
@@ -188,7 +194,10 @@ const agents = {
   screen: { current: () => ({}) },
   layout: { narrow, state: () => "closed", open() {}, hide() {} },
   // The app's own files view, as its plugin host provides it.
-  herdr: { Files: () => createComponent(HerdrFilesPane, { session: mounted }) },
+  herdr: {
+    Files: () => createComponent(HerdrFilesPane, { session: mounted }),
+    feed: () => ({ publish() {}, close() {} }),
+  },
 }
 
 // Loaded by URL: the entry belongs to another package's program and is not one of its exports.
@@ -279,6 +288,7 @@ const full: HerdrWorkflowResponse = {
         markdown: files.active,
       },
     ],
+    answers: [],
     notes: [{ id: "N-1", title: "API: a/b", updatedAt: 1, contentHash: "n", markdown: files.note }],
   },
 }
@@ -296,7 +306,7 @@ const notesOnly: HerdrWorkflowResponse = {
   hasPlan: false,
   requiredPeers: ["reviewer"],
   missingAgreements: ["reviewer"],
-  artifacts: { reports: [], notes: full.artifacts.notes },
+  artifacts: { reports: [], answers: [], notes: full.artifacts.notes },
 }
 
 const translated = (targetLanguage: string) => `# ${targetLanguage}\n\nخطة`
@@ -528,7 +538,31 @@ describe("Herdr artifact viewer", () => {
     await openViewer({ ...full, hasPlan: false })
 
     expect(buttons("herdr-viewer-plan")).toHaveLength(0)
+    expect(document.querySelector('[data-slot="herdr-viewer-no-plan"]')?.textContent).toBe("No plan written yet.")
     expect(markdown()).toBe(files.failed)
+  })
+
+  test("lists what each agent last reported among the reports, by the agent's name", async () => {
+    const answer = canonical("Risks")
+    await openViewer({
+      ...full,
+      artifacts: {
+        ...full.artifacts,
+        answers: [
+          { worker: "critic", at: 1, contentHash: "a1", markdown: answer },
+          { worker: "helper", name: "Data analyst", at: 2, contentHash: "a2", markdown: canonical("Numbers") },
+        ],
+      },
+    })
+
+    const rows = buttons("herdr-viewer-answer")
+    expect(rows).toHaveLength(2)
+    expect(rows[0]?.textContent).toStartWith("Critic")
+    expect(rows[1]?.textContent).toStartWith("Data analyst")
+
+    click("herdr-viewer-answer")
+    expect(markdown()).toBe(answer)
+    expect(reportHeader()).toBeUndefined()
   })
 
   test("export writes the exact plan to Plan.md in the project folder", async () => {
@@ -637,7 +671,7 @@ describe("Herdr workflow bar", () => {
     openPanel(async () => true)
     await openFrom("herdr-workflow-view")
 
-    expect(buttons("herdr-workflow-view")[0]?.textContent).toBe("View Plan & Reports")
+    expect(buttons("herdr-workflow-view")[0]?.textContent).toBe("Plan & reports")
     expect(markdown()).toBe(files.plan)
 
     click("herdr-export")
@@ -691,7 +725,7 @@ describe("Herdr workflow bar", () => {
     openPanel()
     await openFrom("herdr-workflow-view")
 
-    expect(buttons("herdr-workflow-view")[0]?.textContent).toBe("View Notes")
+    expect(buttons("herdr-workflow-view")[0]?.textContent).toBe("Notes")
     expect(markdown()).toBe(files.note)
     expect(buttons("herdr-viewer-plan")).toHaveLength(0)
     expect(document.body.textContent).not.toContain("Herdr Plan")
@@ -789,6 +823,39 @@ describe("Herdr files pane", () => {
     })
 
     expect(markdown()).toBe("done")
+  })
+
+  test("shares workflow updates with the bar without duplicate polling while open", async () => {
+    const counter = { calls: 0 }
+    const original = server.ctx.sdk.api.experimental.herdr.workflow
+
+    server.ctx.sdk.api.experimental.herdr.workflow = async () => {
+      counter.calls += 1
+
+      return workflow
+    }
+
+    disposers.push(() => {
+      server.ctx.sdk.api.experimental.herdr.workflow = original
+    })
+
+    const panel = contributions.find(isFilesPanel)?.value
+
+    if (!panel) throw new Error("The plugin has no files panel")
+    mount(() => [
+      createComponent(HerdrWorkflowPanel, { session, working: () => true }),
+      panel.render({ session: mounted }),
+    ])
+    await flush()
+    const afterMount = counter.calls
+
+    workflow = { ...full, artifacts: { ...full.artifacts, plan: { markdown: "# Synced", contentHash: "p-sync" } } }
+    jest.advanceTimersByTime(3000)
+    await flush()
+
+    // Only the open files pane polled at the 3s tick; the bar skipped its own poll and received the update.
+    expect(counter.calls).toBe(afterMount + 1)
+    expect(markdown()).toBe("# Synced")
   })
 })
 
@@ -1004,6 +1071,25 @@ describe("Herdr translation", () => {
     await translate()
 
     expect(calls.translate.map((call) => call.input.model)).toEqual([model, undefined])
+  })
+
+  test("reuses an already-translated file revision on return without another server call", async () => {
+    await openViewer(full)
+    nextLanguage()
+    await translate()
+    expect(markdown()).toBe(translated(chinese))
+    expect(calls.translate).toHaveLength(1)
+
+    click("herdr-viewer-note")
+    expect(markdown()).toBe(files.note)
+    await translate()
+    expect(calls.translate).toHaveLength(2)
+
+    click("herdr-viewer-plan")
+    expect(markdown()).toBe(files.plan)
+    await translate()
+    expect(markdown()).toBe(translated(chinese))
+    expect(calls.translate).toHaveLength(2)
   })
 
   test("when every free model refuses, it points to the translation model setting in the reader's language", async () => {

@@ -4,10 +4,10 @@ export default {
   "action.checking": "পরীক্ষা করা হচ্ছে…",
   "action.downloading": "ডাউনলোড হচ্ছে…",
   "action.installRestart": "ইনস্টল করুন এবং পুনরায় চালু করুন",
-  "action.download": "OpenCode ডাউনলোড করুন",
+  "action.download": "OCH ডাউনলোড করুন",
   "action.installing": "ইনস্টল করা হচ্ছে…",
   "toast.latest.title": "আপনি আপ টু ডেট",
-  "toast.latest.description": "আপনি OpenCode এর সর্বশেষ সংস্করণ চালাচ্ছেন।",
+  "toast.latest.description": "আপনি OCH এর সর্বশেষ সংস্করণ চালাচ্ছেন।",
   "migration.title": "বেটা থেকে স্থিতিশীল সংস্করণে যান",
   "migration.description":
     "আপাতত OpenCode Beta, OpenCode Stable-এ স্থানান্তরিত হচ্ছে। {{version}} সংস্করণ ডাউনলোড করুন, তারপর আপডেট পাওয়া অব্যাহত রাখতে ডিস্ক ইমেজ থেকে OpenCode ইনস্টল করুন।",
@@ -32,8 +32,7 @@ export default {
   "action.reload": "আপডেট করতে পুনরায় লোড করুন",
   "action.reloading": "পুনরায় লোড হচ্ছে…",
   "web.ready.title": "আপডেট প্রস্তুত",
-  "web.ready.message":
-    "OpenCode-এর একটি নতুন সংস্করণ প্রস্তুত। প্রতিটি খোলা উইন্ডোতে এটি ব্যবহার করতে পুনরায় লোড করুন।",
+  "web.ready.message": "OCH-এর একটি নতুন সংস্করণ প্রস্তুত। প্রতিটি খোলা উইন্ডোতে এটি ব্যবহার করতে পুনরায় লোড করুন।",
   "web.reload": "পুনরায় লোড করুন",
   "web.reset.title": "সার্ভার থেকে পুনরায় লোড করুন",
   "web.reset.description": "অ্যাপের সংরক্ষিত কপি মুছে সার্ভারের বর্তমান সংস্করণ লোড করুন",

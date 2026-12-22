@@ -119,7 +119,8 @@
     height: auto;
     padding-block: 16px 2px;
     padding-inline: 36px 6px;
-    background: var(--v2-background-bg-base);
+    background: var(--glass-bar);
+    backdrop-filter: var(--glass-filter-bar);
     color: var(--v2-text-text-faint);
     font-size: 12px;
     line-height: 18px;
@@ -130,25 +131,9 @@
       top: 100%;
       inset-inline: 0;
       height: 16px;
-      background: linear-gradient(
-        180deg,
-        var(--v2-background-bg-base) 0%,
-        color-mix(in srgb, var(--v2-background-bg-base) 92.0456%, transparent) 7.93%,
-        color-mix(in srgb, var(--v2-background-bg-base) 84.9947%, transparent) 14.14%,
-        color-mix(in srgb, var(--v2-background-bg-base) 78.6813%, transparent) 19%,
-        color-mix(in srgb, var(--v2-background-bg-base) 72.9394%, transparent) 22.85%,
-        color-mix(in srgb, var(--v2-background-bg-base) 67.6028%, transparent) 26.05%,
-        color-mix(in srgb, var(--v2-background-bg-base) 62.5055%, transparent) 28.95%,
-        color-mix(in srgb, var(--v2-background-bg-base) 57.4815%, transparent) 31.91%,
-        color-mix(in srgb, var(--v2-background-bg-base) 52.3647%, transparent) 35.27%,
-        color-mix(in srgb, var(--v2-background-bg-base) 46.989%, transparent) 39.4%,
-        color-mix(in srgb, var(--v2-background-bg-base) 41.1884%, transparent) 44.65%,
-        color-mix(in srgb, var(--v2-background-bg-base) 34.7969%, transparent) 51.36%,
-        color-mix(in srgb, var(--v2-background-bg-base) 27.6484%, transparent) 59.9%,
-        color-mix(in srgb, var(--v2-background-bg-base) 19.5767%, transparent) 70.62%,
-        color-mix(in srgb, var(--v2-background-bg-base) 10.416%, transparent) 83.87%,
-        transparent 100%
-      );
+      background: var(--glass-bar);
+      backdrop-filter: blur(5px);
+      mask-image: linear-gradient(to bottom, black, transparent);
       content: "";
       opacity: 0;
       pointer-events: none;

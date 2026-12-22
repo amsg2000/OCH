@@ -96,9 +96,11 @@ export function NavigationSessions(props: {
   navigation: NavigationWindow
   groups: NavigationGroupsStore
   onNewSession: () => void
-  /** The shell's own sidebar buttons, shown after New session. */
+  onNewProjectSession: (server: ServerConnection.Key, directory: string) => void
+  /** The shell's own sidebar rows, shown after New. */
   actions?: JSX.Element
 }) {
+  const global = useGlobal()
   const settings = useSettings()
   const language = useLanguage()
   const tabs = useTabs()
@@ -237,6 +239,20 @@ export function NavigationSessions(props: {
         setState("expanded", id, (state.expanded[id] ?? 0) + moreStep(settings.navigation.get().show))
       }}
       onNewSession={props.onNewSession}
+      onNewProjectSession={(heading) => {
+        const project = global
+          .serverCtx(heading.server)
+          ?.projects.list()
+          .find((item) => item.id === heading.projectID)
+
+        const first = source
+          .sessions()
+          .find((session) => session.server === heading.server && session.projectID === heading.projectID)
+
+        const directory = project?.worktree ?? first?.directory
+
+        if (directory) props.onNewProjectSession(heading.server, directory)
+      }}
       onClearFilters={() => setLocal("filters", EMPTY_FILTERS)}
       onPin={pin}
       rowActions={(row) => (
@@ -251,6 +267,7 @@ export function NavigationSessions(props: {
           onPin={pin}
           onMarkRead={markRead}
           onHide={archive.hideSession}
+          onMenu={openRowMenu}
         />
       )}
       rowMenu={(row, item) =>
@@ -291,6 +308,21 @@ export function NavigationSessions(props: {
         if (index !== -1) tabs.closeTab(index)
       }}
     />
+  )
+}
+
+// The row's menu is its context menu, whose trigger only takes a `contextmenu` event; it opens under the button.
+function openRowMenu(button: HTMLElement) {
+  const row = button.closest('[data-slot="navigation-row"]')
+  const bounds = button.getBoundingClientRect()
+
+  row?.querySelector("[data-titlebar-tab-link], [data-slot=navigation-row-link]")?.dispatchEvent(
+    new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: bounds.left,
+      clientY: bounds.bottom,
+    }),
   )
 }
 

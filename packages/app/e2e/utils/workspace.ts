@@ -56,8 +56,9 @@ export async function mockWorkspace(page: Page, input: WorkspaceInput) {
   return { server: SERVER, directory, projectID, sessions, persistentPty: mock.persistentPty, push: mock.push }
 }
 
-// Opens a session (default: the first) and waits until its composer accepts input.
-export async function openSession(page: Page, input: WorkspaceInput & { sessionID?: string }) {
+// Opens a session (default: the first) and waits until its composer accepts input. A session that opens `blocked` on a
+// permission request, its own or a child session's, shows that request in place of the composer.
+export async function openSession(page: Page, input: WorkspaceInput & { sessionID?: string; blocked?: boolean }) {
   const workspace = await mockWorkspace(page, input)
   const target = workspace.sessions.find((item) => item.id === (input.sessionID ?? workspace.sessions[0]?.id))
 
@@ -65,7 +66,10 @@ export async function openSession(page: Page, input: WorkspaceInput & { sessionI
   await page.goto(sessionHref(target.id))
   await expectSessionTitle(page, target.title)
   const editor = page.locator('[data-component="composer-editor"]')
-  await expect(editor).toBeEditable({ timeout: APP_READY_TIMEOUT })
+  const request = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  await (input.blocked
+    ? expect(request).toBeVisible({ timeout: APP_READY_TIMEOUT })
+    : expect(editor).toBeEditable({ timeout: APP_READY_TIMEOUT }))
 
   return { ...workspace, session: target, editor }
 }

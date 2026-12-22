@@ -13,8 +13,9 @@ export type ComposerControls = {
   agents: {
     available: { name: string; hidden?: boolean; mode: string }[]
     options: string[]
-    items?: ComposerOption[]
-    selectedItem?: string
+    /** The menu's entries: the agents, then the user's own Herdr teams while Herdr is on. */
+    items: ComposerOption[]
+    selectedItem: string
     current: string
     visible: boolean
     select: (name: string | undefined) => void

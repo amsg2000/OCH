@@ -75,6 +75,7 @@ import { FileGroup } from "./tools/file-group"
 import { PatchTool } from "./tools/patch"
 import { ShellMessage } from "./tools/shell"
 import { ThoughtRow } from "./tools/thought"
+import { relayNotice } from "../timeline/relay"
 
 const emptyAssistantMessages: SessionMessageAssistant[] = []
 
@@ -777,6 +778,16 @@ export function createNextTimelineRowRenderer(input: {
 
     if (message.description === "Continuing after restart")
       return { label: i18n.t("ui.sessionTimeline.notice.restart") }
+    const relay = relayNotice(message)
+
+    if (relay)
+      return {
+        label: i18n.t(relay.key, { actor: relay.actor ?? "" }),
+        data: relay.data,
+        outcome: relay.state,
+        icon: outcomeNoticeIcon(relay.state),
+      }
+
     const source = message.metadata?.source
 
     if (source === "subagent" || source === "shell") {
@@ -971,6 +982,10 @@ export function createNextTimelineRowRenderer(input: {
 
     const childID = createMemo(() => {
       const value = message()
+
+      const relayed = relayNotice(value)?.childID
+
+      if (relayed) return relayed
 
       if (value?.type !== "synthetic" || value.metadata?.source !== "subagent") return
       const id = value.metadata.childID

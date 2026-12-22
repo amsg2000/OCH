@@ -1,3 +1,5 @@
+import { setupTimeline } from "../utils/timeline"
+import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { expect, test, type Page } from "@playwright/test"
 import type {
   FormInfo,
@@ -63,7 +65,9 @@ function ok(body: HerdrWorkflowResponse): MockAnswer {
 }
 
 // A coordinator conversation, a plain one, and the native worker's child session.
-function workspace(input: Partial<WorkspaceInput>): WorkspaceInput & { sessionID: string } {
+function workspace(
+  input: Partial<WorkspaceInput> & { blocked?: boolean },
+): WorkspaceInput & { sessionID: string; blocked?: boolean } {
   return {
     name: "HerdrAgents",
     flags: { herdr: true },
@@ -101,8 +105,8 @@ test("the Agents pane shows only for Herdr coordinators with the herdr flag; one
   const once = pane.locator('[data-worker="aider"]')
 
   await expect(pane.locator('[data-worker="claude"]').getByRole("button", { name: "Attach terminal" })).toBeEnabled()
-  await expect(once.getByText("One-shot CLI — no live terminal", { exact: true })).toBeVisible()
-  await expect(once.getByRole("button", { name: "Attach terminal" })).toBeDisabled()
+  await expect(once.getByText("Idle", { exact: true })).toBeVisible()
+  await expect(once.getByRole("button", { name: "Attach terminal" })).toHaveCount(0)
 
   await conversationTab(page, PLAIN).click()
   await expect(page.getByRole("heading", { name: "Plain conversation" })).toBeVisible()
@@ -119,7 +123,7 @@ test("a Herdr coordinator on a location without the herdr flag has no Agents pan
   await flags
 
   // The app's own workflow strip shows the coordinator's snapshot, so the conversation is fully loaded.
-  await expect(page.getByText("hc workers:", { exact: true })).toBeVisible()
+  await expect(page.locator('[data-component="herdr-team"]')).toBeVisible()
   await expect(header(page)).toHaveCount(0)
 })
 
@@ -160,6 +164,7 @@ test("a native worker shows message origins and takes permission answers and ide
       herdrWorkflow: () => ok(snapshot([native], [])),
       pageMessages: pageMessagesFrom({ [CHILD]: messages }),
       sessionPermissions: { [CHILD]: [permission] },
+      blocked: true,
       onPermissionReply: (input) => permissionReplies.push(input),
       // The first delivery is refused, as a dropped connection would be; the retry is delivered.
       onHerdrWorkerMessage: (input) => {
@@ -174,7 +179,7 @@ test("a native worker shows message origins and takes permission answers and ide
   const pane = agentsPane(page)
   const row = pane.locator('[data-worker="implementer"]')
 
-  await expect(row.getByText("Blocked", { exact: true })).toBeVisible()
+  await expect(row.getByText("Waiting for you", { exact: true })).toBeVisible()
   await row.getByRole("button", { name: /^Native worker/ }).click()
 
   await expect(row.locator('[data-origin="coordinator"]')).toContainText("Task from the coordinator")
@@ -203,6 +208,64 @@ test("a native worker shows message origins and takes permission answers and ide
   })
   // The retry is the same submission: the backend can deliver it at most once.
   expect(replies[1]).toEqual(replies[0])
+})
+
+test("a subscription CLI worker shows its conversation and permission request instead of a terminal", async ({
+  page,
+}) => {
+  const worker: HerdrWorkerStatus = {
+    id: "implementer",
+    name: "Codex worker",
+    engine: "codex",
+    interactive: true,
+    status: "running",
+    sessionID: CHILD,
+  }
+
+  const permission: PermissionRequest = {
+    id: "per_herdr_cli",
+    sessionID: CHILD,
+    action: "herdr_cli",
+    resources: ["codex: make deploy"],
+    save: ["codex: make deploy"],
+  }
+
+  const task: SessionMessageInfo = {
+    id: "msg_herdr_task",
+    type: "synthetic",
+    time: { created: 1 },
+    text: "Deploy the site",
+    metadata: { herdr: { from: "coordinator" } },
+  }
+
+  const permissionReplies: unknown[] = []
+
+  await openSession(
+    page,
+    workspace({
+      herdrWorkflow: () => ok(snapshot([worker], [])),
+      pageMessages: pageMessagesFrom({ [CHILD]: [task] }),
+      sessionPermissions: { [CHILD]: [permission] },
+      blocked: true,
+      onPermissionReply: (input) => permissionReplies.push(input),
+    }),
+  )
+
+  // The coordinator's conversation asks too, so the user need not open the pane.
+  await expect(page.getByText("A Herdr CLI worker asks to do this", { exact: true })).toBeVisible()
+  await header(page).click()
+  const row = agentsPane(page).locator('[data-worker="implementer"]')
+
+  await expect(row.getByRole("button", { name: "Attach terminal" })).toHaveCount(0)
+  await row.getByRole("button", { name: /^Codex worker/ }).click()
+
+  await expect(row.locator('[data-origin="coordinator"]')).toContainText("Deploy the site")
+  await expect(row.getByText("This worker's CLI asks to do this")).toBeVisible()
+  await expect(row.getByText("codex: make deploy")).toBeVisible()
+  await row.getByRole("button", { name: "Always allow", exact: true }).click()
+  await expect
+    .poll(() => permissionReplies)
+    .toEqual([{ sessionID: CHILD, permissionID: permission.id, body: { decision: "always" } }])
 })
 
 test("a worker's permission and form lists that fail to load recover on a later poll", async ({ page }) => {
@@ -249,7 +312,7 @@ test("a worker's permission and form lists that fail to load recover on a later 
     }),
   )
 
-  await expect(page.getByText("hc workers:", { exact: true })).toBeVisible()
+  await expect(page.locator('[data-component="herdr-team"]')).toBeVisible()
   await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000))
   const row = agentsPane(page).locator('[data-worker="implementer"]')
   const opened = reads.count + 1
@@ -272,7 +335,7 @@ test("a worker's permission and form lists that fail to load recover on a later 
     await expect(row.getByText(`Native worker ${read}`, { exact: true })).toBeVisible()
   }
 
-  await expect(row.getByText("Blocked", { exact: true })).toBeVisible()
+  await expect(row.getByText("Waiting for you", { exact: true })).toBeVisible()
   await row.getByRole("button", { name: /^Native worker/ }).click()
   await expect(row.getByText("Read notes.txt", { exact: true })).toBeVisible()
   await expect(row.locator("form").filter({ hasText: "Pending question" })).toBeVisible()
@@ -611,8 +674,8 @@ test("Attach opens a worker terminal only from a verified, current and live snap
 })
 
 test("polling waits for slow answers, and a closed Agents tab never holds back the reopened one", async ({ page }) => {
-  // The app's own workflow strip loads once; every pane request after it is held until the test releases it.
-  const reads = Array.from({ length: 6 }, () => ({
+  // The app's own workflow strip loads once; every request after it is held until the test releases it.
+  const reads = Array.from({ length: 7 }, () => ({
     arrived: Promise.withResolvers<void>(),
     release: Promise.withResolvers<void>(),
   }))
@@ -652,7 +715,7 @@ test("polling waits for slow answers, and a closed Agents tab never holds back t
       }),
     )
 
-    await expect(page.getByText("hc workers:", { exact: true })).toBeVisible()
+    await expect(page.locator('[data-component="herdr-team"]')).toBeVisible()
     await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000))
     state.pane = true
     await header(page).click()
@@ -668,31 +731,80 @@ test("polling waits for slow answers, and a closed Agents tab never holds back t
       await page.clock.runFor(3100)
     }
 
-    // Close only the Agents tab while the third poll waits: the closed pane stops polling.
+    // Close only the Agents tab while the third poll waits: the closed pane stops polling and the strip takes over.
     await read(3).arrived.promise
     const tab = page.getByRole("tab", { name: "Agents", exact: true })
     await tab.hover()
     await tab.locator("..").getByRole("button", { name: "Close tab" }).click()
     await expect(pane).toHaveCount(0)
-    await page.clock.runFor(6400)
-    expect(state.count).toBe(3)
-
-    // The reopened pane loads and keeps polling while the closed pane's request is still unanswered.
-    await header(page).click()
-    await read(4).arrived.promise
-    read(4).release.resolve()
-    await expect(pane.getByText("Snapshot 4", { exact: true })).toBeVisible()
     await page.clock.runFor(3100)
+    await read(4).arrived.promise
+    await page.clock.runFor(6400)
+    expect(state.count).toBe(4)
+
+    // The reopened pane loads and keeps polling while both earlier requests are still unanswered.
+    await header(page).click()
     await read(5).arrived.promise
     read(5).release.resolve()
     await expect(pane.getByText("Snapshot 5", { exact: true })).toBeVisible()
+    await page.clock.runFor(3100)
+    await read(6).arrived.promise
+    read(6).release.resolve()
+    await expect(pane.getByText("Snapshot 6", { exact: true })).toBeVisible()
 
     // The closed pane's answer arrives last and changes nothing.
     read(3).release.resolve()
     await page.clock.runFor(100)
-    await expect(pane.getByText("Snapshot 5", { exact: true })).toBeVisible()
+    await expect(pane.getByText("Snapshot 6", { exact: true })).toBeVisible()
     await expect(pane.getByText("Snapshot 3", { exact: true })).toHaveCount(0)
   } finally {
     reads.forEach((read) => read.release.resolve())
   }
+})
+
+test("shows where a Herdr coordinator sent the user's message, and the worker's answer", async ({ page }) => {
+  await setupTimeline(page, {
+    settings: { timelineDetail: timelinePresets[2].value },
+    locale: "ar",
+    sessionMessages: [
+      { id: "msg_relay_user", type: "user", text: "راجع الملف", time: { created: 1 } },
+      {
+        id: "msg_relay_sent",
+        type: "synthetic",
+        text: '<herdr-relay to="architect">\nReview the file\n</herdr-relay>',
+        description: "Review the file",
+        metadata: {
+          source: "herdr-relay",
+          state: "completed",
+          agent: "architect",
+          name: "Architect",
+          childID: "ses_worker",
+          translated: true,
+        },
+        time: { created: 2 },
+      },
+      {
+        id: "msg_herdr_answer_report_0",
+        type: "assistant",
+        agent: "architect",
+        model: { providerID: "claude", id: "default" },
+        content: [{ type: "text", id: "text", text: "The file is **fine**." }],
+        time: { created: 3, completed: 4 },
+      },
+      {
+        id: "msg_relay_failed",
+        type: "synthetic",
+        text: '<herdr-relay state="error">Off</herdr-relay>',
+        description: "The user turned off the worker critic.",
+        metadata: { source: "herdr-relay", state: "error", agent: "critic", name: "critic" },
+        time: { created: 5 },
+      },
+    ],
+  })
+  const notices = page.locator('[data-slot="session-timeline-notice"]')
+  await expect(notices).toHaveText([
+    /أُرسلت إلى .*Architect.* · Review the file/,
+    /لم تُرسل · The user turned off the worker critic\./,
+  ])
+  await expect(page.getByText("The file is fine.")).toBeVisible()
 })

@@ -35,13 +35,13 @@ export default {
   "move.recovery.remove": "İş ağacını sil",
   "mcp.manage": "MCP serverlərini idarə et",
   timedOut: "Server çox gec cavab verdi",
-  "setup.mcp": "OpenCode ilə server əlavə et",
+  "setup.mcp": "OCH ilə server əlavə et",
   "setup.mcp.prompt":
     "Qlobal OpenCode konfiqurasiyama MCP server əlavə etməyimə kömək et. Hansı xidməti qoşmaq istədiyimi soruş, sonra onu quraşdır və qoşulduğunu yoxla.",
-  "setup.plugins": "OpenCode ilə plagin əlavə et",
+  "setup.plugins": "OCH ilə plagin əlavə et",
   "setup.plugins.prompt":
     "Qlobal OpenCode konfiqurasiyama plagin əlavə etməyimə kömək et. Nə etməsini istədiyimi soruş, plagin təklif et, sonra onu əlavə et.",
-  "setup.skills": "OpenCode ilə yeni bacarıq",
+  "setup.skills": "OCH ilə yeni bacarıq",
   "setup.skills.prompt":
     "Qlobal konfiqurasiyamda yeni OpenCode bacarığı yazmağıma kömək et. Sənə nəyi öyrətməli olduğunu soruş, sonra onun SKILL.md faylını yaz.",
   changesFailed: "Dəyişiklikləri yükləmək mümkün olmadı",

@@ -36,13 +36,13 @@ export default {
   "move.recovery.remove": "Izbriši delovno drevo",
   "mcp.manage": "Upravljaj MCP strežnike",
   timedOut: "Strežnik se je predolgo odzival",
-  "setup.mcp": "Dodaj strežnik z OpenCode",
+  "setup.mcp": "Dodaj strežnik z OCH",
   "setup.mcp.prompt":
     "Pomagaj mi dodati MCP strežnik v mojo globalno konfiguracijo OpenCode. Vprašaj me, katero storitev želim povezati, nato jo nastavi in preveri, ali se poveže.",
-  "setup.plugins": "Dodaj vtičnik z OpenCode",
+  "setup.plugins": "Dodaj vtičnik z OCH",
   "setup.plugins.prompt":
     "Pomagaj mi dodati vtičnik v mojo globalno konfiguracijo OpenCode. Vprašaj me, kaj naj počne, predlagaj vtičnik in ga nato dodaj.",
-  "setup.skills": "Nova veščina z OpenCode",
+  "setup.skills": "Nova veščina z OCH",
   "setup.skills.prompt":
     "Pomagaj mi napisati novo veščino OpenCode v moji globalni konfiguraciji. Vprašaj me, česa naj te nauči, nato napiši njen SKILL.md.",
   changesFailed: "Sprememb ni bilo mogoče naložiti",

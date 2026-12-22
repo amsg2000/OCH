@@ -86,7 +86,7 @@ const input = (patch: Partial<ViewInput> = {}): ViewInput => ({
 })
 
 const view = (patch: Partial<ViewInput> = {}, settings: Partial<NavigationSettings> = {}) =>
-  navigationView(input(patch), { ...DEFAULT_NAVIGATION, ...settings })
+  navigationView(input(patch), { ...DEFAULT_NAVIGATION, groupBy: "none", show: "week", ...settings })
 
 const section = (sections: Section[], id: string) => sections.find((item) => item.id === id)
 
@@ -144,12 +144,12 @@ describe("navigationView", () => {
     all.forEach((item) => expect(item.more).toBe(0))
   })
 
-  test("Show defaults to the last 7 days", () => {
-    const result = view({}, { groupBy: "none" })
+  test("a store that never chose groups sessions by project, ten in each", () => {
+    const result = navigationView(input(), DEFAULT_NAVIGATION)
 
-    expect(DEFAULT_NAVIGATION.show).toBe("week")
-    expect(result.order).toHaveLength(28)
-    expect(result.order).not.toContain(key("loose"))
+    expect(section(result.sections, `project:${key("app")}`)?.rows).toHaveLength(10)
+    expect(section(result.sections, `project:${key("web", REMOTE)}`)?.rows).toHaveLength(8)
+    expect(result.order).toContain(key("loose"))
   })
 
   test("Show last 7 days limits each group by age", () => {

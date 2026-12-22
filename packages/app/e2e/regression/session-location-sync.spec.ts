@@ -28,17 +28,44 @@ test("changes the project folder, worktree, and Herdr team from the active compo
   const toggle = dock.getByRole("switch", { name: /Herdr (on|off)/ })
   await expect(toggle).toHaveAttribute("aria-checked", "false")
 
-  const saved = page.waitForRequest(
-    (request) => request.method() === "PATCH" && new URL(request.url()).pathname === `/api/session/${view.session.id}`,
-  )
+  const saved = () =>
+    page.waitForRequest(
+      (request) =>
+        request.method() === "PATCH" && new URL(request.url()).pathname === `/api/session/${view.session.id}`,
+    )
 
-  await dock.getByRole("button", { name: "Choose agent", exact: true }).click()
-  await page.getByRole("menuitemradio", { name: "Planning", exact: true }).click()
-  expect((await saved).postDataJSON().metadata.herdr).toMatchObject({
+  const agent = dock.getByRole("button", { name: "Choose agent", exact: true })
+  const entries = page.getByRole("menuitemradio")
+
+  await agent.click()
+  await expect(entries).toHaveText(["Plan", "Build", "Chat"])
+  await page.keyboard.press("Escape")
+
+  // The switch decides who does the work: the menu's Build and Plan become the team's.
+  const programming = saved()
+  await toggle.click()
+  expect((await programming).postDataJSON().metadata.herdr).toMatchObject({ mode: "programming" })
+  await expect(toggle).toHaveAttribute("aria-checked", "true")
+  await expect(agent).toHaveText("Build")
+
+  const planning = saved()
+  await agent.click()
+  await expect(entries).toHaveText(["Plan", "Build", "Chat"])
+  await entries.filter({ hasText: "Plan" }).click()
+  expect((await planning).postDataJSON().metadata.herdr).toMatchObject({
     mode: "planning",
     activation: expect.any(String),
   })
   await expect(toggle).toHaveAttribute("aria-checked", "true")
+  await expect(agent).toHaveText("Plan")
+
+  // Chat talks to the model and leaves the team on; the shortcut then goes on to the team's Plan again.
+  await agent.click()
+  await entries.filter({ hasText: "Chat" }).click()
+  await expect(agent).toHaveText("Chat")
+  await expect(toggle).toHaveAttribute("aria-checked", "true")
+  await page.keyboard.press("ControlOrMeta+.")
+  await expect(agent).toHaveText("Plan")
 
   await dock.getByRole("button", { name: "Choose worktree", exact: true }).click()
   await page.getByRole("option", { name: /implementation/ }).click()

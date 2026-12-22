@@ -96,7 +96,7 @@ export function NewSessionView(props: {
         ref={panel}
         data-component="new-session"
         data-focus-scope
-        class="relative isolate flex-1 min-h-0 overflow-hidden rounded-[10px] bg-v2-background-bg-base shadow-[var(--v2-elevation-raised)]"
+        class="relative isolate flex-1 min-h-0 overflow-hidden glass-panel"
       >
         <ComposerDropzone
           active={props.composer.state.drag === "active"}
@@ -380,9 +380,7 @@ function NewSessionLocation(props: {
             )}
           </Show>
           <Show when={props.herdr}>
-            {(herdr) => (
-              <HerdrToggle mode={herdr().mode} defaultMode={herdr().defaultMode} set={herdr().set} />
-            )}
+            {(herdr) => <HerdrToggle mode={herdr().mode} defaultMode={herdr().defaultMode} set={herdr().set} />}
           </Show>
         </div>
       </div>

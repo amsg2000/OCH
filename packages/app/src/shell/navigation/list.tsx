@@ -14,15 +14,13 @@ import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
-import { Keybind } from "@opencode/ui/keybind"
 import { Loader } from "@opencode/ui/loader"
 import { Menu } from "@opencode/ui/menu"
 import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
-import { useGlobal } from "@/runtime/server/runtime"
 import { useCommand } from "@/shell/commands/command"
-import { SessionTabAvatarView } from "@/shell/layout/session-tab-avatar"
 import { GroupSquare } from "@/shell/titlebar/pinned-area"
+import { SidebarAction } from "@/shell/titlebar/sidebar-action"
 import { adjacentTabKey } from "@/shell/titlebar/tab-order"
 import { createSessionRowNavigation } from "@/shell/titlebar/tab-strip"
 import {
@@ -68,10 +66,12 @@ export type NavigationListProps = NavigationRowActions & {
   onClearFilters: () => void
   /** The Filter button, at the end of the last action row (Settings). */
   filter?: JSX.Element
-  /** The shell's own sidebar buttons (All sessions, Automations, Settings), after New session. */
+  /** The shell's own sidebar rows (Search, Projects and the rest), after New. */
   actions?: JSX.Element
   /** Under the actions, such as an inline search field. */
   search?: JSX.Element
+  /** The + on a project's heading: a new session in that project. */
+  onNewProjectSession?: (heading: ProjectHeading) => void
 } & NavigationGroupActions
 
 /** The group header menu; each item shows only when its handler is given. */
@@ -80,6 +80,8 @@ export type NavigationGroupActions = {
   onRecolorGroup?: (id: string, color: GroupColor) => void
   onUngroup?: (id: string) => void
 }
+
+export type ProjectHeading = Extract<SectionHeading, { type: "project" }>
 
 const NEEDS_YOU = new Set(["approval", "question", "unread", "failed"])
 
@@ -293,12 +295,13 @@ export function NavigationList(props: NavigationListProps) {
     >
       <div class="relative flex w-full shrink-0 flex-col gap-[3px]">
         <div data-slot="navigation-new-session-row" class="relative flex w-full">
-          <ListAction
+          <SidebarAction
             action="navigation-new-session"
-            icon="edit"
-            label={language.t("command.session.new")}
+            icon="plus"
+            label={language.t("navigation.menu.new")}
+            description={language.t("command.session.new")}
             keybind={command.keybindParts("tab.new")}
-            onClick={props.onNewSession}
+            onClick={() => props.onNewSession()}
           />
         </div>
         {props.actions}
@@ -306,7 +309,7 @@ export function NavigationList(props: NavigationListProps) {
           <div class="absolute end-0 bottom-0 flex h-7 items-center pe-0.5">{props.filter}</div>
         </Show>
       </div>
-      <Show when={props.search} fallback={<div class="h-2 w-full shrink-0" aria-hidden="true" />}>
+      <Show when={props.search} fallback={<div class="h-4 w-full shrink-0" aria-hidden="true" />}>
         <div class="flex w-full shrink-0 flex-col py-2">{props.search}</div>
       </Show>
       <div
@@ -355,6 +358,7 @@ export function NavigationList(props: NavigationListProps) {
                     groupActions={props}
                     onToggle={() => props.onToggleSection(id)}
                     onMore={() => props.onShowMore(id)}
+                    onNewProjectSession={props.onNewProjectSession}
                   />
                 )}
               </Show>
@@ -390,10 +394,9 @@ function SectionView(props: {
   groupActions: NavigationGroupActions
   onToggle: () => void
   onMore: () => void
+  onNewProjectSession?: (heading: ProjectHeading) => void
 }) {
   const language = useLanguage()
-
-  const global = useGlobal()
 
   const headerId = createUniqueId()
 
@@ -418,28 +421,22 @@ function SectionView(props: {
 
   const label = () => headingLabel(props.section.heading, (key) => language.t(key))
 
-  const projectLeading = (heading: Extract<SectionHeading, { type: "project" }>) => {
-    const ctx = global.serverCtx(heading.server)
-
-    const project = ctx?.projects.list().find((item) => item.id === heading.projectID)
-
-    const first = props.section.rows.find((row) => row.kind === "session")
-
-    const directory = project?.worktree ?? (first?.kind === "session" ? first.session.directory : undefined)
-
-    if (!heading.projectID || !directory) return
-
-    return <SessionTabAvatarView project={project} directory={directory} unread={false} />
-  }
-
   const leading = () => {
     const heading = props.section.heading
 
     if (heading?.type === "group") return <GroupSquare color={heading.group.color} />
 
-    if (heading?.type === "project") return projectLeading(heading)
-
     if (heading?.type === "server") return <Icon name="server" class="shrink-0 text-v2-icon-icon-muted" />
+  }
+
+  // "No project" gathers sessions of many folders, so there is no one place for a new session to start.
+  const newSession = () => {
+    const heading = props.section.heading
+    const create = props.onNewProjectSession
+
+    if (heading?.type !== "project" || !heading.projectID || !create) return
+
+    return () => create(heading)
   }
 
   return (
@@ -475,7 +472,7 @@ function SectionView(props: {
               label={text()}
               leading={leading()}
               count={
-                ["status", "pinned", "group"].includes(props.section.heading?.type ?? "")
+                ["status", "pinned", "group", "project"].includes(props.section.heading?.type ?? "")
                   ? undefined
                   : props.section.total
               }
@@ -485,6 +482,7 @@ function SectionView(props: {
               menu={hasMenu() ? groupMenu : undefined}
               renaming={renaming()}
               onToggle={props.onToggle}
+              onNewSession={newSession()}
             />
           </Show>
         )}
@@ -549,7 +547,7 @@ function headingLabel(heading: SectionHeading | undefined, t: (key: HeadingKey) 
   return t("navigation.section.archived")
 }
 
-/** The Recent heading (`GroupHeader`) with a leading project avatar, group square or server icon. */
+/** A section's name with a chevron that folds it, after a group square or server icon. */
 function SectionHeader(props: {
   id: string
   label: string
@@ -563,6 +561,8 @@ function SectionHeader(props: {
   /** Keeps focus off the header while its rename field takes over. */
   renaming?: boolean
   onToggle: () => void
+  /** Shows a + at the header's end that starts a session in this section's project. */
+  onNewSession?: () => void
 }) {
   const language = useLanguage()
 
@@ -608,7 +608,7 @@ function SectionHeader(props: {
             <span class="shrink-0 font-normal text-v2-text-text-faint tabular-nums">{props.count}</span>
           </Show>
           <Icon
-            name="fill-triangle-down"
+            name="chevron-down"
             class="shrink-0 text-v2-icon-icon-muted transition-transform motion-reduce:transition-none"
             classList={{ "-rotate-90 rtl:rotate-90": props.collapsed }}
           />
@@ -622,7 +622,7 @@ function SectionHeader(props: {
             class="pointer-events-none absolute inset-y-0 end-2 flex w-4 items-center justify-center"
             classList={{
               "group-hover/header:opacity-0 group-focus-within/header:opacity-0 group-has-[[data-expanded]]/header:opacity-0":
-                !!props.menu,
+                !!props.menu || !!props.onNewSession,
             }}
           >
             <span
@@ -633,6 +633,22 @@ function SectionHeader(props: {
               }}
             />
           </span>
+        )}
+      </Show>
+      <Show when={props.onNewSession}>
+        {(create) => (
+          <div class="absolute inset-y-0 end-0.5 flex items-center">
+            <IconButton
+              variant="ghost-muted"
+              size="small"
+              data-action="navigation-project-new-session"
+              aria-label={language.t("navigation.section.newSession", { name: props.label })}
+              title={language.t("command.session.new")}
+              icon={<Icon name="plus" />}
+              class="shrink-0 opacity-0 group-hover/header:opacity-100 focus-visible:opacity-100"
+              onClick={() => create()()}
+            />
+          </div>
         )}
       </Show>
       <Show when={props.menu}>
@@ -800,27 +816,5 @@ function GroupNameField(props: { group: NavigationGroup; onCommit: (name: string
         }}
       />
     </div>
-  )
-}
-
-/** The sidebar's action button (`SidebarAction` in titlebar.tsx). */
-function ListAction(props: { action: string; icon: string; label: string; keybind: string[]; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      data-titlebar-tab-action
-      data-action={props.action}
-      class="group flex h-7 w-full shrink-0 items-center gap-2 rounded-[6px] px-2 text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-faint hover:text-v2-text-text-base"
-      aria-label={props.label}
-      onClick={() => props.onClick()}
-    >
-      <Icon name={props.icon} class="shrink-0" />
-      <span class="min-w-0 truncate">{props.label}</span>
-      <Show when={props.keybind.length > 0}>
-        <div class="ms-auto hidden shrink-0 group-hover:block group-focus-visible:block" aria-hidden="true">
-          <Keybind keys={props.keybind} variant="neutral" dir="ltr" />
-        </div>
-      </Show>
-    </button>
   )
 }

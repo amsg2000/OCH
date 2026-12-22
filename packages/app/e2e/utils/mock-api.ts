@@ -423,6 +423,12 @@ const Group = HttpApiGroup.make("mock")
     }),
   )
   .add(
+    HttpApiEndpoint.get("herdrProjectWorkflows", "/api/experimental/herdr/project/workflows", {
+      query: Schema.Struct({ projectID: Schema.String, directory: Schema.optional(Schema.String) }),
+      success: Json,
+    }),
+  )
+  .add(
     HttpApiEndpoint.post("herdrApprove", "/api/experimental/herdr/workflow/approve", {
       payload: Schema.Struct({ sessionID: Schema.String }),
       success: Json,

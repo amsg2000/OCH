@@ -22,10 +22,11 @@
   padding: 0 12px max(12px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
   padding-left: max(12px, env(safe-area-inset-left, 0px));
   padding-right: max(12px, env(safe-area-inset-right, 0px));
-  border-radius: 16px 16px 0 0;
-  background: var(--v2-background-bg-deep);
+  border-radius: 22px 22px 0 0;
+  background: var(--glass-dialog);
+  backdrop-filter: var(--glass-filter);
   color: var(--v2-text-text-base);
-  box-shadow: var(--v2-elevation-overlay);
+  box-shadow: var(--glass-shadow-floating);
   outline: none;
   app-region: no-drag;
 }

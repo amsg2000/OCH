@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   INITIAL_TITLEBAR_HISTORY_STATE,
+  selectTitlebarHistory,
   transitionTitlebarHistory,
   type HistoryLocation,
   type TitlebarHistoryEvent,
@@ -166,6 +167,13 @@ describe("titlebar history", () => {
 
     expect(step(arrived, "forward").to?.url).toBe("/settings?tab=appearance")
     expect(step(arrived, "back").to?.url).toBe("/")
+  })
+
+  test("Back and Forward are available only toward a visit, counting a pending traversal as done", () => {
+    const start = replay([visit("/"), visit("/a")]).state
+    expect(selectTitlebarHistory(INITIAL_TITLEBAR_HISTORY_STATE)).toEqual({ back: false, forward: false })
+    expect(selectTitlebarHistory(start)).toEqual({ back: true, forward: false })
+    expect(selectTitlebarHistory(step(start, "back").state)).toEqual({ back: false, forward: true })
   })
 
   test("an unchanged location keeps the same state object", () => {

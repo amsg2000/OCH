@@ -6,6 +6,7 @@ import { useLocal, type ModelKey, type ModelSelection } from "@/providers/models
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useProviders } from "@/providers/catalog/providers"
 import { useData } from "@/runtime/server/current"
+import { useLanguage } from "@/runtime/i18n/language"
 import { normalizeAgentList, normalizeProviderList } from "@/runtime/server/global-sync/utils"
 import { isFreeModel, useModels } from "@/providers/models/models"
 import { modelBadge } from "@/usage/limits"
@@ -27,18 +28,26 @@ import { composerModelLabelKey, composerModelLabels, composerProviderName } from
 
 const CONVERSATION_AGENT = "conversation"
 
-const HERDR_PLANNING = "herdr:planning"
+/** The built-in agents, first in the menu and in this order. */
+const BUILTIN_AGENTS = {
+  plan: "composer.agent.plan",
+  build: "composer.agent.build",
+  conversation: "composer.agent.chat",
+} as const
 
-const HERDR_PROGRAMMING = "herdr:programming"
+/** The Herdr team that does an agent's work while Herdr is on. Any other agent works without a team. */
+const HERDR_MODES = new Map<string | undefined, Herdr.Mode>([
+  ["plan", "planning"],
+  ["build", "programming"],
+])
+
+const isBuiltin = (name: string): name is keyof typeof BUILTIN_AGENTS => Object.hasOwn(BUILTIN_AGENTS, name)
 
 export type ComposerHerdrAgents = {
   available: () => boolean
   enabled: () => boolean
   mode: () => Herdr.Selection | undefined
   personas: () => readonly Herdr.CustomPersona[]
-  planningLabel: () => string
-  programmingLabel: () => string
-  unnamedLabel: () => string
   onSelect: (mode?: Herdr.Selection) => void
 }
 
@@ -50,6 +59,7 @@ export function createComposerControls(
   } = {},
 ) {
   const local = useLocal()
+  const language = useLanguage()
   const sdk = useWorkspaceLocation()
   const data = useData()
   const providers = useProviders(() => sdk().directory)
@@ -144,18 +154,19 @@ export function createComposerControls(
     const activePersona = herdrActive ? personas.find((item) => item.id === herdrMode) : undefined
     const currentAgent = local.agent.current()?.name ?? ""
 
-    const items =
-      herdrAvailable && herdr
-        ? [
-            ...baseOptions.map((name) => ({ id: name, label: name })),
-            { id: HERDR_PLANNING, label: herdr.planningLabel() },
-            { id: HERDR_PROGRAMMING, label: herdr.programmingLabel() },
-            ...personas.map((persona) => ({
-              id: persona.id,
-              label: persona.name?.trim() || herdr.unnamedLabel(),
-            })),
-          ]
-        : undefined
+    const names = [
+      ...Object.keys(BUILTIN_AGENTS).filter((name) => baseOptions.includes(name)),
+      ...baseOptions.filter((name) => !isBuiltin(name)),
+    ]
+
+    // Plan and Build go to the Herdr team while Herdr is on, and to the OpenCode model alone while it is off.
+    const items = [
+      ...names.map((name) => ({ id: name, label: isBuiltin(name) ? language.t(BUILTIN_AGENTS[name]) : name })),
+      ...(herdrActive ? personas : []).map((persona) => ({
+        id: persona.id,
+        label: persona.name?.trim() || language.t("herdr.team.unnamed"),
+      })),
+    ]
 
     const effectiveAgent =
       currentAgent === CONVERSATION_AGENT
@@ -173,53 +184,24 @@ export function createComposerControls(
           : currentAgent
 
     const selectedAgentItem =
-      effectiveAgent === CONVERSATION_AGENT
-        ? CONVERSATION_AGENT
-        : herdrActive && herdrMode === "planning"
-          ? HERDR_PLANNING
-          : herdrActive && herdrMode === "programming"
-            ? HERDR_PROGRAMMING
-            : activePersona
-              ? activePersona.id
-              : effectiveAgent
+      effectiveAgent === CONVERSATION_AGENT ? effectiveAgent : (activePersona?.id ?? effectiveAgent)
 
     const selectAgent = (value: string | undefined) => {
-      if (!herdr || !herdr.available()) {
-        local.agent.set(value)
-
-        return
-      }
-
-      if (value === HERDR_PLANNING) {
-        local.agent.set("plan")
-        herdr.onSelect("planning")
-
-        return
-      }
-
-      if (value === HERDR_PROGRAMMING) {
-        local.agent.set("build")
-        herdr.onSelect("programming")
-
-        return
-      }
-
       const persona = personas.find((item) => item.id === value)
 
       if (persona) {
         local.agent.set(persona.behavior === "programming" ? "build" : "plan")
-        herdr.onSelect(persona.id)
+        herdr?.onSelect(persona.id)
 
         return
       }
 
       local.agent.set(value)
 
-      if (value === CONVERSATION_AGENT) return
+      // Chat leaves the team as it is, so going back to Plan or Build returns to it.
+      if (!herdrActive || value === CONVERSATION_AGENT) return
 
-      if (herdr.enabled()) {
-        herdr.onSelect(undefined)
-      }
+      herdr?.onSelect(HERDR_MODES.get(value))
     }
 
     return {
@@ -296,9 +278,14 @@ export function createComposerModelSelection(input: {
   const key = () => {
     if (!configuredModel.ready()) return
 
-    return [prompt.model.current(), input.defaultModel?.(), input.agent()?.model, configuredModel(), recent(), fallback()].find(
-      (item): item is ModelKey => !!item && valid(item),
-    )
+    return [
+      prompt.model.current(),
+      input.defaultModel?.(),
+      input.agent()?.model,
+      configuredModel(),
+      recent(),
+      fallback(),
+    ].find((item): item is ModelKey => !!item && valid(item))
   }
 
   const current = () => {

@@ -4,10 +4,10 @@ export default {
   "action.checking": "Проверавам…",
   "action.downloading": "Преузимање…",
   "action.installRestart": "Инсталирајте и поново покрените",
-  "action.download": "Преузми OpenCode",
+  "action.download": "Преузми OCH",
   "action.installing": "Инсталирање…",
   "toast.latest.title": "Ажурни сте",
-  "toast.latest.description": "Користите најновију верзију OpenCode.",
+  "toast.latest.description": "Користите најновију верзију OCH.",
   "migration.title": "Прелазак са Beta на Stable",
   "migration.description":
     "OpenCode Beta за сада прелази на OpenCode Stable. Преузмите верзију {{version}}, а затим инсталирајте OpenCode из слике диска да бисте наставили да добијате ажурирања.",
@@ -32,8 +32,7 @@ export default {
   "action.reload": "Поново учитај за ажурирање",
   "action.reloading": "Поновно учитавање…",
   "web.ready.title": "Ажурирање је спремно",
-  "web.ready.message":
-    "Нова верзија OpenCode је спремна. Поново учитајте да бисте је користили у свим отвореним прозорима.",
+  "web.ready.message": "Нова верзија OCH је спремна. Поново учитајте да бисте је користили у свим отвореним прозорима.",
   "web.reload": "Поново учитај",
   "web.reset.title": "Поново учитај са сервера",
   "web.reset.description": "Обриши сачувану копију апликације и учитај тренутну верзију са сервера",

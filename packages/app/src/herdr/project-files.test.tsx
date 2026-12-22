@@ -163,7 +163,7 @@ function createFakeServer(key: typeof local, scopes: ScopeFixture[]) {
     objections: [],
     terminals: [],
     workers: [],
-    artifacts: { reports: [], notes: [] },
+    artifacts: { reports: [], answers: [], notes: [] },
   })
 
   const api = {

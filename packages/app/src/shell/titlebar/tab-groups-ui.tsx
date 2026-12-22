@@ -1024,7 +1024,7 @@ export function TabGroupHeader(props: { group: ComputedTabGroup }) {
       data-group-color={props.group.color}
       data-drop-over={tabGroups.isJoinTarget(props.group.key) ? "true" : undefined}
       style={shiftY() ? { transform: `translate3d(0, ${shiftY()}px, 0)` } : undefined}
-      class="group/group-row relative flex w-full min-w-0 shrink-0 select-none items-center gap-1.5 rounded-[6px]"
+      class="group/group-row relative flex w-full min-w-0 shrink-0 select-none items-center gap-1.5 rounded-[var(--glass-radius-row)]"
       onContextMenu={(event) => {
         event.preventDefault()
         setMenu("open", true)
@@ -1034,7 +1034,7 @@ export function TabGroupHeader(props: { group: ComputedTabGroup }) {
         type="button"
         aria-expanded={!props.group.collapsed}
         onClick={() => tabGroups.toggleCollapsed(props.group.key)}
-        class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-[6px] text-start focus-visible:-outline-offset-2"
+        class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-[var(--glass-radius-row)] text-start focus-visible:-outline-offset-2"
       >
         <span data-tab-group-chip data-group-color={props.group.color} class="max-w-full min-w-0">
           <span class="min-w-0 truncate" dir="auto">
