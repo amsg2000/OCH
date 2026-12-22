@@ -41,6 +41,7 @@ import { PluginHooks } from "../plugin/hooks.js"
 import { QuestionTool } from "../tool/plugin/question.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
+import { HerdrSession } from "./herdr.js"
 import { SessionModelTransport } from "./model-transport.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
@@ -126,7 +127,7 @@ export const baseTranscript = (input: {
       },
     ].filter((part) => part.text.length > 0),
     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
-    messages: input.messages.flatMap((message) =>
+    messages: HerdrSession.withoutAnsweredReports(input.messages).flatMap((message) =>
       toLLMMessages([message], input.model.ref, providerMetadataKey).map(
         (item): SessionRequestMessage =>
           message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },

@@ -356,7 +356,7 @@ function DetailedRow(props: {
           aria-current={props.row.selected ? "page" : undefined}
           data-status={props.row.status}
           data-state={props.row.selected ? "active" : undefined}
-          class="group flex w-full min-w-0 shrink-0 rounded-[6px] text-start hover:bg-v2-overlay-simple-overlay-hover focus-visible:-outline-offset-2 data-[state=active]:bg-v2-overlay-simple-overlay-pressed"
+          class="group flex w-full min-w-0 shrink-0 rounded-[var(--glass-radius-row)] text-start hover:bg-v2-overlay-simple-overlay-hover focus-visible:-outline-offset-2 data-[state=active]:bg-v2-overlay-simple-overlay-pressed"
           classList={{
             "opacity-50 hover:opacity-100 focus-visible:opacity-100": props.row.archived && !props.row.selected,
           }}
@@ -661,7 +661,7 @@ function RenameField(props: { value: string; label: string; onCommit: (value: st
       data-slot="navigation-rename"
       aria-label={props.label}
       value={props.value}
-      class="h-7 min-w-0 flex-1 rounded-[6px] border border-v2-border-border-base bg-v2-background-bg-base px-2 text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-base outline-none focus-visible:border-v2-border-border-focus"
+      class="h-7 min-w-0 flex-1 rounded-[var(--glass-radius-row)] border border-v2-border-border-base bg-v2-background-bg-base px-2 text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-base outline-none focus-visible:border-v2-border-border-focus"
       onKeyDown={(event) => {
         event.stopPropagation()
 

@@ -243,10 +243,7 @@ export function HomeSessionsView(props: HomeSessionsViewProps) {
       class="min-h-0 min-w-0 flex-1 flex flex-col"
       aria-label={props.language.t("sidebar.project.recentSessions")}
     >
-      <div
-        class="sticky top-0 z-30 shrink-0 bg-v2-background-bg-base pb-1 pt-6 md:pb-3 md:pt-12"
-        onWheel={props.onWheel}
-      >
+      <div class="sticky top-px z-30 mt-px shrink-0 glass-bar pb-1 pt-6 md:pb-3 md:pt-12" onWheel={props.onWheel}>
         <HomeSessionSearch
           {...props}
           showLocations={showLocations()}
@@ -459,8 +456,7 @@ function HomeSessionSearch(
             data-component="home-session-search-panel"
             onMouseDown={(event) => event.preventDefault()}
             class={`
-              absolute flex flex-col overflow-hidden rounded-[12px]
-              bg-v2-background-bg-base shadow-[var(--v2-elevation-floating)]
+              absolute flex flex-col overflow-hidden glass-floating
             `}
             style={{
               top: "-6px",
@@ -523,8 +519,8 @@ function HomeSessionSearch(
         <label
           data-slot="home-session-search-field"
           class={`
-            relative z-20 flex h-9 w-full items-center gap-2 rounded-[6px] py-1 ps-3 pe-2
-            bg-v2-background-bg-layer-02/60 text-v2-icon-icon-muted transition-[background-color,box-shadow]
+            relative z-20 flex h-9 w-full items-center gap-2 rounded-[var(--glass-radius-control)] py-1 ps-3 pe-2
+            bg-[var(--glass-control)] shadow-[var(--glass-shadow-control)] text-v2-icon-icon-muted transition-[background-color,box-shadow]
             duration-[120ms] ease-in-out hover:bg-v2-background-bg-layer-02 focus-within:bg-v2-background-bg-layer-02
           `}
         >
@@ -700,9 +696,9 @@ function HomeSessionGroupHeader(props: {
       ref={element}
       class={`
         pointer-events-none sticky top-[68px] flex h-7 min-w-0 items-center justify-between
-        bg-v2-background-bg-base ps-1.5 md:ps-3 md:top-[108px]
+        ps-1.5 md:ps-3 md:top-[108px]
       `}
-      classList={{ "home-session-group-header z-[5]": !!props.elevated, "z-10": !props.elevated }}
+      classList={{ "home-session-group-header glass-bar z-[5]": !!props.elevated, "z-10": !props.elevated }}
     >
       <div class={HOME_SECTION_LABEL} style={{ opacity: props.titleOpacity }}>
         {props.title}
@@ -738,7 +734,7 @@ function HomeSessionRow(
       data-component="home-session-row-container"
       data-project-name={!!showProjectName()}
       data-session-id={props.record.session.id}
-      class="group/session relative flex h-10 min-w-0 items-center rounded-[6px] outline-none focus:outline-none focus-visible:outline-none"
+      class="group/session relative flex h-10 min-w-0 items-center rounded-[var(--glass-radius-row)] outline-none focus:outline-none focus-visible:outline-none"
       onContextMenu={(event) => {
         // While renaming, keep the native menu so paste and spelling work.
         if (editor()) return
@@ -814,7 +810,7 @@ function HomeSessionRow(
           aria-haspopup="menu"
           aria-expanded={!!menu()}
           class={`
-            flex h-10 min-w-0 w-full flex-1 shrink-0 cursor-default items-center rounded-[6px] border-0
+            flex h-10 min-w-0 w-full flex-1 shrink-0 cursor-default items-center rounded-[var(--glass-radius-row)] border-0
             bg-transparent py-3 ps-1.5 pe-3 md:ps-3 text-start text-v2-text-text-muted [font-weight:530]
             transition-[background-color,color,box-shadow] duration-[120ms] ease-in-out
             hover:bg-v2-overlay-simple-overlay-hover

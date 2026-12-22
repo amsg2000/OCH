@@ -321,6 +321,36 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("confirm asks despite an allow rule, until the user always allows that resource", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "*", resource: "*", effect: "allow" }])
+      const confirm = (id: string, resource: string): Partial<Permission.AssertInput> => ({
+        id: Permission.ID.create(id),
+        action: "herdr_cli",
+        resources: [resource],
+        save: [resource],
+        confirm: true,
+      })
+      const first = yield* waitForRequest(confirm("per_first", "claude: make"))
+      const other = yield* waitForRequest(confirm("per_other", "claude: rm build"))
+      yield* first.service.reply({ requestID: first.request.id, reply: "always" })
+      yield* Fiber.join(first.fiber)
+      // The saved answer covers only its own resource, so the other request keeps waiting.
+      expect(yield* first.service.list()).toMatchObject([{ id: other.request.id }])
+      yield* first.service.assert(assertion(confirm("per_again", "claude: make")))
+      yield* first.service.reply({ requestID: other.request.id, reply: "once" })
+      yield* Fiber.join(other.fiber)
+
+      yield* setRules([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "herdr_cli", resource: "*", effect: "deny" },
+      ])
+      const blocked = yield* first.service.assert(assertion(confirm("per_denied", "claude: ls"))).pipe(Effect.flip)
+      expect(blocked).toBeInstanceOf(Permission.BlockedError)
+      expect(yield* first.service.list()).toEqual([])
+    }),
+  )
+
   it.effect("allows and denies from explicit rules without asking", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "read", resource: "*", effect: "allow" }])

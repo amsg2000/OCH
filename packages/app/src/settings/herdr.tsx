@@ -152,6 +152,10 @@ export default function SettingsHerdr(props: { directory?: string }) {
       personas.map((persona) => (persona.id === id ? { ...persona, ...fields } : persona)),
     )
 
+  const lead = createMemo(() => Herdr.lead(profile()))
+  // A custom CLI runs once per task and has no conversation to send to.
+  const leads = () => profile().workers.filter((worker) => !worker.disabled && worker.engine !== "custom")
+
   const openTeam = (mode: Herdr.Selection) => setState({ mode, worker: undefined })
 
   const changeWorker = (id: string, fields: Partial<Herdr.Persona>) =>
@@ -420,6 +424,47 @@ export default function SettingsHerdr(props: { directory?: string }) {
                     {language.t("herdr.worker.add")}
                   </Button>
                 </div>
+                <Show when={workers().length > 0}>
+                  <p class="text-v2-text-text-muted">{language.t("herdr.worker.offDescription")}</p>
+                </Show>
+                <Show when={leads().length > 0}>
+                  <SettingsList>
+                    <SettingsRow title={language.t("herdr.relay")} description={language.t("herdr.relay.description")}>
+                      <Switch
+                        hideLabel
+                        checked={lead() !== undefined}
+                        onChange={(relay) => change((current) => ({ ...current, relay }))}
+                      >
+                        {language.t("herdr.relay")}
+                      </Switch>
+                    </SettingsRow>
+                    <Show when={lead()}>
+                      {(selected) => (
+                        <SettingsRow
+                          title={language.t("herdr.relay.lead")}
+                          description={language.t("herdr.relay.lead.description")}
+                        >
+                          <select
+                            class={herdrField}
+                            aria-label={language.t("herdr.relay.lead")}
+                            onChange={(event) => {
+                              const id = event.currentTarget.value
+                              change((current) => ({ ...current, lead: id }))
+                            }}
+                          >
+                            <For each={leads()}>
+                              {(worker) => (
+                                <option value={worker.id} selected={worker.id === selected().id}>
+                                  {`${label(worker)} (@${worker.id})`}
+                                </option>
+                              )}
+                            </For>
+                          </select>
+                        </SettingsRow>
+                      )}
+                    </Show>
+                  </SettingsList>
+                </Show>
                 <For each={workers()}>
                   {(id) => {
                     const worker = () => profile().workers.find((item) => item.id === id)
@@ -450,9 +495,25 @@ export default function SettingsHerdr(props: { directory?: string }) {
                                 aria-expanded={selected() === id}
                                 onClick={() => setState("worker", selected() === id ? undefined : id)}
                               >
-                                <span class="text-v2-text-text-base">{label(persona())}</span>
-                                <span class="text-v2-text-text-muted">{engineLabel()}</span>
+                                <span
+                                  classList={{
+                                    "text-v2-text-text-base": !persona().disabled,
+                                    "text-v2-text-text-muted": !!persona().disabled,
+                                  }}
+                                >
+                                  {label(persona())}
+                                </span>
+                                <span class="text-v2-text-text-muted">
+                                  {persona().disabled ? language.t("herdr.worker.off") : engineLabel()}
+                                </span>
                               </button>
+                              <Switch
+                                hideLabel
+                                checked={!persona().disabled}
+                                onChange={(checked) => changeWorker(id, { disabled: checked ? undefined : true })}
+                              >
+                                {language.t("herdr.worker.enabledNamed", { name: label(persona()) })}
+                              </Switch>
                               <Button
                                 size="small"
                                 variant="ghost-danger"

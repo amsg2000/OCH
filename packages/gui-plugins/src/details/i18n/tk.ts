@@ -35,13 +35,13 @@ export default {
   "move.recovery.remove": "Worktree-i poz",
   "mcp.manage": "MCP serwerlerini dolandyryň",
   timedOut: "Serwer jogap bermek üçin gaty köp wagt aldy",
-  "setup.mcp": "OpenCode bilen serwer goşuň",
+  "setup.mcp": "OCH bilen serwer goşuň",
   "setup.mcp.prompt":
     "Global OpenCode konfigurasiýama MCP serweri goşmaga kömek et. Haýsy hyzmaty birikdirmek isleýändigimi sora, soňra ony sazla we birikýändigini barla.",
-  "setup.plugins": "OpenCode bilen plugin goşuň",
+  "setup.plugins": "OCH bilen plugin goşuň",
   "setup.plugins.prompt":
     "Global OpenCode konfigurasiýama plugin goşmaga kömek et. Onuň näme etmelidigini sora, plugin teklip et, soňra ony goş.",
-  "setup.skills": "OpenCode bilen täze başarnyk",
+  "setup.skills": "OCH bilen täze başarnyk",
   "setup.skills.prompt":
     "Global konfigurasiýamda täze OpenCode başarnygyny ýazmaga kömek et. Onuň saňa näme öwretmelidigini sora, soňra onuň SKILL.md faýlyny ýaz.",
   changesFailed: "Üýtgeşmeleri ýükläp bolmady",

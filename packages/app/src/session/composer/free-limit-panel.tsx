@@ -94,7 +94,7 @@ export function SessionFreeLimitPanel(props: { resetAt: number | null; selection
     <div
       data-component="session-free-limit"
       role="status"
-      class="flex flex-col gap-4 rounded-xl bg-v2-background-bg-base p-2 [[data-color-scheme=dark]_&]:bg-v2-background-bg-layer-01 shadow-[var(--v2-elevation-raised)] [font-family:var(--v2-font-family-sans)]"
+      class="flex flex-col gap-4 glass-raised p-2 [font-family:var(--v2-font-family-sans)]"
     >
       <div class="flex flex-col gap-0.5 ps-1.5 pe-1 pt-1">
         <div class="text-[13px] font-[530] leading-[var(--line-height-base)] text-v2-text-text-base">

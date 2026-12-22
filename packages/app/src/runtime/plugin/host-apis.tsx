@@ -37,6 +37,7 @@ import {
   type Tabs,
 } from "@opencode/plugin/gui"
 import { BuiltinPanel, BuiltinPromptGate, type BuiltinOpenOptions, type BuiltinStoreFrom, type BuiltinStoreOptions } from "@opencode/plugin/gui/builtin"
+import { publishHerdrWorkflow, registerHerdrPoller } from "@/herdr/workflow-feed"
 import { usePlatform } from "@/runtime/platform/platform"
 import { startDragOut } from "@/runtime/platform/drag-out"
 import { same } from "@/runtime/persistence/equality"
@@ -493,7 +494,13 @@ export function createHostApis() {
     }),
     embeds: () => embeds,
     ui: () => ui,
-    herdr: () => ({ Files: HerdrFilesPane }),
+    herdr: () => ({
+      Files: HerdrFilesPane,
+      feed: (session) => ({
+        publish: (workflow) => publishHerdrWorkflow(session.server.id, session.id, workflow),
+        close: registerHerdrPoller(session.server.id, session.id),
+      }),
+    }),
   }
 
   return {

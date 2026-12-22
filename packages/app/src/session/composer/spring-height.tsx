@@ -102,7 +102,7 @@ export const queueStagger = motionTuning.number("docks.stagger", {
 })
 
 const surface =
-  "data-[moving]:overflow-clip data-[dock-border-underlay]:rounded-xl data-[dock-border-underlay]:bg-v2-background-bg-base [[data-color-scheme=dark]_&[data-dock-border-underlay]]:bg-v2-background-bg-layer-01"
+  "data-[moving]:overflow-clip data-[dock-border-underlay]:rounded-[var(--glass-radius-raised)] data-[dock-border-underlay]:bg-[var(--glass-raised)] data-[dock-border-underlay]:[backdrop-filter:var(--glass-filter)]"
 
 // The composer and the docks that stand in for it as one surface: a new face grows the region to its height on one
 // spring while the old face closes in its own box above or below it, so the two never draw over each other. Faces

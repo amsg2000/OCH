@@ -73,6 +73,8 @@ export type TabRegions = {
 export type LayoutRoute =
   | { type: "home" }
   | { type: "automations" }
+  | { type: "projects" }
+  | { type: "library" }
   | { type: "settings" }
   | { type: "connect" }
   | { type: "components" }
@@ -85,6 +87,10 @@ export const currentRoute = (pathname: string, search: string): LayoutRoute => {
   if (parts.length === 0) return { type: "home" }
 
   if (parts[0] === "automations") return { type: "automations" }
+
+  if (parts[0] === "projects") return { type: "projects" }
+
+  if (parts[0] === "library") return { type: "library" }
 
   if (parts[0] === "settings") return { type: "settings" }
 

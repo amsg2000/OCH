@@ -22,6 +22,12 @@ describe("lastAssistantWithUsage", () => {
     expect(lastAssistantWithUsage(messages)?.tokens.input).toBe(30)
   })
 
+  test("skips a Herdr worker's answer, which used none of this session's context window", () => {
+    expect(lastAssistantWithUsage([assistant("msg_a", 10), assistant("msg_herdr_answer_b_0", 0)])?.tokens.input).toBe(
+      10,
+    )
+  })
+
   test("resets usage at completed compaction until the next assistant reports it", () => {
     const compaction: SessionMessageInfo = {
       id: "msg_compaction",

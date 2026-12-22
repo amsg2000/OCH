@@ -4,10 +4,10 @@ export default {
   "action.checking": "Yoxlanılır…",
   "action.downloading": "Yüklənir…",
   "action.installRestart": "Quraşdır və yenidən başlat",
-  "action.download": "OpenCode-u endir",
+  "action.download": "OCH-u endir",
   "action.installing": "Quraşdırılır…",
   "toast.latest.title": "Ən son versiyadan istifadə edirsiniz",
-  "toast.latest.description": "OpenCode-un ən son versiyasından istifadə edirsiniz.",
+  "toast.latest.description": "OCH-un ən son versiyasından istifadə edirsiniz.",
   "migration.title": "Beta-dan Stable-a keçin",
   "migration.description":
     "Hələlik OpenCode Beta, OpenCode Stable-a keçir. Yeniləmələri almağa davam etmək üçün {{version}} versiyasını endirin, sonra OpenCode-u disk obrazından quraşdırın.",
@@ -32,8 +32,7 @@ export default {
   "action.reload": "Yeniləmək üçün yenidən yüklə",
   "action.reloading": "Yenidən yüklənir…",
   "web.ready.title": "Yeniləmə hazırdır",
-  "web.ready.message":
-    "OpenCode-un yeni versiyası hazırdır. Bütün açıq pəncərələrdə istifadə etmək üçün yenidən yükləyin.",
+  "web.ready.message": "OCH-un yeni versiyası hazırdır. Bütün açıq pəncərələrdə istifadə etmək üçün yenidən yükləyin.",
   "web.reload": "Yenidən yüklə",
   "web.reset.title": "Serverdən yenidən yüklə",
   "web.reset.description": "Tətbiqin saxlanmış nüsxəsini təmizlə və serverin cari versiyasını yüklə",

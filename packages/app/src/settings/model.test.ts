@@ -10,7 +10,6 @@ import {
   questionComposerAvailable,
   recentSessionsAvailable,
   resolveSidebarOrganize,
-  newNavigationAvailable,
   resolveNavigation,
   monoDefault,
   monoFontFamily,
@@ -323,14 +322,5 @@ describe("New navigation settings", () => {
       "pin",
       "archive",
     ])
-  })
-
-  test("is offered on local and dev builds and on any dev server", () => {
-    expect(newNavigationAvailable("local")).toBe(true)
-    expect(newNavigationAvailable("dev")).toBe(true)
-    expect(newNavigationAvailable("beta")).toBe(false)
-    expect(newNavigationAvailable("prod")).toBe(false)
-    expect(newNavigationAvailable(undefined, true)).toBe(true)
-    expect(newNavigationAvailable(undefined)).toBe(false)
   })
 })

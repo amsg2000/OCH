@@ -41,6 +41,11 @@ export type Reply = typeof Reply.Type
 export interface AssertInput extends Omit<Request, "id" | "message"> {
   readonly id?: ID
   readonly agent?: Agent.ID
+  /**
+   * Asks the user even when the rules allow the action, unless they saved "Always allow" for it. For actions of an
+   * external agent, which the agent's own rules were not written for.
+   */
+  readonly confirm?: boolean
 }
 
 /** The requester fields of a permission request made by a tool call. */
@@ -171,6 +176,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Pe
 interface Pending {
   readonly request: Request
   readonly agent?: Agent.ID
+  readonly confirm?: boolean
   readonly deferred: Deferred.Deferred<void, DeclinedError | CorrectedError>
 }
 
@@ -243,8 +249,13 @@ const layer = Layer.effect(
       const policy = ManagedPolicy.toolPolicy(statements, input, options)
       if (policy?.effect === "deny") return { effect: "deny" as const, message: policy.message, policy: base }
       const saveDenied = ManagedPolicy.saveDenied(statements, input, options)
-      const effective = saveDenied ? base : PermissionPolicy.fallback(base, yield* savedPolicy())
-      const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources, options)
+      const grants = saveDenied ? PermissionPolicy.fromRules() : yield* savedPolicy()
+      const effective = PermissionPolicy.fallback(base, grants)
+      const allowed = PermissionPolicy.evaluateAll(effective, input.action, input.resources, options)
+      const effect =
+        input.confirm && PermissionPolicy.evaluateAll(grants, input.action, input.resources, options) !== "allow"
+          ? "ask"
+          : allowed
       const event = yield* hooks.trigger("permission", "evaluate", {
         sessionID: input.sessionID,
         agent: input.agent,
@@ -270,7 +281,9 @@ const layer = Layer.effect(
       // When an evaluate hook downgraded `allow` to `ask`, unattended rules must explicitly allow the request
       // rather than inheriting the pre-hook `allow` from `effective`.
       const settled =
-        effect === "ask" ? PermissionPolicy.override(effective, unattended) : PermissionPolicy.fromRules(unattended)
+        effect === "ask" && !input.confirm
+          ? PermissionPolicy.override(effective, unattended)
+          : PermissionPolicy.fromRules(unattended)
       if (
         (effect === "ask" || input.resources.length > 0) &&
         PermissionPolicy.evaluateAll(settled, input.action, input.resources, options) === "allow"
@@ -312,11 +325,11 @@ const layer = Layer.effect(
       }
     }
 
-    const create = (request: Request, agent?: Agent.ID) =>
+    const create = (request: Request, input: Pick<AssertInput, "agent" | "confirm">) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const deferred = yield* Deferred.make<void, DeclinedError | CorrectedError>()
-          const item = { request, agent, deferred }
+          const item = { request, agent: input.agent, confirm: input.confirm, deferred }
           if (closed) {
             yield* Deferred.fail(deferred, new DeclinedError())
             return item
@@ -335,7 +348,7 @@ const layer = Layer.effect(
       if (closed) return { id: input.id ?? ID.create(), effect: "deny" as const }
       const result = yield* evaluateInput(input)
       const value = request(input, result)
-      if (result.effect === "ask") yield* create(value, input.agent)
+      if (result.effect === "ask") yield* create(value, input)
       return { id: value.id, effect: result.effect }
     })
 
@@ -347,7 +360,7 @@ const layer = Layer.effect(
           Effect.gen(function* () {
             if (result.effect === "deny") return yield* blocked(input, result)
             if (result.effect === "allow") return
-            const item = yield* create(request(input, result), input.agent)
+            const item = yield* create(request(input, result), input)
             return yield* restore(Deferred.await(item.deferred)).pipe(
               // Deliberate defect tunnel: leaves wrap execution in blanket `mapError`, which
               // must not convert a user's decline into model-facing tool output. The decline
@@ -425,7 +438,7 @@ const layer = Layer.effect(
 
           for (const [id, item] of pending) {
             if (item.request.metadata?.required === true) continue
-            const result = yield* evaluateInput({ ...item.request, agent: item.agent }).pipe(
+            const result = yield* evaluateInput({ ...item.request, agent: item.agent, confirm: item.confirm }).pipe(
               Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
             )
             if (result?.effect !== "allow") continue

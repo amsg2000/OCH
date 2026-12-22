@@ -51,6 +51,8 @@ function controls(): ComposerControls {
     agents: {
       available: [{ name: "build", mode: "primary" }],
       options: ["build"],
+      items: [{ id: "build", label: "Build" }],
+      selectedItem: "build",
       current: "build",
       visible: true,
       select() {},

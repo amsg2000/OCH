@@ -36,13 +36,13 @@ export default {
   "move.recovery.remove": "Worktree löschen",
   "mcp.manage": "MCP-Server verwalten",
   timedOut: "Der Server hat zu lange für eine Antwort gebraucht",
-  "setup.mcp": "Server mit OpenCode hinzufügen",
+  "setup.mcp": "Server mit OCH hinzufügen",
   "setup.mcp.prompt":
     "Hilf mir, einen MCP-Server zu meiner globalen OpenCode-Konfiguration hinzuzufügen. Frag mich, welchen Dienst ich verbinden möchte, richte ihn dann ein und prüfe, ob die Verbindung funktioniert.",
-  "setup.plugins": "Plugin mit OpenCode hinzufügen",
+  "setup.plugins": "Plugin mit OCH hinzufügen",
   "setup.plugins.prompt":
     "Hilf mir, ein Plugin zu meiner globalen OpenCode-Konfiguration hinzuzufügen. Frag mich, was es tun soll, schlage ein Plugin vor und füge es dann hinzu.",
-  "setup.skills": "Neuer Skill mit OpenCode",
+  "setup.skills": "Neuer Skill mit OCH",
   "setup.skills.prompt":
     "Hilf mir, einen neuen OpenCode-Skill in meiner globalen Konfiguration zu schreiben. Frag mich, was er dir beibringen soll, und schreibe dann seine SKILL.md.",
   changesFailed: "Änderungen konnten nicht geladen werden",

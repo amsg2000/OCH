@@ -61,8 +61,8 @@ test("Herdr snapshots the teams and keeps the location below the composer after 
   await expect(toggle).toHaveAttribute("aria-checked", "false")
   await settings.click()
   const coordinator = page.getByRole("combobox", { name: "Coordinator model" })
-  const planning = page.getByRole("button", { name: "Planning", exact: true })
-  const programming = page.getByRole("button", { name: "Programming", exact: true })
+  const planning = page.getByRole("button", { name: "Plan", exact: true })
+  const programming = page.getByRole("button", { name: "Build", exact: true })
 
   await expect(page.getByRole("heading", { name: "Herdr settings", exact: true })).toBeVisible()
   await expect(planning).toHaveAttribute("aria-pressed", "true")
@@ -184,7 +184,7 @@ test("Herdr keeps each team's instructions in the shared coordinator card", asyn
   const coordinatorSkills = coordinatorCard.getByLabel("Skills (Markdown)")
 
   await expect(coordinator).toHaveValue("opencode/legacy")
-  await expect(coordinatorCard.getByRole("heading", { name: "Instructions for Planning" })).toBeVisible()
+  await expect(coordinatorCard.getByRole("heading", { name: "Instructions for Plan" })).toBeVisible()
   await expect(coordinatorRules).toHaveValue("Review the plan.")
   await expect(coordinatorCard.getByText("plan-checklist", { exact: true })).toBeVisible()
   await page.getByRole("button", { name: "Architect Antigravity CLI", exact: true }).click()
@@ -193,9 +193,9 @@ test("Herdr keeps each team's instructions in the shared coordinator card", asyn
   await expect(architect.getByRole("combobox", { name: "Worker model" })).toHaveValue("existing-local-model")
   await expect(architect.getByLabel("Rules", { exact: true })).toHaveValue("Check interfaces.")
   await coordinator.selectOption("")
-  await page.getByRole("button", { name: "Programming", exact: true }).click()
+  await page.getByRole("button", { name: "Build", exact: true }).click()
   await expect(coordinator).toHaveValue("")
-  await expect(coordinatorCard.getByRole("heading", { name: "Instructions for Programming" })).toBeVisible()
+  await expect(coordinatorCard.getByRole("heading", { name: "Instructions for Build" })).toBeVisible()
   await expect(coordinatorRules).toHaveValue("Implement the approved plan.")
   await expect(coordinatorCard.getByText("plan-checklist", { exact: true })).toHaveCount(0)
   await coordinator.selectOption({ label: "Shared coordinator" })
@@ -214,6 +214,7 @@ test("Herdr keeps each team's instructions in the shared coordinator card", asyn
   await expect(coordinatorRules).toHaveValue("Review examples for accuracy.")
   await page.getByRole("link", { name: "Session", exact: true }).click()
   await expect(editor(page)).toBeEditable()
+  await page.getByRole("switch", { name: "Herdr off" }).click()
   await page.getByRole("button", { name: "Choose agent", exact: true }).click()
   await page.getByRole("menuitemradio", { name: "Documentation reviewer", exact: true }).click()
   await expect(page.getByRole("switch", { name: "Herdr on" })).toHaveAttribute("aria-checked", "true")
@@ -270,11 +271,11 @@ test("Herdr CLI catalog and worker edits persist and only the selected tool is s
   await page.getByRole("button", { name: "Remove model discarded-model", exact: true }).click()
   await page.getByLabel("Default model for new workers").selectOption("small-model")
 
-  const programming = system.getByRole("button", { name: "Programming", exact: true })
+  const programming = system.getByRole("button", { name: "Build", exact: true })
   await programming.click()
   await expect(programming).toHaveAttribute("aria-pressed", "true")
   await expect(catalog).toHaveAttribute("aria-expanded", "true")
-  await system.getByRole("button", { name: "Planning", exact: true }).click()
+  await system.getByRole("button", { name: "Plan", exact: true }).click()
   await page.getByRole("button", { name: "Remove worker Critic", exact: true }).click()
   await page.getByRole("button", { name: "Add worker", exact: true }).click()
   await page.getByLabel("Persona name").fill("Custom worker")
@@ -290,7 +291,8 @@ test("Herdr CLI catalog and worker edits persist and only the selected tool is s
   await page.getByRole("link", { name: "Session", exact: true }).click()
   await expect(editor(page)).toBeEditable()
   await page.getByRole("button", { name: "Choose agent", exact: true }).click()
-  await page.getByRole("menuitemradio", { name: "Planning", exact: true }).click()
+  await page.getByRole("menuitemradio", { name: "Plan", exact: true }).click()
+  await page.getByRole("switch", { name: "Herdr off" }).click()
   await editor(page).fill("Plan the change.")
 
   const created = page.waitForRequest(
@@ -965,7 +967,7 @@ test("backspacing keeps confirmed branch results until the broader search answer
   await expect(options).toHaveText([...closed, "clover-fix"])
 })
 
-test("the dark new session panel exposes no lighter background at its rounded corners", async ({ page }) => {
+test("the dark new session panel shows the window's backdrop at its rounded corners", async ({ page }) => {
   await page.setViewportSize({ width: 935, height: 522 })
   await openDraft(page, { name: "PanelCorner", seed: { theme: { id: "oc-2", scheme: "dark" } } })
   await expect(page.locator("html")).toHaveAttribute("data-color-scheme", "dark")
@@ -973,10 +975,14 @@ test("the dark new session panel exposes no lighter background at its rounded co
 
   if (!box) throw new Error("New-session panel bounds are unavailable")
   const screenshot = await page.screenshot()
+  const left = Math.floor(box.x)
+  const right = Math.ceil(box.x + box.width) - 1
+  const top = Math.floor(box.y)
+  const bottom = Math.ceil(box.y + box.height) - 1
 
-  // Sample the four corner pixels, which lie outside the rounded panel.
+  // Each corner pixel lies outside the rounded panel; the one beside it lies outside the panel's box.
   const corners = await page.evaluate(
-    async ({ source, points }) => {
+    async ({ source, pairs }) => {
       const image = new Image()
       image.src = source
       await image.decode()
@@ -986,20 +992,26 @@ test("the dark new session panel exposes no lighter background at its rounded co
       const context = canvas.getContext("2d")!
       context.drawImage(image, 0, 0)
 
-      return points.map((point) => Array.from(context.getImageData(point.x, point.y, 1, 1).data))
+      const color = (point: { x: number; y: number }) =>
+        Array.from(context.getImageData(point.x, point.y, 1, 1).data)
+
+      return pairs.map((pair) => ({ corner: color(pair.corner), backdrop: color(pair.backdrop) }))
     },
     {
       source: `data:image/png;base64,${screenshot.toString("base64")}`,
-      points: [
-        { x: Math.floor(box.x), y: Math.floor(box.y) },
-        { x: Math.ceil(box.x + box.width) - 1, y: Math.floor(box.y) },
-        { x: Math.floor(box.x), y: Math.ceil(box.y + box.height) - 1 },
-        { x: Math.ceil(box.x + box.width) - 1, y: Math.ceil(box.y + box.height) - 1 },
+      pairs: [
+        { corner: { x: left, y: top }, backdrop: { x: left - 2, y: top - 2 } },
+        { corner: { x: right, y: top }, backdrop: { x: right + 2, y: top - 2 } },
+        { corner: { x: left, y: bottom }, backdrop: { x: left - 2, y: bottom + 2 } },
+        { corner: { x: right, y: bottom }, backdrop: { x: right + 2, y: bottom + 2 } },
       ],
     },
   )
 
-  expect(corners.filter(([red, green, blue, alpha]) => red > 8 || green > 8 || blue > 8 || alpha !== 255)).toEqual([])
+  // The backdrop is a gradient and the panel casts a soft shadow, so neighbours differ by a shade at most.
+  expect(
+    corners.filter((pair) => pair.corner.some((value, index) => Math.abs(value - pair.backdrop[index]) > 12)),
+  ).toEqual([])
 })
 
 test("a pending worktree session shows immediately, keeps its draft, and hands off to the created session", async ({
@@ -1814,12 +1826,12 @@ for (const row of [
     await expect(composer.locator('[data-action="composer-model"]')).toHaveText("Accent ModelFree")
     await view.editor.fill("Inspect this fixture workspace.")
     await expect(send).toBeEnabled()
-    await expectBackground(send, "icon-button-contrast")
+    await expectBackground(send, "accent")
     await send.hover()
-    await expectBackground(send, "icon-button-contrast")
+    await expectBackground(send, "accent")
     await composer.locator('[data-action="composer-model"]').press("Tab")
     await expect(send).toBeFocused()
-    await expectBackground(send, "icon-button-contrast")
+    await expectBackground(send, "accent")
     const message = page.locator('[data-slot="user-message-text"]')
     await expect(message).toHaveText("Check this fixture workspace.")
     await expectToken(message, "background-color", "--v2-background-bg-layer-02")
@@ -1845,7 +1857,7 @@ for (const row of [
     expect((await refreshed).ok()).toBe(true)
     await expect(page).toHaveURL(url)
     await expect(view.editor).toHaveText("Inspect this fixture workspace.")
-    await expectBackground(send, "icon-button-contrast")
+    await expectBackground(send, "accent")
     // SAFETY: the fixture event matches the generated OpenCodeEvent shape for its type.
     await view.push([
       {
@@ -1859,7 +1871,7 @@ for (const row of [
     await view.editor.fill("")
     const stop = composer.getByRole("button", { name: "Stop", exact: true })
     await expect(stop).toBeEnabled()
-    await expectBackground(stop, "icon-button-contrast")
+    await expectBackground(stop, "accent")
   })
 }
 

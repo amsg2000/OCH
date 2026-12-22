@@ -4,10 +4,10 @@ export default {
   "action.checking": "Tikrinama…",
   "action.downloading": "Atsisiunčiama…",
   "action.installRestart": "Įdiekite ir paleiskite iš naujo",
-  "action.download": "Atsisiųsti „OpenCode“",
+  "action.download": "Atsisiųsti „OCH“",
   "action.installing": "Diegiama…",
   "toast.latest.title": "Jūs esate atnaujintas",
-  "toast.latest.description": "Naudojate naujausią OpenCode versiją.",
+  "toast.latest.description": "Naudojate naujausią OCH versiją.",
   "migration.title": "Pereiti iš beta į stabilią versiją",
   "migration.description":
     "Kol kas „OpenCode Beta“ perkeliama į „OpenCode Stable“. Atsisiųskite {{version}} versiją, tada įdiekite „OpenCode“ iš disko atvaizdžio, kad ir toliau gautumėte naujinimus.",
@@ -33,7 +33,7 @@ export default {
   "action.reloading": "Įkeliama iš naujo…",
   "web.ready.title": "Atnaujinimas paruoštas",
   "web.ready.message":
-    "Nauja OpenCode versija paruošta. Įkelkite iš naujo, kad ji būtų naudojama visuose atvertuose languose.",
+    "Nauja OCH versija paruošta. Įkelkite iš naujo, kad ji būtų naudojama visuose atvertuose languose.",
   "web.reload": "Įkelti iš naujo",
   "web.reset.title": "Įkelti iš serverio",
   "web.reset.description": "Išvalyti išsaugotą programos kopiją ir įkelti dabartinę serverio versiją",

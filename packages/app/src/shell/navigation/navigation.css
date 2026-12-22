@@ -1,7 +1,17 @@
 /* New navigation Sessions list. Rows are the tab rows (tab-nav.css); only what the list adds is styled here. */
 
-/* The Customize button sits at the end of the New session row, so the label stops short of it. */
-[data-slot="navigation-new-session-row"] > [data-titlebar-tab-action] {
+/* The fixed rows read as a menu: full-strength labels on taller rows than the sessions below them. */
+[data-component="navigation-list"] [data-titlebar-tab-action] {
+  height: 32px;
+  color: var(--v2-text-text-base);
+}
+
+[data-component="navigation-list"] [data-titlebar-tab-action] [data-component="icon"] {
+  color: var(--v2-icon-icon-base);
+}
+
+/* The Filter button sits at the end of the last row, so the label stops short of it. */
+[data-component="navigation-list"] [data-action="navigation-more"] {
   padding-inline-end: 32px;
 }
 
@@ -13,8 +23,8 @@
   opacity: 1;
 }
 
-/* The shelf's divider runs the sidebar's full width, past the list's insets. */
-[data-slot="navigation-running-divider"] {
+/* These dividers run the sidebar's full width, past the list's insets. */
+:is([data-slot="navigation-running-divider"], [data-slot="navigation-divider"]) {
   position: absolute;
   top: 0;
   inset-inline: calc(1px - var(--sidebar-inset-start, 11px)) calc(1px - var(--sidebar-inset-end, 3px));
@@ -64,23 +74,77 @@
 }
 
 /*
- * Inline row actions take the status mark's place while the pointer or focus is on the row. Behind them the row's own
- * fill fades in, so the title fades out under the buttons instead of being cut. The fade widens with more buttons.
+ * A title fades at its own end, which in a mirrored sidebar is the other side for a left-to-right title. The link then
+ * makes room for the row's buttons instead of fading under them.
+ */
+[data-component="navigation-list"]
+  [data-slot="navigation-row"]
+  [data-titlebar-tab][data-orientation]
+  [data-titlebar-tab-link][data-slot="tab-link"] {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+[data-component="navigation-list"]
+  [data-slot="navigation-row"]:has(> [data-slot="navigation-row-actions"]):is(:hover, :focus-within, [data-selected])
+  [data-titlebar-tab][data-orientation]:not([data-editing="true"])
+  [data-titlebar-tab-link][data-slot="tab-link"] {
+  padding-inline-end: var(--navigation-row-reserve);
+}
+
+[data-component="navigation-list"] [data-titlebar-tab-title] {
+  text-align: left;
+}
+
+[data-component="navigation-list"]:dir(rtl) [data-titlebar-tab-title] {
+  text-align: right;
+}
+
+[data-component="navigation-list"]
+  [data-titlebar-tab][data-title-overflow="true"]:not([data-editing="true"])
+  [data-titlebar-tab-title] {
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 20px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 20px), transparent);
+}
+
+[data-component="navigation-list"]
+  [data-titlebar-tab][data-title-overflow="true"]:not([data-editing="true"])
+  [data-titlebar-tab-title]:dir(rtl) {
+  -webkit-mask-image: linear-gradient(to left, black calc(100% - 20px), transparent);
+  mask-image: linear-gradient(to left, black calc(100% - 20px), transparent);
+}
+
+/*
+ * Inline row actions take the status mark's place while the pointer or focus is on the row. On a two-line row the row's
+ * own fill fades in behind them, so the first line fades out under the buttons. The fade widens with more buttons.
  */
 [data-slot="navigation-row"] {
   --navigation-row-fill: transparent;
   --navigation-row-fade: 16px;
+  --navigation-row-reserve: 32px;
+}
+
+[data-slot="navigation-row"]:has(> [data-count="2"]) {
+  --navigation-row-reserve: 58px;
+}
+
+[data-slot="navigation-row"]:has(> [data-count="3"]) {
+  --navigation-row-reserve: 84px;
+}
+
+[data-slot="navigation-row"]:has(> :is([data-count="4"], [data-count="5"])) {
+  --navigation-row-reserve: 110px;
 }
 
 [data-slot="navigation-row"]:has(> [data-slot="navigation-row-actions"]:not([data-count="1"])) {
   --navigation-row-fade: 24px;
 }
 
-[data-slot="navigation-row"]:is(:hover, :focus-within) {
+[data-slot="navigation-row"][data-details="detailed"]:is(:hover, :focus-within) {
   --navigation-row-fill: var(--v2-overlay-simple-overlay-hover);
 }
 
-[data-slot="navigation-row"][data-selected] {
+[data-slot="navigation-row"][data-details="detailed"][data-selected] {
   --navigation-row-fill: var(--v2-overlay-simple-overlay-pressed);
 }
 
@@ -95,19 +159,15 @@
   height: 28px;
   margin-block: auto;
   padding-inline: var(--navigation-row-fade) 4px;
-  border-start-end-radius: 6px;
-  border-end-end-radius: 6px;
-  background:
-    linear-gradient(to right, transparent, var(--navigation-row-fill) var(--navigation-row-fade)),
-    linear-gradient(to right, transparent, var(--v2-background-bg-deep) var(--navigation-row-fade));
+  border-start-end-radius: var(--glass-radius-row);
+  border-end-end-radius: var(--glass-radius-row);
+  background: linear-gradient(to right, transparent, var(--navigation-row-fill) var(--navigation-row-fade));
   opacity: 0;
   pointer-events: none;
 }
 
 [data-slot="navigation-row-actions"]:dir(rtl) {
-  background:
-    linear-gradient(to left, transparent, var(--navigation-row-fill) var(--navigation-row-fade)),
-    linear-gradient(to left, transparent, var(--v2-background-bg-deep) var(--navigation-row-fade));
+  background: linear-gradient(to left, transparent, var(--navigation-row-fill) var(--navigation-row-fade));
 }
 
 /* On a two-line row they sit on the first line, over the time. */
@@ -118,6 +178,23 @@
 }
 
 [data-slot="navigation-row"]:is(:hover, :focus-within):not(:has([data-editing="true"], [data-slot="navigation-rename"]))
+  > [data-slot="navigation-row-actions"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* The actions have no colour of their own to cover the age with, so it steps aside. */
+[data-slot="navigation-row"]:has(> [data-slot="navigation-row-actions"]):is(:hover, :focus-within):not(
+    :has([data-editing="true"], [data-slot="navigation-rename"])
+  )
+  [data-slot="navigation-row-age"] {
+  opacity: 0;
+}
+
+/* The selected row keeps its buttons in sight, unless its end has a status to show. */
+[data-slot="navigation-row"][data-selected][data-status="idle"]:not(
+    :has([data-editing="true"], [data-slot="navigation-rename"])
+  )
   > [data-slot="navigation-row-actions"] {
   opacity: 1;
   pointer-events: auto;

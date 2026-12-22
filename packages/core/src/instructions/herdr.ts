@@ -11,11 +11,14 @@ const key = Instructions.Key.make("core/herdr/team")
 
 type Storage = { fs: FileSystem.FileSystem; data: string }
 
-export class PersonaBudgetError extends Schema.TaggedError<PersonaBudgetError>()("HerdrInstructions.PersonaBudgetError", {
-  agent: Schema.String,
-  bytes: Schema.Int,
-  limit: Schema.Int,
-}) {
+export class PersonaBudgetError extends Schema.TaggedError<PersonaBudgetError>()(
+  "HerdrInstructions.PersonaBudgetError",
+  {
+    agent: Schema.String,
+    bytes: Schema.Int,
+    limit: Schema.Int,
+  },
+) {
   override get message() {
     return `Herdr Settings: the persona of agent "${this.agent}" is ${this.bytes} bytes of UTF-8 text, over the ${this.limit}-byte limit. Shorten its rules, skills or imported skills in Herdr Settings.`
   }
@@ -111,7 +114,13 @@ export function personaRevision(input: Herdr.Instructions) {
 
 export function make(member: Herdr.Membership, storage?: Storage): Instructions.List {
   const profile = HerdrSession.profile(member)
-  const worker = profile.workers.find((item) => item.id === member.worker)
+  // A worker reads its own settings even when the coordinator's team has since turned it off.
+  const worker = HerdrSession.configured(member).workers.find((item) => item.id === member.worker)
+  const relays =
+    !member.worker &&
+    !member.consultation &&
+    Herdr.lead(HerdrSession.configured(member), HerdrSession.hasSession) !== undefined
+  const disabled = HerdrSession.disabledWorkers(member).join(", ")
   const label = JSON.stringify(HerdrSession.label(member))
   const scope =
     HerdrSession.behavior(member) === "planning"
@@ -126,16 +135,20 @@ export function make(member: Herdr.Membership, storage?: Storage): Instructions.
       ? `You are worker "${worker.id}" for the active Herdr team ${label}. ${scope}`
       : `You coordinate the active Herdr team ${label}. ${scope}`,
     roster && `The worker IDs available to the herdr tool are: ${roster}.`,
+    disabled &&
+      `The user turned off these workers for now: ${disabled}. Do not contact them or wait for them; continue with the active team.`,
     worker
-      ? "Use herdr to contact an active teammate, or send a concise question to coordinator when blocked. When reviewing a submitted plan, inspect it with herdr_workflow (action: status) and record your own agree or object directly. Skip acknowledgements. Your assignment results are reported to the coordinator."
-      : "Handle simple requests yourself. Delegate focused work only when needed. Native workers report asynchronously. Subscription CLI workers run as persistent sessions (and on hc can run in parallel and message each other directly) and return their result in the tool response. Do not poll native workers or resend work that is still running.",
+      ? "Use herdr to contact an active teammate, or send a concise question to coordinator when blocked. A teammate whose question you receive as a herdr-message gets your last message as the answer. When reviewing a submitted plan, inspect it with herdr_workflow (action: status, passing packageIDs to read specific packages) and record your own agree or object directly. Skip acknowledgements. Your assignment results are reported to the coordinator."
+      : relays
+        ? "OpenCode itself sends the user's messages to the workers, which a herdr-relay message shows, and shows the user their answers unmodified. Never answer, repeat, translate or summarize what was relayed. You are asked when the user addresses you, when you own the next step of a plan, or after the workers answered. Your job is the plan: when their answers settle or change it, write it with herdr_workflow in English, in the form your rules and skills require. When there is nothing to add to the plan, say so in one short sentence. Use the herdr tool only for the plan's own work, such as collecting agreements and running packages. Workers report asynchronously. Do not poll workers or resend work that is still running."
+        : "Handle simple requests yourself. Delegate focused work only when needed. Workers run in parallel, keep their conversation between messages, can message each other directly, and report asynchronously. Only a worker on a custom CLI returns its result in the tool response. Do not poll workers or resend work that is still running.",
     worker
       ? "Write every artifact behind the coordinator in English: plans, reports, notes and peer messages, including what you send to the coordinator or a teammate. Only the coordinator's conversation with the user follows the user's language."
       : "Write and keep every artifact behind the coordinator in English: plans, reports, notes and peer messages to workers. Only your conversation with the user follows the user's language.",
     !worker &&
       "Translate questions and results into the user's language. Preserve technical identifiers. Consolidate questions, then send the answer to the worker that asked, with the relevant context. Translating an artifact for the user never changes it: the stored English artifact and its approval fingerprint stay exactly as they were, so show the translation only in the conversation.",
     !worker &&
-      "Use herdr_workflow when executing structured multi-package plans: submit level-4 work packages (on edits, send only changedPackages to peers for re-agreement), collect peer agree/object on the exact fingerprint, request user approve_plan to lock the plan, then run start_package -> submit_report -> submit_review -> close_package (pass startNext: true on batch_start/close_package to advance directly without extra turns).",
+      "Use herdr_workflow when executing structured multi-package plans: submit level-4 work packages (on edits, pass upsertPackages/removePackageIDs and send only changedPackages IDs to peers for re-agreement), collect peer agree/object on the exact fingerprint, request user approve_plan to lock the plan, then run start_package -> submit_report -> submit_review -> close_package (pass reportFromWorker on submit_report/submit_review to avoid repeating worker output, and startNext: true on batch_start/close_package to advance directly without extra turns).",
     HerdrSession.canRequestPlanning(member) &&
       "When a design or requirements decision blocks implementation, call herdr_plan with the exact question, current work, relevant paths and the worker that needs the decision. Issue it alone. Planning's background report returns to this session automatically. Continue the original task using the decision, relaying just the relevant parts to the blocked worker. Ask the user only if the decision requires information or authorization they have not given.",
     member.consultation &&

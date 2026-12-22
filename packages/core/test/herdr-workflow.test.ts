@@ -3,12 +3,29 @@ import { Deferred, Effect, Fiber } from "effect"
 import { ChildProcess } from "effect/process"
 import path from "node:path"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Agent } from "@opencode/core/agent"
 import { HerdrGit } from "@opencode/core/herdr/git"
 import { HerdrWorkflowEngine } from "@opencode/core/herdr/workflow"
+import { Flag } from "@opencode/core/flag"
 import { KV } from "@opencode/core/kv"
+import { Location } from "@opencode/core/location"
+import { Permission } from "@opencode/core/permission"
+import { AbsolutePath } from "@opencode/core/schema"
+import { Session } from "@opencode/core/session"
+import { HerdrSession } from "@opencode/core/session/herdr"
+import { SessionMessage } from "@opencode/core/session/message"
+import { HerdrWorkflowTool } from "@opencode/core/tool/plugin/herdr-workflow"
+import { Herdr } from "@opencode/schema/herdr"
 import { HerdrWorkflow } from "@opencode/schema/herdr-workflow"
+import { Money } from "@opencode/schema/money"
+import { Project } from "@opencode/schema/project"
+import { Tool } from "@opencode/schema/tool"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Global } from "@opencode/util/global"
 import { AppProcess } from "@opencode/util/process"
+import { DateTime, Layer, Schema, Stream } from "effect"
+import { initRepo } from "./fixture/git"
+import { tempGlobalLayer } from "./fixture/global"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
@@ -28,7 +45,11 @@ const pkg = (id: string, overrides: Partial<HerdrWorkflow.WorkPackage> = {}): He
   ...overrides,
 })
 
-const it = testEffect(AppNodeBuilder.build(LayerNode.group([AppProcess.node, KV.node]), []))
+const it = testEffect(
+  AppNodeBuilder.build(LayerNode.group([AppProcess.node, KV.node, Global.node]), [
+    Global.node.replace(tempGlobalLayer),
+  ]),
+)
 
 const check = (status: "passed" | "failed", sourceHash: string): HerdrWorkflow.CheckRecord => ({
   command: "bun test",
@@ -910,5 +931,210 @@ describe("HerdrWorkflowEngine workflow notes", () => {
       expect(reloadedNotesOnly).toEqual(notesOnly.state)
       expect(HerdrWorkflowEngine.hasPlan(reloadedNotesOnly)).toBe(false)
     }),
+  )
+
+  test("upsertPlan applies partial package updates and removals without resending unchanged packages", () => {
+    const p1 = pkg("1.1.1.1")
+    const p2 = pkg("1.1.1.2", { dependsOn: [p1.id] })
+    const p3 = pkg("1.1.1.3")
+    const initial = HerdrWorkflowEngine.submitPlan(undefined, [p1, p2, p3])
+    expect(initial.ok).toBe(true)
+    if (!initial.ok) return
+
+    const updatedP2 = pkg("1.1.1.2", { dependsOn: [p1.id], objective: "Updated objective only" })
+    const p4 = pkg("1.1.1.4", { dependsOn: [p2.id] })
+    const patched = HerdrWorkflowEngine.upsertPlan(initial.state, {
+      upsertPackages: [updatedP2, p4],
+      removePackageIDs: [p3.id],
+    })
+    expect(patched.ok).toBe(true)
+    if (!patched.ok) return
+    expect(patched.state.packages.map((item) => item.id)).toEqual(["1.1.1.1", "1.1.1.2", "1.1.1.4"])
+    expect(patched.changedPackages).toEqual(["1.1.1.2", "1.1.1.3", "1.1.1.4"])
+    expect(patched.state.fingerprint).toBe(HerdrWorkflowEngine.planFingerprint([p1, updatedP2, p4]))
+
+    expect(HerdrWorkflowEngine.upsertPlan(patched.state, {}).ok).toBe(false)
+    expect(HerdrWorkflowEngine.upsertPlan(patched.state, { upsertPackages: [p1, p1] }).ok).toBe(false)
+    expect(
+      HerdrWorkflowEngine.upsertPlan(patched.state, { upsertPackages: [p1], removePackageIDs: [p1.id] }).ok,
+    ).toBe(false)
+    expect(
+      HerdrWorkflowEngine.upsertPlan(patched.state, {
+        removePackageIDs: [HerdrWorkflow.PackageID.make("9.9.9.9")],
+      }).ok,
+    ).toBe(false)
+  })
+
+  it.live(
+    "reuses precheck acceptance in submit_review, filters status packages, and resolves reportFromWorker",
+    () =>
+      Effect.all([tmpdirScoped(), tmpdirScoped()]).pipe(
+        Effect.flatMap(([repoDir, counterDir]) =>
+          Effect.gen(function* () {
+            const kv = yield* KV.Service
+            const processes = yield* AppProcess.Service
+            const global = yield* Global.Service
+            yield* Effect.promise(() => initRepo(repoDir.path))
+            yield* Effect.promise(() => Bun.write(path.join(repoDir.path, "src/index.ts"), "export const ok = 1\n"))
+
+            const counterFile = path.join(counterDir.path, "runs.txt")
+            const countCmd = `bun -e 'const fs = require("node:fs"); const f = ${JSON.stringify(counterFile)}; fs.appendFileSync(f, "1");'`
+
+            const coordinatorID = Session.ID.make("ses_workflow_opt")
+            const activation = "54c9f14b-7f1d-4957-8788-2896b5d1abd2"
+            const team: Herdr.Membership = {
+              mode: "programming",
+              activation,
+              settings: {
+                programming: {
+                  workers: [
+                    { id: Herdr.Worker.make("implementer"), engine: "opencode" },
+                    { id: Herdr.Worker.make("reviewer"), engine: "custom", cliID: "cli-review" },
+                  ],
+                },
+              },
+            }
+            const makeSession = (id: Session.ID, metadata: Session.Info["metadata"], parentID?: Session.ID) =>
+              Session.Info.make({
+                id,
+                parentID,
+                projectID: Project.ID.global,
+                title: id,
+                cost: Money.USD.zero,
+                tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+                time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
+                location: Location.Ref.make({ directory: AbsolutePath.make(repoDir.path) }),
+                metadata,
+              })
+            const coordinator = makeSession(coordinatorID, { herdr: JSON.parse(JSON.stringify(team)) })
+            const implementerID = HerdrSession.workerID(coordinatorID, "implementer", activation)
+            const implementer = makeSession(
+              implementerID,
+              { herdr: JSON.parse(JSON.stringify({ ...team, worker: "implementer" })) },
+              coordinatorID,
+            )
+
+            const sessionsMap = new Map<Session.ID, Session.Info>([
+              [coordinator.id, coordinator],
+              [implementer.id, implementer],
+            ])
+            const assistantMsg = Schema.decodeUnknownSync(SessionMessage.Assistant)({
+              id: SessionMessage.ID.make("msg_impl_report"),
+              type: "assistant",
+              agent: "general",
+              model: { id: "impl-model", providerID: "opencode" },
+              content: [{ type: "text", text: "Implemented `src/index.ts` cleanly." }],
+              tokens: { input: 10, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+              time: { created: 1, completed: 2 },
+            })
+
+            const flags = Flag.Service.of({
+              current: () => ({
+                ...Flag.resolve({ entries: [], channel: "local" }),
+                herdr: { enabled: true, source: "config" as const },
+              }),
+              changes: () => Stream.never,
+              all: Effect.die("unused"),
+              enabled: () => Effect.succeed(true),
+            })
+            const sessions = yield* Session.Service.pipe(
+              Effect.provide(
+                Layer.mock(Session.Service, {
+                  get: (id: Session.ID) => {
+                    const found = sessionsMap.get(id)
+                    return found ? Effect.succeed(found) : Effect.fail(new Session.NotFoundError({ sessionID: id }))
+                  },
+                  context: (id: Session.ID) => Effect.succeed(id === implementerID ? [assistantMsg] : []),
+                  revert: {
+                    stage: () => Effect.die("unused"),
+                    clear: () => Effect.die("unused"),
+                    commit: () => Effect.die("unused"),
+                  },
+                }),
+              ),
+            )
+            const permission = yield* Permission.Service.pipe(
+              Effect.provide(
+                Layer.mock(Permission.Service, {
+                  assert: () => Effect.void,
+                }),
+              ),
+            )
+
+            const runTool = HerdrWorkflowTool.makeExecute({ flags, sessions, kv, permission, processes, global })
+            const ctx = (sessionID: Session.ID): Tool.Context => ({
+              id: Tool.CallID.make("call_wf"),
+              sessionID,
+              messageID: SessionMessage.ID.make("msg_wf"),
+              agent: Agent.defaultID,
+              progress: () => Effect.void,
+              tool: { call: () => Effect.die("unused") },
+            })
+
+            const p1 = pkg("1.1.1.1", { acceptanceCommand: countCmd })
+            const p2 = pkg("1.1.1.2", { dependsOn: [p1.id] })
+            yield* runTool({ action: "submit_plan", packages: [p1, p2] }, ctx(coordinatorID))
+
+            // Partial update via upsertPackages updates only 1.1.1.2 without resending 1.1.1.1.
+            const upserted = JSON.parse(
+              (yield* runTool(
+                {
+                  action: "submit_plan",
+                  upsertPackages: [pkg("1.1.1.2", { dependsOn: [p1.id], objective: "Sharpened scope" })],
+                },
+                ctx(coordinatorID),
+              )).output,
+            )
+            expect(upserted.changedPackages).toEqual(["1.1.1.2"])
+
+            // Targeted status returns selectedPackages only for the requested IDs.
+            const status = JSON.parse(
+              (yield* runTool({ action: "status", packageIDs: [p2.id] }, ctx(implementerID))).output,
+            )
+            expect(status.selectedPackages.map((item: HerdrWorkflow.WorkPackage) => item.id)).toEqual(["1.1.1.2"])
+            expect(status.selectedPackages[0].objective).toBe("Sharpened scope")
+
+            yield* runTool({ action: "agree" }, ctx(implementerID))
+            yield* runTool({ action: "agree", worker: Herdr.Worker.make("reviewer") }, ctx(coordinatorID))
+            yield* runTool({ action: "approve_plan" }, ctx(coordinatorID))
+            yield* runTool({ action: "start_package", packageID: p1.id }, ctx(coordinatorID))
+
+            // Record CLI reviewer output and run submit_report + submit_review via reportFromWorker.
+            yield* HerdrWorkflowEngine.saveWorkerOutput(
+              kv,
+              coordinatorID,
+              undefined,
+              Herdr.Worker.make("reviewer"),
+              "VERDICT: PASS - verified all edge cases.",
+            )
+            const reported = JSON.parse(
+              (yield* runTool(
+                { action: "submit_report", reportFromWorker: Herdr.Worker.make("implementer") },
+                ctx(coordinatorID),
+              )).output,
+            )
+            expect(reported.status).toBe("in_review")
+
+            const reviewed = JSON.parse(
+              (yield* runTool(
+                { action: "submit_review", verdict: "PASS", reportFromWorker: Herdr.Worker.make("reviewer") },
+                ctx(coordinatorID),
+              )).output,
+            )
+            expect(reviewed.status).toBe("sealed")
+
+            // Acceptance command ran once in submit_report and was reused in submit_review because sourceHash matched.
+            const runs = yield* Effect.promise(() => Bun.file(counterFile).text())
+            expect(runs).toBe("1")
+
+            const saved = yield* HerdrWorkflowEngine.load(kv, coordinatorID)
+            expect(saved?.active?.executorReport).toBe("Implemented `src/index.ts` cleanly.")
+            expect(saved?.active?.reviewerReport).toBe("VERDICT: PASS - verified all edge cases.")
+
+            const closed = JSON.parse((yield* runTool({ action: "close_package" }, ctx(coordinatorID))).output)
+            expect(closed.status).toBe("done")
+          }),
+        ),
+      ),
   )
 })

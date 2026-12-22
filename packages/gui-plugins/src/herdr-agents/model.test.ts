@@ -25,7 +25,6 @@ import {
   draft,
   formDraft,
   formState,
-  indicator,
   leave,
   messageText,
   origin,
@@ -92,7 +91,7 @@ function response(
     objections: [],
     terminals: [...terminals],
     workers: [...workers],
-    artifacts: { reports: [], notes: [] },
+    artifacts: { reports: [], answers: [], notes: [] },
   }
 }
 
@@ -133,15 +132,11 @@ function delivered(input: ExperimentalHerdrWorkerMessageInput): Promise<HerdrWor
 }
 
 describe("herdr-agents worker classification", () => {
-  test("an interactive CLI on hc is attachable and reports its own status", () => {
+  test("an interactive CLI on hc is attachable", () => {
     const worker = terminalWorker("hc-ses_a-claude-1")
     const state = loaded({}, "A", "ses_a", [worker])
 
     expect(classify(worker)).toBe("terminal")
-    expect(indicator(worker, false)).toBe("working")
-    expect(indicator({ ...worker, status: "blocked" }, false)).toBe("blocked")
-    expect(indicator({ ...worker, status: "idle" }, false)).toBe("idle")
-    expect(indicator({ ...worker, status: "error" }, false)).toBe("error")
     expect(attachTarget(state, "A", "claude")).toEqual({
       sessionID: "ses_a",
       target: "hc-ses_a-claude-1",
@@ -154,7 +149,6 @@ describe("herdr-agents worker classification", () => {
     const state = loaded({}, "A", "ses_a", [builtInWithoutHc])
 
     expect(classify(builtInWithoutHc)).toBe("one-shot")
-    expect(indicator(builtInWithoutHc, false)).toBe("one-shot")
     expect(attachTarget(state, "A", "codex")).toBeUndefined()
   })
 
@@ -167,14 +161,28 @@ describe("herdr-agents worker classification", () => {
     expect(attachTarget(state, "A", "other")).toBeUndefined()
   })
 
-  test("a native OpenCode worker takes replies, shows blocked requests, and has no terminal", () => {
+  test("a subscription CLI worker with a session takes replies and has no terminal", () => {
+    const worker: HerdrWorkerStatus = {
+      id: "codex",
+      engine: "codex",
+      interactive: true,
+      status: "idle",
+      sessionID: "ses_codex",
+    }
+
+    const state = loaded({}, "A", "ses_a", [worker])
+
+    expect(classify(worker)).toBe("native")
+    expect(classify({ ...worker, status: "not_started", sessionID: undefined })).toBe("native")
+    expect(attachTarget(state, "A", "codex")).toBeUndefined()
+    expect(startReply(state, "A", "codex", "hello").start.ok).toBe(true)
+  })
+
+  test("a native OpenCode worker takes replies and has no terminal", () => {
     const worker = nativeWorker("ses_child_1")
     const state = loaded({}, "A", "ses_a", [worker, { ...nativeWorker(undefined, "not_started"), id: "reviewer" }])
 
     expect(classify(worker)).toBe("native")
-    expect(indicator(worker, false)).toBe("working")
-    expect(indicator(worker, true)).toBe("blocked")
-    expect(indicator(nativeWorker("ses_child_1", "idle"), false)).toBe("idle")
     expect(attachTarget(state, "A", "implementer")).toBeUndefined()
     expect(startReply(state, "A", "implementer", "go on").start.ok).toBe(true)
     // A worker that has not started has no session to reply to.
@@ -484,6 +492,9 @@ describe("herdr-agents native messages", () => {
     expect(origin(user({ herdr: { from: "user", to: "implementer", origin: "user-reply" } }))).toEqual({
       kind: "user-reply",
     })
+    expect(origin(user({ herdr: { from: "user", to: "implementer", origin: "relay" } }))).toEqual({
+      kind: "user-reply",
+    })
     expect(origin(user({ herdr: { from: "reviewer", to: "implementer" } }))).toEqual({ kind: "peer", from: "reviewer" })
     expect(origin(user({ herdr: { from: "coordinator" } }))).toEqual({ kind: "coordinator" })
     expect(origin(user(undefined))).toEqual({ kind: "coordinator" })
@@ -507,6 +518,31 @@ describe("herdr-agents native messages", () => {
     expect(messageText(assistant)).toBe("Done.")
     expect(messageText({ ...assistant, content: [{ type: "reasoning", text: "only thoughts" }] })).toBeUndefined()
     expect(messageText(user(undefined, "task"))).toBe("task")
+  })
+
+  test("a question to a teammate shows who it is for and the reply", () => {
+    type Tool = Extract<
+      Extract<SessionMessageInfo, { type: "assistant" }>["content"][number],
+      { readonly type: "tool" }
+    >
+
+    const input = { to: "reviewer", message: "Is it sound?" }
+
+    const asked = (state: Tool["state"]): SessionMessageInfo => ({
+      id: "msg_3",
+      type: "assistant",
+      time: { created: 0 },
+      agent: "implementer",
+      model: { providerID: "p", id: "m" },
+      content: [{ type: "tool", id: "call_1", name: "herdr", time: { created: 0 }, state }],
+    })
+
+    const running = asked({ status: "running", input, metadata: {} })
+    expect(origin(running)).toEqual({ kind: "question", to: "reviewer" })
+    expect(messageText(running)).toBe("Is it sound?")
+    expect(messageText(asked({ status: "completed", input, content: [{ type: "text", text: "Yes." }] }))).toBe(
+      "Is it sound?\n\nreviewer: Yes.",
+    )
   })
 })
 

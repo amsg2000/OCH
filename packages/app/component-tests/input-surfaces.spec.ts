@@ -96,10 +96,10 @@ for (const control of ["text-input", "textarea"]) {
 
     await page.addStyleTag({
       content: `[data-component="${control}-v2"] {
-        --v2-background-bg-base: rgb(20, 30, 40);
+        --glass-control: rgb(20, 30, 40);
         --v2-background-bg-layer-01: rgb(50, 60, 70);
         --v2-overlay-simple-overlay-hover: rgba(10, 20, 30, 0.1);
-        --v2-elevation-input: 0px 0px 0px 3px rgb(1, 2, 3);
+        --glass-shadow-control: 0px 0px 0px 3px rgb(1, 2, 3);
         --v2-elevation-button-neutral: 0px 0px 0px 7px rgb(4, 5, 6);
       }`,
     })
@@ -164,10 +164,10 @@ test("select fields match the text input surfaces with inset feedback", async ({
 
   await page.addStyleTag({
     content: `[data-component="select-v2"] {
-      --v2-background-bg-base: rgb(20, 30, 40);
+      --glass-control: rgb(20, 30, 40);
       --v2-background-bg-layer-01: rgb(50, 60, 70);
       --v2-overlay-simple-overlay-hover: rgba(10, 20, 30, 0.1);
-      --v2-elevation-input: 0px 0px 0px 3px rgb(1, 2, 3);
+      --glass-shadow-control: 0px 0px 0px 3px rgb(1, 2, 3);
       --v2-elevation-button-neutral: 0px 0px 0px 7px rgb(4, 5, 6);
     }`,
   })

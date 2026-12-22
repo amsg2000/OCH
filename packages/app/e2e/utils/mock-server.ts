@@ -43,7 +43,7 @@ export const emptyHerdrWorkflow = () => ({
   objections: [],
   terminals: [],
   workers: [],
-  artifacts: { reports: [], notes: [] },
+  artifacts: { reports: [], answers: [], notes: [] },
 })
 
 // A hook's replacement response.
@@ -872,16 +872,17 @@ function mockHandlers(
           Effect.promise(async () => config.beforeAgentsResponse?.()).pipe(
             Effect.as({
               location: location(config, requestDirectory(config, ctx.request)),
-              data: [
-                {
-                  id: "build",
-                  name: "Build",
-                  mode: "primary",
+              // Herdr scenarios choose between the server's three built-in primary agents.
+              data: (config.flags?.herdr ? (["build", "conversation", "plan"] as const) : (["build"] as const)).map(
+                (id) => ({
+                  id,
+                  name: { build: "Build", conversation: "Chat", plan: "Plan" }[id],
+                  mode: "primary" as const,
                   hidden: false,
                   request: { settings: {}, headers: {}, body: {} },
                   permissions: [],
-                },
-              ],
+                }),
+              ),
             }),
           ),
         provider: () =>
@@ -1035,6 +1036,8 @@ function mockHandlers(
             return Effect.succeed({ delivered: true, duplicate: false, childSessionID: ctx.payload.childSessionID })
           })
         },
+        // No scenario saves Herdr plans for a project, so its library is empty.
+        herdrProjectWorkflows: () => Effect.succeed({ items: [] }),
         herdrApprove: () =>
           Effect.succeed({
             state: null,

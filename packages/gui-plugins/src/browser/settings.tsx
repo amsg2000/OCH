@@ -103,6 +103,20 @@ export default function BrowserSettings(props: { target?: string }) {
   // one closed "Advanced" section.
   return (
     <ui.SettingsLayout title={ctx.t("settings.title")}>
+      <ui.SettingsSection>
+        <ui.SettingsRow
+          id="settings-browser-enabled"
+          title={ctx.t("settings.enabled.title")}
+          description={ctx.t("settings.enabled.description")}
+        >
+          <ui.Switch
+            label={ctx.t("settings.enabled.title")}
+            hideLabel
+            checked={!!preferences.value.enabled}
+            onChange={(enabled) => preferences.set({ ...preferences.value, enabled })}
+          />
+        </ui.SettingsRow>
+      </ui.SettingsSection>
       <ui.SettingsSection title={ctx.t("settings.import.title")}>
         <Show when={jobs.unsaved()}>
           {(message) => (
@@ -186,6 +200,7 @@ export default function BrowserSettings(props: { target?: string }) {
             label={ctx.t("settings.links.title")}
             hideLabel
             checked={preferences.value.links}
+            disabled={!preferences.value.enabled}
             onChange={(links) => preferences.set({ ...preferences.value, links })}
           />
         </ui.SettingsRow>
@@ -246,6 +261,7 @@ export default function BrowserSettings(props: { target?: string }) {
               label={ctx.t("settings.agentPages.title")}
               hideLabel
               checked={preferences.value.agentPages !== false}
+              disabled={!preferences.value.enabled}
               onChange={(agentPages) =>
                 preferences.update((draft) => {
                   draft.agentPages = agentPages

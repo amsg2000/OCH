@@ -82,14 +82,15 @@
 
 @media (hover: hover) {
   [data-titlebar-tab]:not(:where([data-slot="mobile-tabs-drawer"] *)):is(:hover, :has(:focus-visible))
-    [data-slot="tab-close"]:has(> button) [data-slot="tab-status"] {
+    [data-slot="tab-close"]:has(> button)
+    [data-slot="tab-status"] {
     opacity: 0;
   }
 }
 
 [data-titlebar-tab],
 [data-titlebar-tab-action] {
-  --tab-base: var(--v2-background-bg-deep);
+  --tab-base: transparent;
   --tab-overlay: transparent;
   background: linear-gradient(var(--tab-overlay), var(--tab-overlay)), var(--tab-base);
 }
@@ -147,6 +148,11 @@
   --tab-overlay: var(--v2-overlay-simple-overlay-pressed);
 }
 
+[data-titlebar-tab]:not(:where([data-slot="mobile-tabs-drawer"] *))[data-active="true"] {
+  --tab-overlay: var(--glass-control);
+  box-shadow: var(--glass-shadow-control);
+}
+
 [data-titlebar-tab-action]:is(:hover, :focus-visible) {
   --tab-overlay: var(--v2-overlay-simple-overlay-hover);
 }
@@ -158,10 +164,6 @@
 
 [data-titlebar-tab-action]:is(:active, [data-state="pressed"]) {
   --tab-overlay: var(--v2-overlay-simple-overlay-pressed);
-}
-
-[data-titlebar-tab]:is(:hover, :has(:focus-visible), [data-state="pressed"], [data-status]) [data-slot="tab-close"] {
-  background: linear-gradient(var(--tab-overlay), var(--tab-overlay)), var(--tab-base);
 }
 
 [data-titlebar-tab][data-editing="true"] [data-slot="tab-close"] {
@@ -197,12 +199,6 @@
     )
     [data-slot="tab-link"] {
     --tab-title-fade-offset: var(--tab-link-inset);
-  }
-
-  [data-slot="vertical-tabs-sidebar"]
-    [data-titlebar-tab]:not(:hover, :has(:focus-visible), [data-status])
-    [data-slot="tab-close"] {
-    background: transparent;
   }
 }
 
@@ -514,7 +510,9 @@
   filter: none;
 }
 
-[data-shortcut-hints] [data-titlebar-tab] [data-slot="project-avatar-initial"]:has(~ [data-slot="project-avatar-label"]),
+[data-shortcut-hints]
+  [data-titlebar-tab]
+  [data-slot="project-avatar-initial"]:has(~ [data-slot="project-avatar-label"]),
 [data-shortcut-hints] [data-titlebar-tab] [data-slot="tab-icon-face"]:has(~ [data-slot="tab-shortcut-face"]) {
   opacity: 0;
   transform: translateY(-6px);

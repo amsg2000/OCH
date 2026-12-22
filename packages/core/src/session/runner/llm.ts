@@ -41,6 +41,14 @@ import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
 import { MAX_STEPS_PROMPT } from "./max-steps.js"
 import { HerdrSession } from "../herdr.js"
+import { HerdrRunner } from "./herdr.js"
+import { HerdrRelay } from "./herdr-relay.js"
+import { HerdrWorkers } from "../../herdr/workers.js"
+import { KV } from "../../kv.js"
+import { Permission } from "../../permission.js"
+import { AppProcess } from "@opencode/util/process"
+import { FSUtil } from "@opencode/util/fs-util"
+import { Global } from "@opencode/util/global"
 
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
@@ -66,12 +74,20 @@ const layer = Layer.effect(
     const steps = yield* SessionStep.make
     const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
+    const herdrWorker = yield* HerdrRunner.make
+    const herdrRelay = yield* HerdrRelay.make
     // Title generation starts once input is visible and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
 
     // Each drain is one turn and starts its own trace, whatever fiber woke it.
     const drain = Effect.fn("SessionRunner.drain", { root: true })(function* (input: DrainInput) {
       const sessionID = input.sessionID
+      const session = yield* store.get(sessionID)
+      const direct = session && HerdrSession.directWorker(session)
+      if (direct) {
+        yield* settleStaleToolCalls(sessionID)
+        return yield* herdrWorker.drain({ ...input, session, ...direct })
+      }
       const promotable = input.promotable ?? "input"
       let at: Position = input.at ?? { _tag: "Fresh", forced: false }
       // The step allowance. `at` carries it for a handoff: a mid-turn reset to step 1 always runs
@@ -209,6 +225,14 @@ const layer = Layer.effect(
                       onlyIfMissing: true,
                     })
                   if (promoted > 0) step = 1
+                  const relayed = yield* herdrRelay.handle({
+                    session: selected.session,
+                    agent: selected.agent.id,
+                    interruption: input.interruption,
+                    execution: input.execution,
+                  })
+                  // Mid-turn, the coordinator model still has its own work to finish.
+                  if (relayed === "done" && at._tag !== "Continue") return { _tag: "Relayed" as const }
                   return { _tag: "Ready" as const, context: yield* context.load(selected) }
                 }),
               )
@@ -220,6 +244,11 @@ const layer = Layer.effect(
 
       while (true) {
         const next = yield* advanceToStep()
+        if (next._tag === "Relayed") {
+          at = { _tag: "BetweenTurns" }
+          entering = false
+          continue
+        }
         if (next._tag !== "Ready") return next
         const continuing = yield* runStep(next.context, step, input.interruption)
         step++
@@ -297,8 +326,7 @@ const layer = Layer.effect(
             })),
           )
         const activeCwd = yield* cwd.current(sessionID)
-        const herdr =
-          loaded.agent.id === Agent.conversationID ? undefined : HerdrSession.membership(loaded.session)
+        const herdr = loaded.agent.id === Agent.conversationID ? undefined : HerdrSession.membership(loaded.session)
         const endsTurnTool =
           herdr && flags.current().herdr.enabled && HerdrSession.canRequestPlanning(herdr)
             ? HerdrSession.planTool
@@ -487,5 +515,11 @@ export const node = makeLocationNode({
     PersistentPty.node,
     ToolOutput.node,
     Database.node,
+    KV.node,
+    HerdrWorkers.node,
+    Permission.node,
+    AppProcess.node,
+    FSUtil.node,
+    Global.node,
   ],
 })

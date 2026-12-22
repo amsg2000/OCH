@@ -1,0 +1,97 @@
+/* Surfaces made of the Liquid Glass material. See tokens/glass.css for what each layer is for. */
+
+/* The ambient light every panel sits on. It paints over the element's own background colour. */
+.glass-backdrop {
+  background-image: var(--glass-backdrop);
+}
+
+.glass-panel {
+  border-radius: var(--glass-radius-panel);
+  background-color: var(--glass-panel);
+  box-shadow: var(--glass-shadow-panel);
+}
+
+/*
+ * Sits over content that scrolls beneath it, inside a panel. The element must be positioned. The blur sits on its own
+ * layer, since a backdrop filter on the bar would become the containing block of the fixed controls inside it.
+ */
+.glass-bar {
+  isolation: isolate;
+}
+
+.glass-bar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-color: var(--glass-bar);
+  backdrop-filter: var(--glass-filter-bar);
+  pointer-events: none;
+}
+
+/* The soft edge under a bar: content blurs before it reaches the bar instead of meeting a line. */
+.glass-bar-edge {
+  background-color: var(--glass-bar);
+  backdrop-filter: blur(5px);
+  mask-image: linear-gradient(to bottom, black, transparent);
+}
+
+.glass-raised {
+  border-radius: var(--glass-radius-raised);
+  background-color: var(--glass-raised);
+  box-shadow: var(--glass-shadow-raised);
+  backdrop-filter: var(--glass-filter);
+}
+
+.glass-floating {
+  border-radius: var(--glass-radius-floating);
+  background-color: var(--glass-floating);
+  box-shadow: var(--glass-shadow-floating);
+  backdrop-filter: var(--glass-filter);
+}
+
+/* A group of rows laid into a panel. */
+.glass-inset {
+  border-radius: var(--glass-radius-card);
+  background-color: var(--glass-inset);
+  box-shadow: inset 0 0 0 0.5px var(--v2-border-border-muted);
+}
+
+/* An agent's status light. The colour carries the status, so its owner also says it in words. */
+.agent-light {
+  --agent-light: var(--agent-idle);
+  display: inline-block;
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background-color: var(--agent-light);
+  box-shadow:
+    inset 0 0.5px 0.5px 0 var(--v2-alpha-light-50),
+    0 0 0 2.5px color-mix(in srgb, var(--agent-light) 22%, transparent);
+}
+
+.agent-light[data-status="working"] {
+  --agent-light: var(--agent-working);
+}
+
+.agent-light[data-status="done"] {
+  --agent-light: var(--agent-done);
+}
+
+.agent-light[data-status="stopped"],
+.agent-light[data-status="waiting"] {
+  --agent-light: var(--agent-stopped);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .agent-light[data-status="working"] {
+    animation: agent-light-working 1.8s ease-in-out infinite;
+  }
+}
+
+@keyframes agent-light-working {
+  50% {
+    opacity: 0.55;
+  }
+}

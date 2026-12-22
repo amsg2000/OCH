@@ -121,6 +121,7 @@ export const layer = Layer.effect(
           at,
           promotable,
           interruption: () => interruption(sessionID),
+          ...(holder.coordinator && { execution: { resume: holder.coordinator.run, wake } }),
         }),
       ).pipe(
         Effect.provideServiceEffect(CodeModeJob.Current, background),

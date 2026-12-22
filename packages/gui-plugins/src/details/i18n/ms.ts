@@ -35,13 +35,13 @@ export default {
   "move.recovery.remove": "Padam worktree",
   "mcp.manage": "Urus pelayan MCP",
   timedOut: "Pelayan mengambil masa terlalu lama untuk memberi respons",
-  "setup.mcp": "Tambah pelayan dengan OpenCode",
+  "setup.mcp": "Tambah pelayan dengan OCH",
   "setup.mcp.prompt":
     "Bantu saya menambah pelayan MCP pada konfigurasi OpenCode global saya. Tanya saya perkhidmatan mana yang ingin saya sambungkan, kemudian sediakannya dan pastikan ia bersambung.",
-  "setup.plugins": "Tambah plugin dengan OpenCode",
+  "setup.plugins": "Tambah plugin dengan OCH",
   "setup.plugins.prompt":
     "Bantu saya menambah plugin pada konfigurasi OpenCode global saya. Tanya saya apa yang saya mahu ia lakukan, cadangkan satu plugin, kemudian tambahkannya.",
-  "setup.skills": "Kemahiran baharu dengan OpenCode",
+  "setup.skills": "Kemahiran baharu dengan OCH",
   "setup.skills.prompt":
     "Bantu saya menulis kemahiran OpenCode baharu dalam konfigurasi global saya. Tanya saya apa yang patut ia ajarkan kepada anda, kemudian tulis SKILL.md-nya.",
   changesFailed: "Tidak dapat memuatkan perubahan",

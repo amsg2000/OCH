@@ -94,8 +94,8 @@ test("no setting decides what an import brings: the import section has its brows
   await expect(section.getByRole("button", { name: "Import", exact: true })).toHaveCount(2)
   await expect(section.locator("p")).toHaveCount(0)
   await expect(view.advanced).toHaveAttribute("aria-expanded", "true")
-  // Advanced holds two switches, neither of them about importing.
-  await expect(view.root.getByRole("switch")).toHaveCount(3)
+  // The browser's own switch, links, and Advanced's two, none of them about importing.
+  await expect(view.root.getByRole("switch")).toHaveCount(4)
   await expect(view.root.getByRole("switch", { name: /history/i })).toHaveCount(0)
   await expect(view.stored).not.toContainText("importHistory")
 })
@@ -106,7 +106,8 @@ test("each switch is named by its row's title, and each row says what it does in
 
   // The switch's accessible name is the row's title, so a screen reader hears what the row shows.
   for (const [id, title, description] of [
-    ["settings-browser-links", "Open links in OpenCode", "Hold Shift and click a link to use your default browser"],
+    ["settings-browser-enabled", "Use the built-in browser", "Show it in New tab, and open links and the agent's pages in it"],
+    ["settings-browser-links", "Open links in OCH", "Hold Shift and click a link to use your default browser"],
     ["settings-browser-remote", "Share sign-ins with remote servers", "Only turn on for servers you trust, since they can access your signed\u2011in sites"],
     ["settings-browser-agent-pages", "Open browser automatically", "Show the tab when the agent opens a page or file for you"],
   ] as const) {
@@ -131,7 +132,7 @@ test("the red button asks first: Cancel, Escape, Enter on Cancel and a click out
   await expect(view.data.getByText("0 cookies. Sign-ins are shared across sessions", { exact: true })).toBeVisible()
   await view.clear.click()
   // One title, one line, two buttons: no close button, as the app's other confirmations.
-  await expect(view.confirm.getByText("This signs you out of all sites and deletes history in OpenCode, leaving your other browsers untouched.", { exact: true })).toBeVisible()
+  await expect(view.confirm.getByText("This signs you out of all sites and deletes history in OCH, leaving your other browsers untouched.", { exact: true })).toBeVisible()
   await expect(view.confirm.getByRole("button")).toHaveText(["Cancel", "Clear data"])
   // As the app's destructive confirmations do, it opens on Cancel, so Enter does not clear by accident.
   await expect(cancel).toBeFocused()

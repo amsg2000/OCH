@@ -193,17 +193,13 @@
     border-start-end-radius: 0;
   }
 
-  /* Styled as the docked chat composer: the raised shadow with no border, on layer 01 in dark (see editor.css). */
+  /* Made of the same raised glass as the docked chat composer. */
   [data-slot="question-footer"] {
     border: none;
-    border-radius: var(--radius-xl);
-    background-color: var(--v2-background-bg-base);
-
-    [data-color-scheme="dark"] & {
-      background-color: var(--v2-background-bg-layer-01);
-    }
-
-    box-shadow: var(--v2-elevation-raised);
+    background-color: var(--glass-raised);
+    backdrop-filter: var(--glass-filter);
+    border-radius: var(--glass-radius-raised);
+    box-shadow: var(--glass-shadow-raised);
     margin-block-start: 0;
     flex-wrap: wrap;
     justify-content: flex-end;

@@ -36,13 +36,13 @@ export default {
   "move.recovery.remove": "Șterge arborele de lucru",
   "mcp.manage": "Gestionează serverele MCP",
   timedOut: "Serverul nu a răspuns suficient de rapid",
-  "setup.mcp": "Adaugă un server cu OpenCode",
+  "setup.mcp": "Adaugă un server cu OCH",
   "setup.mcp.prompt":
     "Ajută-mă să adaug un server MCP în configurația mea globală OpenCode. Întreabă-mă ce serviciu vreau să conectez, apoi configurează-l și verifică dacă se conectează.",
-  "setup.plugins": "Adaugă un plugin cu OpenCode",
+  "setup.plugins": "Adaugă un plugin cu OCH",
   "setup.plugins.prompt":
     "Ajută-mă să adaug un plugin în configurația mea globală OpenCode. Întreabă-mă ce vreau să facă, sugerează un plugin, apoi adaugă-l.",
-  "setup.skills": "Abilitate nouă cu OpenCode",
+  "setup.skills": "Abilitate nouă cu OCH",
   "setup.skills.prompt":
     "Ajută-mă să scriu o abilitate OpenCode nouă în configurația mea globală. Întreabă-mă ce ar trebui să te învețe, apoi scrie fișierul SKILL.md.",
   changesFailed: "Nu s-au putut încărca modificările",

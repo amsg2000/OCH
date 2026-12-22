@@ -10,6 +10,7 @@
     "./main": "./src/main.ts",
     "./schemes": "./src/schemes.ts",
     "./terminal": "./src/terminal/index.ts",
+    "./herdr-agents/status": "./src/herdr-agents/status.ts",
     "./debug/options": "./src/debug/options.ts"
   },
   "scripts": {

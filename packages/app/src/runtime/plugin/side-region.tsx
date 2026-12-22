@@ -110,7 +110,7 @@ export function SideRegion(props: {
         aria-label={language.t("session.panel.reviewAndFiles")}
         aria-hidden={!tabsOpen()}
         data-focused={props.region.focus.focused() || undefined}
-        class="relative h-full shrink-0 min-w-0 flex overflow-hidden bg-v2-background-bg-base rounded-[10px] shadow-[var(--v2-elevation-raised)] outline-none"
+        class="relative h-full shrink-0 min-w-0 flex overflow-hidden glass-panel outline-none"
         classList={{ "flex-1": tabsVisible() }}
         style={{ width: panelWidth() }}
       >
@@ -123,16 +123,13 @@ export function SideRegion(props: {
             class="h-full flex shrink-0 contain-strict"
             style={{ width: `var(--panel-hold-width, ${props.contentWidth()})` }}
           >
-            <div
-              ref={stack}
-              class="relative min-w-0 h-full flex-1 flex flex-col overflow-hidden bg-v2-background-bg-base"
-            >
+            <div ref={stack} class="relative min-w-0 h-full flex-1 flex flex-col overflow-hidden">
               <For each={panes()}>
                 {(pane, index) => (
                   <div
                     data-slot="session-side-pane"
                     data-pane={pane}
-                    class="relative min-h-0 min-w-0 bg-v2-background-bg-base"
+                    class="relative min-h-0 min-w-0"
                     classList={{
                       "flex-1": panes().length === 1 || index() === 0,
                       "shrink-0 border-t border-v2-border-border-base": index() > 0,
@@ -374,7 +371,7 @@ export function PaneTabs(props: {
               </Tabs.Trigger>
             )}
           </For>
-          <div class="h-full shrink-0 sticky end-0 z-10 flex items-center justify-center bg-v2-background-bg-base">
+          <div class="h-full shrink-0 sticky end-0 z-10 flex items-center justify-center">
             <Show
               when={primary() ?? (launchers().length === 0 && menu().length === 1 ? menu()[0] : undefined)}
               fallback={
@@ -491,7 +488,7 @@ export function PaneTabs(props: {
           <Show when={!primary()}>
             <div class="relative pt-2 flex-1 min-h-0 overflow-hidden">
               <div class="h-full px-6 pb-42 -mt-4 flex flex-col items-center justify-center text-center gap-6">
-                <Mark class="w-14 opacity-10" />
+                <Mark class="size-16 opacity-60" />
                 <div class="text-14-regular text-text-weak max-w-56">{language.t("session.files.selectToOpen")}</div>
               </div>
             </div>
@@ -661,7 +658,7 @@ function LauncherRow(props: { item: SessionPanelMenuItem; onChoose: () => void }
   return (
     <button
       type="button"
-      class="flex h-[41px] w-full items-center justify-between gap-4 rounded-[8px] border-[0.5px] border-v2-border-border-base bg-v2-background-bg-layer-01 px-3.5 text-start hover:bg-v2-background-bg-layer-02"
+      class="flex h-[41px] w-full items-center justify-between gap-4 glass-inset px-3.5 text-start hover:bg-v2-overlay-simple-overlay-hover"
       // The new tab view stays until the tab the item opens selects itself, so nothing shows in between.
       onClick={() => {
         props.onChoose()

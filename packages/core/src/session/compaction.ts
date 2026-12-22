@@ -17,13 +17,14 @@ import type { StreamOptions } from "@opencode/ai/internal"
 import type { SessionCompactionResult } from "@opencode/plugin/effect/session"
 import type { SessionError } from "@opencode/schema/session-error"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { Cause, Clock, Context, DateTime, Effect, Exit, Fiber, Layer, Result, Scope, Stream } from "effect"
+import { Cause, Clock, Context, DateTime, Effect, Exit, Fiber, Layer, Option, Result, Scope, Stream } from "effect"
 import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { aiClient } from "../effect/app-node-platform.js"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
+import { KV } from "../kv.js"
 import { Model } from "../model.js"
 import { State } from "../state.js"
 import { Token } from "../util/token.js"
@@ -259,6 +260,7 @@ export const layer = Layer.effect(
     const bus = yield* Bus.Service
     const flags = yield* Flag.Service
     const jobs = yield* Job.Service
+    const kv = yield* Effect.serviceOption(KV.Service)
     const llm = yield* AI.Service
     const catalog = yield* Model.Service
     const models = yield* SessionRunnerModel.Service
@@ -956,7 +958,7 @@ export const layer = Layer.effect(
       // Read when the compaction lands, not when its summary was written: a background summary may predate them.
       const lists = (yield* flags.enabled("compaction_jobs"))
         ? {
-            subagents: yield* SessionCompactionSubagents.collect(store, jobs, sessionID),
+            subagents: yield* SessionCompactionSubagents.collect(store, jobs, sessionID, Option.getOrUndefined(kv)),
             background: yield* SessionCompactionBackground.collect(jobs, sessionID),
           }
         : {}
@@ -1005,6 +1007,7 @@ export const node = makeLocationNode({
     Database.node,
     Flag.node,
     Job.node,
+    KV.node,
     aiClient,
     Model.node,
     SessionModelRequest.node,

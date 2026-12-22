@@ -140,7 +140,7 @@ export function createAutoTabSections(input: {
           <button
             type="button"
             data-slot="auto-tab-group-header"
-            class="group/auto-tab-group flex h-7 w-full min-w-0 shrink-0 cursor-default items-center gap-2 rounded-[6px] px-2 text-start text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-muted [font-weight:440] hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base focus-visible:text-v2-text-text-base [&:not(:first-child)]:mt-2"
+            class="group/auto-tab-group flex h-7 w-full min-w-0 shrink-0 cursor-default items-center gap-2 rounded-[var(--glass-radius-row)] px-2 text-start text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-muted [font-weight:440] hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base focus-visible:text-v2-text-text-base [&:not(:first-child)]:mt-2"
             aria-expanded={!value().collapsed}
             onClick={() => setState("collapsed", props.groupKey, !value().collapsed)}
           >

@@ -248,7 +248,7 @@ export function placeNotice(
   const source = message.type === "synthetic" ? message.metadata?.source : undefined
 
   const placement =
-    source === "subagent"
+    source === "subagent" || source === "herdr-relay"
       ? detail.subagents.placement
       : source === "shell" && timeline === "next"
         ? detail.shell.placement
@@ -256,7 +256,7 @@ export function placeNotice(
 
   if (placement === "hidden") return timelineNoticeRequired(message) ? "separate" : "hidden"
 
-  return source === "subagent" || source === "shell" ? "separate" : placement
+  return source === "subagent" || source === "herdr-relay" || source === "shell" ? "separate" : placement
 }
 
 /** What the user did and what changed the session: a goal, a switch of agent, model or place, and a compaction. */

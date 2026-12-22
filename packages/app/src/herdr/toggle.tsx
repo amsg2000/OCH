@@ -18,6 +18,7 @@ export function HerdrToggle(props: HerdrSelection) {
       role="switch"
       aria-checked={on()}
       aria-label={language.t(on() ? "herdr.on" : "herdr.off")}
+      title={language.t("herdr.toggle.hint")}
       class="flex h-7 min-w-0 shrink-0 items-center gap-1.5 rounded-[4px] px-2 text-[12px] font-medium transition-colors disabled:opacity-60"
       classList={{
         "bg-v2-surface-surface-raised text-v2-text-text-strong hover:bg-[var(--v2-background-bg-layer-01)]": on(),
@@ -31,8 +32,8 @@ export function HerdrToggle(props: HerdrSelection) {
         aria-hidden="true"
         class="size-1.5 shrink-0 rounded-full"
         classList={{
-          "bg-v2-text-feedback-success": on(),
-          "bg-v2-text-text-weak": !on(),
+          "bg-v2-state-fg-success": on(),
+          "bg-v2-icon-icon-muted": !on(),
         }}
       />
       <span class="truncate">{language.t(on() ? "herdr.on" : "herdr.off")}</span>

@@ -44,5 +44,8 @@ export const ui: readonly Key[] = ["full_codemode", "herdr"]
 
 export const optInOnly: ReadonlySet<Key> = new Set(["todo"])
 
+/** On by default in OCH's own builds (the `herdr-rc` channel), which otherwise keep flags off like a release. */
+export const herdrRelease: ReadonlySet<Key> = new Set(["herdr", "home_memory", "artifacts", "sqlite_fts"])
+
 /** Flags that stay off outside local and dev builds, whatever `OPENCODE_FLAGS` or config say. */
 export const localOnly: ReadonlySet<Key> = new Set(["opencode_api", "google_ai_plan"])

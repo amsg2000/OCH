@@ -35,13 +35,13 @@ export default {
   "move.recovery.remove": "Slet worktree",
   "mcp.manage": "Administrer MCP-servere",
   timedOut: "Serveren var for længe om at svare",
-  "setup.mcp": "Tilføj en server med OpenCode",
+  "setup.mcp": "Tilføj en server med OCH",
   "setup.mcp.prompt":
     "Hjælp mig med at tilføje en MCP-server til min globale OpenCode-konfiguration. Spørg mig, hvilken tjeneste jeg vil forbinde, og sæt den derefter op og tjek, at den kan forbinde.",
-  "setup.plugins": "Tilføj et plugin med OpenCode",
+  "setup.plugins": "Tilføj et plugin med OCH",
   "setup.plugins.prompt":
     "Hjælp mig med at tilføje et plugin til min globale OpenCode-konfiguration. Spørg mig, hvad det skal gøre, foreslå et plugin, og tilføj det derefter.",
-  "setup.skills": "Ny færdighed med OpenCode",
+  "setup.skills": "Ny færdighed med OCH",
   "setup.skills.prompt":
     "Hjælp mig med at skrive en ny OpenCode-færdighed i min globale konfiguration. Spørg mig, hvad den skal lære dig, og skriv derefter dens SKILL.md.",
   changesFailed: "Kunne ikke indlæse ændringer",

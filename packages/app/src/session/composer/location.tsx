@@ -134,7 +134,7 @@ export function SessionComposerLocation(props: {
   }
 
   return (
-    <div class="@container bg-v2-background-bg-base">
+    <div class="@container">
       <div class="flex min-h-9 min-w-0 items-center gap-3 px-3 text-[13px] font-[440] leading-[var(--line-height-compact)] tracking-[-0.04px] text-v2-text-text-muted">
         <button
           type="button"

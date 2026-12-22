@@ -4,10 +4,10 @@ export default {
   "action.checking": "Memeriksa…",
   "action.downloading": "Mengunduh…",
   "action.installRestart": "Instal dan mulai ulang",
-  "action.download": "Unduh OpenCode",
+  "action.download": "Unduh OCH",
   "action.installing": "Menginstal…",
   "toast.latest.title": "Versi Anda sudah terbaru",
-  "toast.latest.description": "Anda menjalankan versi terbaru OpenCode.",
+  "toast.latest.description": "Anda menjalankan versi terbaru OCH.",
   "migration.title": "Beralih dari Beta ke Stabil",
   "migration.description":
     "Untuk saat ini, OpenCode Beta sedang beralih ke OpenCode Stabil. Unduh versi {{version}}, lalu instal OpenCode dari citra diska agar terus menerima pembaruan.",
@@ -32,8 +32,7 @@ export default {
   "action.reload": "Muat ulang untuk memperbarui",
   "action.reloading": "Memuat ulang…",
   "web.ready.title": "Pembaruan siap",
-  "web.ready.message":
-    "Versi baru OpenCode sudah siap. Muat ulang untuk menggunakannya di setiap jendela yang terbuka.",
+  "web.ready.message": "Versi baru OCH sudah siap. Muat ulang untuk menggunakannya di setiap jendela yang terbuka.",
   "web.reload": "Muat ulang",
   "web.reset.title": "Muat ulang dari server",
   "web.reset.description": "Hapus salinan aplikasi yang tersimpan dan muat versi terkini dari server",

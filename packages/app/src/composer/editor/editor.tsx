@@ -274,10 +274,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
         ref={composer}
         data-component="composer"
         data-dock-border-underlay={props.borderUnderlay ? "true" : undefined}
-        class="group/composer relative w-full overflow-clip rounded-xl bg-v2-background-bg-base"
+        class="group/composer relative w-full overflow-clip glass-raised"
         style={{ height: historyHeight() === undefined ? undefined : `${historyHeight()}px` }}
         classList={{
-          "shadow-[var(--v2-elevation-raised)]": !props.borderUnderlay,
           "flex flex-col": historyHeight() !== undefined,
         }}
         onSubmit={(event) => {
@@ -1369,7 +1368,7 @@ function ComposerEditorPopover(props: {
     <div
       ref={container}
       data-component="composer-suggestions"
-      class="absolute inset-x-0 -top-2 z-40 flex -translate-y-full scroll-pb-[18px] flex-col rounded-xl bg-v2-background-bg-base p-1.5 shadow-[var(--v2-elevation-raised)] no-scrollbar"
+      class="absolute inset-x-0 -top-2 z-40 flex -translate-y-full scroll-pb-[18px] flex-col glass-floating p-1.5 no-scrollbar"
       classList={{ "overflow-auto": !props.history, "overflow-hidden": !!props.history }}
       style={{ "max-height": `${store.maxHeight}px` }}
       onMouseDown={(event) => event.preventDefault()}
@@ -1619,7 +1618,7 @@ function ComposerEditorSubmitButton(props: {
         }
         aria-busy={props.busy && !props.stopping}
         variant="submit"
-        class="size-7 rounded-md p-[6px]"
+        class="size-7 rounded-full p-[6px]"
         aria-label={props.stopping ? props.stopLabel : props.sendLabel}
         onClick={(event) => {
           event.preventDefault()
@@ -1692,7 +1691,7 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
   return (
     <div
       data-slot="composer-touch-bar"
-      class="flex shrink-0 items-center gap-1 bg-v2-background-bg-base"
+      class="flex shrink-0 items-center gap-1"
       classList={{
         "mt-2 h-14 rounded-xl border border-v2-border-border-base px-1.5": !props.docked,
         "box-content h-14 border-t border-v2-border-border-base px-2 pb-[var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px))]":
@@ -1756,7 +1755,7 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
           <Button
             data-action="composer-submit"
             variant="neutral"
-            class="h-11 gap-2 rounded-xl px-4 text-[15px] leading-5"
+            class="h-11 gap-2 rounded-full px-4 text-[15px] leading-5"
             onMouseDown={keep}
             onClick={(event: MouseEvent) => {
               if (event.timeStamp - sent >= STOP_AFTER_SEND_MS) props.controller.stop()
@@ -1772,7 +1771,7 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
             <Button
               data-action="composer-alternate-delivery"
               variant="neutral"
-              class="h-11 rounded-xl px-4 text-[15px] leading-5"
+              class="h-11 rounded-full px-4 text-[15px] leading-5"
               onMouseDown={keep}
               onClick={(event: MouseEvent) => {
                 sent = event.timeStamp
@@ -1786,7 +1785,7 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
         <Button
           data-action="composer-submit"
           variant="submit"
-          class="h-11 gap-1.5 rounded-xl px-4 text-[15px] leading-5"
+          class="h-11 gap-1.5 rounded-full px-4 text-[15px] leading-5"
           disabled={!props.controller.canSubmit()}
           aria-busy={busy()}
           onMouseDown={keep}

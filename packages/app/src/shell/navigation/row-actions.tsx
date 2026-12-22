@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js"
+import { For } from "solid-js"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -24,7 +24,7 @@ const ICONS = {
  * A row's inline buttons, in `ROW_ACTIONS` order, over a fade that grows with the number of buttons. Each button
  * undoes itself where that makes sense: Restore on an archived session, Unpin on a pinned one, Mark unread on a read
  * one. Hide until reply is left out on rows already out of the list (archived or surfaced). Every write goes back to
- * the caller.
+ * the caller. The last button opens the row's menu.
  */
 export function NavigationRowActionButtons(props: {
   row: SessionRow
@@ -33,6 +33,8 @@ export function NavigationRowActionButtons(props: {
   onPin: (key: NavigationKey, pinned: boolean) => void
   onMarkRead: (key: NavigationKey, read: boolean) => void
   onHide: (key: NavigationKey) => void
+  /** Opens the row's own menu at the button. */
+  onMenu: (button: HTMLElement) => void
 }) {
   const language = useLanguage()
 
@@ -85,28 +87,42 @@ export function NavigationRowActionButtons(props: {
       })
 
   return (
-    <Show when={items().length > 0}>
-      <div data-slot="navigation-row-actions" data-count={items().length}>
-        <For each={items()}>
-          {(item) => (
-            <IconButton
-              data-slot="navigation-row-action"
-              data-action={`navigation-row-${item.action}`}
-              variant="ghost-muted"
-              size="small"
-              tabIndex={-1}
-              icon={<Icon name={ICONS[item.action]} />}
-              aria-label={item.label}
-              title={item.label}
-              onPointerDown={(event) => event.stopPropagation()}
-              onClick={(event) => {
-                event.stopPropagation()
-                item.run()
-              }}
-            />
-          )}
-        </For>
-      </div>
-    </Show>
+    <div data-slot="navigation-row-actions" data-count={items().length + 1}>
+      <For each={items()}>
+        {(item) => (
+          <IconButton
+            data-slot="navigation-row-action"
+            data-action={`navigation-row-${item.action}`}
+            variant="ghost-muted"
+            size="small"
+            tabIndex={-1}
+            icon={<Icon name={ICONS[item.action]} />}
+            aria-label={item.label}
+            title={item.label}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation()
+              item.run()
+            }}
+          />
+        )}
+      </For>
+      <IconButton
+        data-slot="navigation-row-action"
+        data-action="navigation-row-menu"
+        variant="ghost-muted"
+        size="small"
+        tabIndex={-1}
+        icon={<Icon name="outline-dots" />}
+        aria-label={language.t("common.moreOptions")}
+        aria-haspopup="menu"
+        title={language.t("common.moreOptions")}
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation()
+          props.onMenu(event.currentTarget)
+        }}
+      />
+    </div>
   )
 }

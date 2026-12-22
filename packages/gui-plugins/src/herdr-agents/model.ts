@@ -16,13 +16,11 @@ import { SessionMessage } from "@opencode/schema/session-message"
 /**
  * How the pane reaches a worker.
  * - `terminal`: an interactive CLI on OpenCode's managed `hc` core; its terminal can be attached.
- * - `native`: an OpenCode worker session; its messages, requests and replies show in the pane.
- * - `one-shot`: a CLI that runs once per task (a custom CLI, or a built-in one while `hc` is unavailable).
+ * - `native`: a worker session, of an OpenCode model or a subscription CLI; its messages, requests and replies show in
+ *   the pane.
+ * - `one-shot`: a CLI that runs once per task (a custom CLI).
  */
 export type WorkerKind = "terminal" | "native" | "one-shot"
-
-/** The live status the pane shows for a worker. */
-export type Indicator = "working" | "idle" | "blocked" | "error" | "one-shot"
 
 /** Why a reply was not sent, or why the backend refused it. */
 export type ReplyError =
@@ -98,7 +96,6 @@ export type ReplyOutcome = { readonly ok: true } | { readonly ok: false; readonl
 const decodeMembership = Schema.decodeUnknownOption(Herdr.Membership)
 
 const HerdrOrigin = Schema.Struct({
-  origin: Schema.optional(Schema.String),
   from: Schema.optional(Schema.String),
 })
 
@@ -121,53 +118,39 @@ export function coordinator(info: Pick<SessionInfo, "parentID" | "metadata"> | u
 export function classify(worker: HerdrWorkerStatus): WorkerKind {
   if (worker.engine === "opencode") return "native"
 
-  if (worker.interactive && worker.terminalName) return "terminal"
+  if (worker.engine === "custom" || !worker.interactive) return "one-shot"
 
-  return "one-shot"
-}
-
-/**
- * The status a worker shows. `blocked` is true while its native session waits on a permission or a form; CLI workers
- * report their own state through `hc`.
- */
-export function indicator(worker: HerdrWorkerStatus, blocked: boolean): Indicator {
-  if (classify(worker) === "one-shot") return "one-shot"
-
-  if (blocked) return "blocked"
-
-  const status = worker.status.toLowerCase()
-
-  if (/error|fail|crash|dead|exit/.test(status)) return "error"
-
-  if (/block|wait|input|permission|question/.test(status)) return "blocked"
-
-  if (/run|work|busy|think|active/.test(status)) return "working"
-
-  return "idle"
+  return worker.terminalName ? "terminal" : "native"
 }
 
 /**
  * Where a native worker's message came from, for its label.
- * - `user-reply`: the user's reply from this pane.
+ * - `user-reply`: the user's words, sent from this pane or relayed from the coordinator's conversation.
  * - `peer`: another team member; `from` names it.
  * - `coordinator`: the coordinator's task or message.
  * - `worker`: the worker's own answer.
+ * - `question`: what the worker asked a teammate, with the reply; `to` names the teammate.
  */
 export type Origin =
   | { readonly kind: "user-reply" | "coordinator" | "worker" }
   | { readonly kind: "peer"; readonly from: string }
+  | { readonly kind: "question"; readonly to: string }
 
 /** Where a native worker's message came from; undefined for messages the pane leaves out. */
 export function origin(message: SessionMessageInfo): Origin | undefined {
-  if (message.type === "assistant") return { kind: "worker" }
+  if (message.type === "assistant") {
+    const asked = questions(message)[0]
+
+    return asked && !hasText(message) ? { kind: "question", to: asked.to } : { kind: "worker" }
+  }
 
   if (message.type !== "user" && message.type !== "synthetic") return
 
   const herdr = Option.getOrUndefined(decodeOrigin(message.metadata?.herdr))
 
-  if (herdr?.origin === "user-reply") return { kind: "user-reply" }
+  if (herdr?.from === "user") return { kind: "user-reply" }
 
-  if (herdr?.from && herdr.from !== "user" && herdr.from !== "coordinator") return { kind: "peer", from: herdr.from }
+  if (herdr?.from && herdr.from !== "coordinator") return { kind: "peer", from: herdr.from }
 
   return { kind: "coordinator" }
 }
@@ -178,9 +161,47 @@ export function messageText(message: SessionMessageInfo) {
 
   if (message.type !== "assistant") return
 
-  const text = message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+  if (hasText(message)) return message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
 
-  return text.trim() === "" ? undefined : text
+  const asked = questions(message)[0]
+
+  return asked && (asked.reply === undefined ? asked.message : `${asked.message}\n\n${asked.to}: ${asked.reply}`)
+}
+
+type AssistantMessage = Extract<SessionMessageInfo, { type: "assistant" }>
+
+const hasText = (message: AssistantMessage) =>
+  message.content.some((part) => part.type === "text" && part.text.trim() !== "")
+
+const decodeQuestion = Schema.decodeUnknownOption(Schema.Struct({ to: Schema.String, message: Schema.String }))
+
+interface Question {
+  readonly to: string
+  readonly message: string
+  /** Undefined until the teammate replied. */
+  readonly reply?: string
+}
+
+/** What the worker asked its teammates in this message, with the replies so far. */
+function questions(message: AssistantMessage) {
+  return message.content.flatMap((part): Question[] => {
+    if (part.type !== "tool" || part.name !== "herdr") return []
+
+    const question = Option.getOrUndefined(decodeQuestion(part.state.input))
+
+    if (!question) return []
+
+    if (part.state.status === "error") return [{ ...question, reply: part.state.error.message }]
+
+    if (part.state.status !== "completed") return [question]
+
+    return [
+      {
+        ...question,
+        reply: part.state.content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n"),
+      },
+    ]
+  })
 }
 
 export function generationOf(snapshot: Snapshot) {

@@ -14,7 +14,7 @@ import {
   type Plugin,
   type SessionRef,
 } from "@opencode/plugin/gui"
-import { builtinContext, BuiltinSlot } from "@opencode/plugin/gui/builtin"
+import { builtinContext, BuiltinSlot, type HerdrFeed } from "@opencode/plugin/gui/builtin"
 import type HerdrAgents from "./index"
 import { herdrAgentsToggleCommand, herdrFilesToggleCommand } from "./index"
 import {
@@ -27,31 +27,22 @@ import {
   customChoices,
   formDraft,
   formState,
-  indicator,
   messageText,
   origin,
   type AttachCheck,
   type FormDraft,
-  type Indicator,
   type Origin,
   type ReplyError,
   startPolling,
   typeCustom,
 } from "./model"
+import { agentName, agentStatus } from "./status"
 
 // How often the open pane asks the backend for the team's live state.
 const POLL_MS = 3000
 
 // The most recent messages a native worker's view shows.
 const MESSAGE_LIMIT = 40
-
-const DOT: Record<Indicator, string> = {
-  working: "bg-v2-icon-icon-success",
-  idle: "bg-v2-icon-icon-muted",
-  blocked: "bg-v2-icon-icon-warning",
-  error: "bg-v2-icon-icon-critical",
-  "one-shot": "bg-v2-icon-icon-muted",
-}
 
 /** A Herdr worker's live terminal to open in a conversation; the terminal plugin's `terminal.attach` request. */
 interface TerminalAttachRequest {
@@ -108,7 +99,7 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
   const layout = ctx.layout
   const tabKey = `${ctx.id}:panel`
   const filesKey = `${ctx.id}:files`
-  const Files = builtinContext(ctx).herdr.Files
+  const herdr = builtinContext(ctx).herdr
 
   const team = (session: SessionRef) => coordinator(session.server.data.session.get(session.id))
 
@@ -134,14 +125,19 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
     layout.open(key, session, layout.narrow() ? undefined : { tab: "select" })
   }
 
-  const load = (session: SessionRef) => (signal: AbortSignal) =>
-    session.server.client.experimental.herdr.workflow({ sessionID: session.id }, { signal })
+  const load = (session: SessionRef, publish?: HerdrFeed["publish"]) => async (signal: AbortSignal) => {
+    const workflow = await session.server.client.experimental.herdr.workflow({ sessionID: session.id }, { signal })
 
-  const refresh = (session: SessionRef, signal: AbortSignal) =>
-    model.refresh(session.key, session.id, team(session)?.activation, load(session), signal)
+    if (!signal.aborted) publish?.(workflow)
 
-  const poll = (session: SessionRef, signal: AbortSignal) =>
-    model.poll(session.key, session.id, team(session)?.activation, load(session), signal)
+    return workflow
+  }
+
+  const refresh = (session: SessionRef, signal: AbortSignal, publish?: HerdrFeed["publish"]) =>
+    model.refresh(session.key, session.id, team(session)?.activation, load(session, publish), signal)
+
+  const poll = (session: SessionRef, signal: AbortSignal, publish?: HerdrFeed["publish"]) =>
+    model.poll(session.key, session.id, team(session)?.activation, load(session, publish), signal)
 
   // Loads what a worker's session waits on. The data store fetches a list once and keeps it current from events; a
   // list that failed to load is fetched again by the next call, and a loaded one costs nothing.
@@ -292,6 +288,7 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
       icon: "sessions-stack",
       keybind: "herdr-agents.toggle",
       order: 40,
+      landing: true,
       opened: layout.state(tabKey, session) !== "closed",
       run() {
         layout.open(tabKey, session, layout.narrow() ? undefined : { tab: "select" })
@@ -322,7 +319,7 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
     list: (input) => (visible(input.session) && input.open.includes("files") ? [filesTab] : []),
     render: (props) => (
       <Show when={visible(props.session)}>
-        <Files session={props.session} />
+        <herdr.Files session={props.session} />
       </Show>
     ),
   })
@@ -356,28 +353,30 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
       () => `${props.session.key}\u0000${team(props.session)?.activation ?? ""}`,
       () => {
         const session = props.session
+        const feed = herdr.feed(session)
 
         onCleanup(
           startPolling({
             interval: POLL_MS,
-            first: (signal) => refresh(session, signal),
-            next: (signal) => poll(session, signal),
+            first: (signal) => refresh(session, signal, feed.publish),
+            next: (signal) => poll(session, signal, feed.publish),
             settled: () => syncWorkers(session),
           }),
         )
+        onCleanup(feed.close)
       },
     )
 
     return (
-      <div class="flex h-full min-h-0 flex-col overflow-y-auto px-3 py-2 gap-2" data-component="herdr-agents">
+      <div class="flex h-full min-h-0 flex-col overflow-y-auto px-3 py-3 gap-2" data-component="herdr-agents">
         <Show when={view()?.failed}>
-          <div class="text-12-regular text-v2-text-text-weak">{ctx.t("load.failed")}</div>
+          <div class="text-12-regular text-v2-text-text-muted">{ctx.t("load.failed")}</div>
         </Show>
         <Show
           when={view()?.generation !== undefined}
-          fallback={<div class="text-13-regular text-v2-text-text-weak">{ctx.t("loading")}</div>}
+          fallback={<div class="text-13-regular text-v2-text-text-muted">{ctx.t("loading")}</div>}
         >
-          <For each={ids()} fallback={<div class="text-13-regular text-v2-text-text-weak">{ctx.t("empty")}</div>}>
+          <For each={ids()} fallback={<div class="text-13-regular text-v2-text-text-muted">{ctx.t("empty")}</div>}>
             {(id) => <WorkerRow session={props.session} id={id} signal={pane.signal} />}
           </For>
         </Show>
@@ -467,24 +466,25 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
       <Show when={worker()}>
         {(item) => {
           const kind = () => classify(item())
-          const status = () => indicator(item(), blocked())
-          const name = () => item().name?.trim() || item().id
+          const status = () => agentStatus(item(), blocked())
 
           return (
-            <div class="flex flex-col gap-2 rounded-md border border-v2-border-border-base p-2" data-worker={props.id}>
-              <div class="flex items-center gap-2 min-w-0">
+            <div class="glass-inset flex shrink-0 flex-col gap-2 p-1.5" data-worker={props.id}>
+              <div class="flex min-w-0 items-center gap-2">
                 <button
                   type="button"
-                  class="flex flex-1 min-w-0 items-center gap-2 text-left"
+                  class="flex min-h-8 min-w-0 flex-1 items-center gap-2.5 rounded-[var(--glass-radius-row)] px-2 text-start enabled:hover:bg-v2-overlay-simple-overlay-hover"
                   aria-expanded={kind() === "native" ? selected() : undefined}
                   disabled={kind() !== "native"}
                   onClick={() => model.select(props.session.key, selected() ? undefined : props.id)}
                 >
-                  <span class={`size-2 shrink-0 rounded-full ${DOT[status()]}`} aria-hidden="true" />
-                  <span class="truncate text-13-medium text-v2-text-text-strong">{name()}</span>
-                  <span class="shrink-0 text-12-regular text-v2-text-text-weak">{ctx.t(`status.${status()}`)}</span>
+                  <span class="agent-light" data-status={status()} aria-hidden="true" />
+                  <span class="min-w-0 flex-1 truncate text-13-medium text-v2-text-text-base">
+                    <bdi>{agentName(item())}</bdi>
+                  </span>
+                  <span class="shrink-0 text-12-regular text-v2-text-text-muted">{ctx.t(`status.${status()}`)}</span>
                 </button>
-                <Show when={kind() !== "native"}>
+                <Show when={kind() === "terminal"}>
                   <Button
                     size="small"
                     variant="outline"
@@ -498,9 +498,10 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
                   </Button>
                 </Show>
               </div>
-              <div class="text-11-regular text-v2-text-text-weak">{ctx.t(`kind.${kind()}`)}</div>
               <Show when={kind() === "native" && selected()}>
-                <NativeWorker session={props.session} worker={item()} signal={props.signal} />
+                <div class="px-2 pb-1.5">
+                  <NativeWorker session={props.session} worker={item()} signal={props.signal} />
+                </div>
               </Show>
             </div>
           )
@@ -512,7 +513,7 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
   function NativeWorker(props: NativeProps) {
     const data = () => props.session.server.data.session
     const key = () => props.session.key
-    const name = () => props.worker.name?.trim() || props.worker.id
+    const name = () => agentName(props.worker)
     const reply = () => model.team(key())?.replies[props.worker.id]
     const text = () => model.team(key())?.drafts[props.worker.id] ?? ""
     const [refused, setRefused] = createSignal(false)
@@ -585,6 +586,8 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
     const label = (from: Origin) => {
       if (from.kind === "peer") return ctx.t("origin.peer", { from: from.from })
 
+      if (from.kind === "question") return ctx.t("origin.question", { to: from.to })
+
       if (from.kind === "worker") return ctx.t("origin.worker", { name: name() })
 
       return ctx.t(`origin.${from.kind}`)
@@ -593,7 +596,7 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
     return (
       <Show
         when={props.worker.sessionID}
-        fallback={<div class="text-12-regular text-v2-text-text-weak">{ctx.t("native.notStarted")}</div>}
+        fallback={<div class="text-12-regular text-v2-text-text-muted">{ctx.t("native.notStarted")}</div>}
       >
         {(child) => (
           <div class="flex flex-col gap-2">
@@ -609,25 +612,25 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
             </For>
             <div class="flex flex-col gap-1.5 max-h-96 overflow-y-auto">
               <Show when={messages().length > MESSAGE_LIMIT}>
-                <div class="text-11-regular text-v2-text-text-weak">
+                <div class="text-11-regular text-v2-text-text-muted">
                   {ctx.t("native.more", { count: MESSAGE_LIMIT })}
                 </div>
               </Show>
               <For
                 each={shown()}
-                fallback={<div class="text-12-regular text-v2-text-text-weak">{ctx.t("native.empty")}</div>}
+                fallback={<div class="text-12-regular text-v2-text-text-muted">{ctx.t("native.empty")}</div>}
               >
                 {(message) => (
                   <div
-                    class="flex flex-col gap-0.5 rounded px-2 py-1"
+                    class="flex flex-col gap-0.5 rounded-[var(--glass-radius-row)] px-2.5 py-1.5"
                     classList={{
-                      "bg-v2-surface-surface-raised border-l-2 border-v2-border-border-strong":
+                      "bg-v2-overlay-simple-overlay-hover border-s-2 border-v2-border-border-strong":
                         message.from.kind === "user-reply",
-                      "bg-v2-surface-surface-base": message.from.kind !== "user-reply",
+                      "bg-[var(--glass-inset)]": message.from.kind !== "user-reply",
                     }}
                     data-origin={message.from.kind}
                   >
-                    <div class="text-11-medium text-v2-text-text-weak">{label(message.from)}</div>
+                    <div class="text-11-medium text-v2-text-text-muted">{label(message.from)}</div>
                     <div class="text-12-regular text-v2-text-text-base whitespace-pre-wrap break-words" dir="auto">
                       {message.body}
                     </div>
@@ -643,7 +646,7 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
               }}
             >
               <textarea
-                class="min-h-16 w-full resize-y rounded border border-v2-border-border-base bg-v2-background-bg-base px-2 py-1 text-12-regular text-v2-text-text-base"
+                class="min-h-16 w-full resize-y rounded-[var(--glass-radius-field)] border border-v2-border-border-base bg-[var(--glass-control)] px-2.5 py-1.5 text-12-regular text-v2-text-text-base"
                 dir="auto"
                 maxLength={8000}
                 placeholder={ctx.t("reply.placeholder", { name: name() })}
@@ -668,18 +671,18 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
                 </Button>
                 <Switch>
                   <Match when={refused()}>
-                    <span class="text-12-regular text-v2-text-text-critical">{ctx.t("reply.unavailable")}</span>
+                    <span class="text-12-regular text-v2-state-fg-danger">{ctx.t("reply.unavailable")}</span>
                   </Match>
                   <Match when={reply()?.status === "sending"}>
-                    <span class="text-12-regular text-v2-text-text-weak">{ctx.t("reply.sending")}</span>
+                    <span class="text-12-regular text-v2-text-text-muted">{ctx.t("reply.sending")}</span>
                   </Match>
                   <Match when={reply()?.status === "sent"}>
-                    <span class="text-12-regular text-v2-text-text-weak">{ctx.t("reply.sent")}</span>
+                    <span class="text-12-regular text-v2-text-text-muted">{ctx.t("reply.sent")}</span>
                   </Match>
                   <Match when={reply()?.status === "failed" ? reply() : undefined}>
                     {(failed) => (
                       <span class="flex min-w-0 items-center gap-2" role="alert">
-                        <span class="min-w-0 text-12-regular text-v2-text-text-critical break-words">
+                        <span class="min-w-0 text-12-regular text-v2-state-fg-danger break-words">
                           {failureText(failed().error, name())}
                         </span>
                         <Button size="small" variant="ghost" onClick={() => void send(failed().text)}>
@@ -711,13 +714,17 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
     }
 
     return (
-      <div class="flex flex-col gap-1.5 rounded border border-v2-border-border-warning p-2" role="group">
-        <div class="text-12-medium text-v2-text-text-strong">{ctx.t("permission.title")}</div>
+      <div
+        class="flex flex-col gap-1.5 rounded-[var(--glass-radius-field)] border border-v2-state-border-warning p-2.5"
+        role="group"
+      >
+        <div class="text-12-medium text-v2-text-text-base">{ctx.t("permission.title")}</div>
         <div class="text-12-regular text-v2-text-text-base break-words" dir="auto">
-          {props.request.message ?? props.request.action}
+          {props.request.message ??
+            (props.request.action === "herdr_cli" ? ctx.t("permission.cli") : props.request.action)}
         </div>
         <Show when={props.request.resources.length > 0}>
-          <div class="font-mono text-11-regular text-v2-text-text-weak break-all">
+          <div class="font-mono text-11-regular text-v2-text-text-muted break-all">
             {props.request.resources.join(", ")}
           </div>
         </Show>
@@ -725,9 +732,11 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
           <Button size="small" variant="submit" disabled={busy()} onClick={() => answer("once")}>
             {ctx.t("permission.once")}
           </Button>
-          <Button size="small" variant="outline" disabled={busy()} onClick={() => answer("always")}>
-            {ctx.t("permission.always")}
-          </Button>
+          <Show when={props.request.save?.length}>
+            <Button size="small" variant="outline" disabled={busy()} onClick={() => answer("always")}>
+              {ctx.t("permission.always")}
+            </Button>
+          </Show>
           <Button size="small" variant="ghost-danger" disabled={busy()} onClick={() => answer("reject")}>
             {ctx.t("permission.reject")}
           </Button>
@@ -776,7 +785,7 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
 
     return (
       <form
-        class="flex flex-col gap-1.5 rounded border border-v2-border-border-warning p-2"
+        class="flex flex-col gap-1.5 rounded-[var(--glass-radius-field)] border border-v2-state-border-warning p-2.5"
         onSubmit={(event) => {
           event.preventDefault()
 
@@ -785,7 +794,7 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
           settle(data().reply({ sessionID: props.form.sessionID, formID: props.form.id, answer: form().answer }))
         }}
       >
-        <div class="text-12-medium text-v2-text-text-strong" dir="auto">
+        <div class="text-12-medium text-v2-text-text-base" dir="auto">
           {props.form.title}
         </div>
         <For each={fieldKeys()}>
@@ -796,15 +805,15 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
                   <span dir="auto">
                     {fieldTitle(field())}
                     <Show when={form().missing.includes(key)}>
-                      <span class="text-v2-text-text-weak">{` · ${ctx.t("form.required")}`}</span>
+                      <span class="text-v2-text-text-muted">{` · ${ctx.t("form.required")}`}</span>
                     </Show>
                     <Show when={form().invalid.includes(key)}>
-                      <span class="text-v2-text-text-critical">{` · ${ctx.t("form.invalid")}`}</span>
+                      <span class="text-v2-state-fg-danger">{` · ${ctx.t("form.invalid")}`}</span>
                     </Show>
                   </span>
                   <Show when={field().description}>
                     {(description) => (
-                      <span class="text-11-regular text-v2-text-text-weak" dir="auto">
+                      <span class="text-11-regular text-v2-text-text-muted" dir="auto">
                         {description()}
                       </span>
                     )}
@@ -827,7 +836,7 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
           )}
         </For>
         <Show when={unanswerable()}>
-          <div class="text-11-regular text-v2-text-text-critical" dir="auto">
+          <div class="text-11-regular text-v2-state-fg-danger" dir="auto">
             {ctx.t("form.unanswerable")}
           </div>
         </Show>
@@ -867,7 +876,8 @@ interface FieldInputProps {
 // The value of a closed select's "no selection" entry; preset options use their index.
 const UNSELECTED = "none"
 
-const INPUT = "rounded border border-v2-border-border-base bg-v2-background-bg-base px-2 py-1 text-12-regular"
+const INPUT =
+  "rounded-[var(--glass-radius-row)] border border-v2-border-border-base bg-[var(--glass-control)] px-2 py-1 text-12-regular"
 
 // One control per field type. An external step opens its page and is answered once the user acknowledges it.
 function FieldInput(props: FieldInputProps) {
@@ -877,7 +887,7 @@ function FieldInput(props: FieldInputProps) {
     return (
       <div class="flex flex-col gap-1">
         <div class="flex min-w-0 items-center gap-1.5">
-          <span class="min-w-0 truncate font-mono text-11-regular text-v2-text-text-weak">{field.url}</span>
+          <span class="min-w-0 truncate font-mono text-11-regular text-v2-text-text-muted">{field.url}</span>
           <Button size="small" variant="outline" onClick={() => props.open(field.url)}>
             {props.labels.open}
           </Button>

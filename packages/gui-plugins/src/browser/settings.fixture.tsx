@@ -110,7 +110,8 @@ export function mountBrowserSettings(input: {
   const t = (key: string, params?: Readonly<Partial<Record<string, string | number>>>) =>
     (messages.get(key) ?? key).replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(params?.[name] ?? ""))
 
-  const [preferences, setPreferences] = createStore<{ links: boolean; welcomed: boolean; advanced?: boolean; agentPages?: boolean }>({
+  const [preferences, setPreferences] = createStore<{ enabled: boolean; links: boolean; welcomed: boolean; advanced?: boolean; agentPages?: boolean }>({
+    enabled: true,
     links: true,
     welcomed: true,
   })

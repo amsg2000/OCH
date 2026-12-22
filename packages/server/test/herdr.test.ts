@@ -6,10 +6,14 @@ import { Project } from "@opencode/core/project"
 import { Session } from "@opencode/core/session"
 import { HerdrSession } from "@opencode/core/session/herdr"
 import type { WorkerStatus } from "@opencode/protocol/groups/herdr"
+import { Agent } from "@opencode/schema/agent"
 import type { Herdr } from "@opencode/schema/herdr"
 import { HerdrWorkflow } from "@opencode/schema/herdr-workflow"
+import { Model } from "@opencode/schema/model"
 import { Money } from "@opencode/schema/money"
+import { Provider } from "@opencode/schema/provider"
 import { AbsolutePath } from "@opencode/schema/schema"
+import { SessionMessage } from "@opencode/schema/session-message"
 import { Global } from "@opencode/util/global"
 import { AppProcess } from "@opencode/util/process"
 import { DateTime, Deferred, Effect, Fiber, Layer } from "effect"
@@ -70,6 +74,8 @@ const info = (input: {
   projectID?: Project.ID
   directory?: string
   updated?: number
+  idle?: number
+  outcome?: Session.Info["outcome"]
 }) =>
   Session.Info.make({
     id: Session.ID.make(input.id),
@@ -78,9 +84,25 @@ const info = (input: {
     title: `Session ${input.id}`,
     cost: Money.USD.zero,
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-    time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(input.updated ?? 0) },
+    time: {
+      created: DateTime.makeUnsafe(0),
+      updated: DateTime.makeUnsafe(input.updated ?? 0),
+      idle: input.idle === undefined ? undefined : DateTime.makeUnsafe(input.idle),
+    },
+    outcome: input.outcome,
     location: Location.Ref.make({ directory: AbsolutePath.make(input.directory ?? "/project") }),
     metadata: input.metadata,
+  })
+
+const reply = (id: string, text: string) =>
+  SessionMessage.Assistant.make({
+    id: SessionMessage.ID.make(id),
+    type: "assistant",
+    agent: Agent.ID.make("build"),
+    model: { providerID: Provider.ID.make("test"), id: Model.ID.make("model") },
+    content: [{ type: "text", text }],
+    finish: "stop",
+    time: { created: DateTime.makeUnsafe(0), completed: DateTime.makeUnsafe(1) },
   })
 
 const coordinatorInfo = (id: string, extra: Omit<Parameters<typeof info>[0], "id" | "metadata"> = {}) =>
@@ -89,7 +111,11 @@ const coordinatorInfo = (id: string, extra: Omit<Parameters<typeof info>[0], "id
 // In-memory Session and KV services. `active` lists the sessions reported as running.
 function fixture(
   sessionList: Session.Info[],
-  options: { active?: Session.ID[]; environment?: { global: Global.Interface } } = {},
+  options: {
+    active?: Session.ID[]
+    environment?: { global: Global.Interface }
+    messages?: (sessionID: Session.ID) => SessionMessage.Info[]
+  } = {},
 ) {
   const sessions = new Map(sessionList.map((item) => [item.id, item]))
   const values = new Map<string, KV.Value>()
@@ -125,6 +151,7 @@ function fixture(
           cursor: {},
         }),
       active: Effect.sync(() => new Set(options.active ?? [])),
+      context: (sessionID) => Effect.sync(() => options.messages?.(sessionID) ?? []),
       // Layer.mock requires nested service objects; these handlers never revert.
       revert: {
         stage: () => Effect.die("unused Session.revert.stage"),
@@ -438,7 +465,7 @@ describe("Herdr worker status", () => {
     ],
   }
 
-  it.live("reports native workers live and built-in CLI workers one-shot when hc is disabled", () =>
+  it.live("reports workers with a session live, and hc workers only when hc is enabled", () =>
     Effect.gen(function* () {
       const root = (yield* tmpdirScoped("opencode-herdr-workers-")).path
       const bin = path.join(root, "home", ".local", "bin")
@@ -468,14 +495,19 @@ describe("Herdr worker status", () => {
         metadata: { herdr: { settings: { programming: team }, worker: "implementer", epoch } },
         parentID: coordinator.id,
       })
+      const reviewer = info({
+        id: HerdrSession.workerID(coordinator.id, "reviewer", undefined, epoch),
+        metadata: { herdr: { settings: { programming: team }, worker: "reviewer", epoch } },
+        parentID: coordinator.id,
+      })
       // A worker session from an earlier package epoch is not the current tester.
       const staleTester = info({
         id: HerdrSession.workerID(coordinator.id, "tester"),
         metadata: { herdr: { settings: { programming: team }, worker: "tester" } },
         parentID: coordinator.id,
       })
-      const test = fixture([coordinator, implementer, staleTester], {
-        active: [implementer.id, staleTester.id],
+      const test = fixture([coordinator, implementer, reviewer, staleTester], {
+        active: [implementer.id, reviewer.id, staleTester.id],
         environment: { global },
       })
       const herdr = yield* test.herdr
@@ -487,17 +519,23 @@ describe("Herdr worker status", () => {
       ]
       const custom: WorkerStatus = { id: "helper", engine: "custom", interactive: false, status: "one-shot" }
 
-      const disabled = yield* withEnv({ OPENCODE_HERDR_HC: "0", PATH: "" }, () => herdr.workflow(coordinator.id))
+      const disabled = yield* withEnv({ OPENCODE_HERDR_HC: undefined, PATH: "" }, () => herdr.workflow(coordinator.id))
       expect(disabled.workers).toEqual([
         ...native,
-        { id: "reviewer", engine: "claude", interactive: false, status: "one-shot" } satisfies WorkerStatus,
+        {
+          id: "reviewer",
+          engine: "claude",
+          interactive: true,
+          status: "running",
+          sessionID: reviewer.id,
+        } satisfies WorkerStatus,
         custom,
       ])
 
       // The same team with hc available: the built-in CLI worker gets its current-epoch terminal.
-      const available = yield* withEnv({ OPENCODE_HERDR_HC: undefined, PATH: "" }, () => herdr.workflow(coordinator.id))
+      const available = yield* withEnv({ OPENCODE_HERDR_HC: "1", PATH: "" }, () => herdr.workflow(coordinator.id))
       // HerdrDaemon needs a Unix user ID, so hc is never available on Windows.
-      const reviewer: WorkerStatus =
+      const terminal: WorkerStatus =
         process.getuid === undefined
           ? { id: "reviewer", engine: "claude", interactive: false, status: "one-shot" }
           : {
@@ -507,7 +545,86 @@ describe("Herdr worker status", () => {
               status: "not_started",
               terminalName: HerdrSession.terminalName(coordinator.id, "reviewer", undefined, epoch),
             }
-      expect(available.workers).toEqual([...native, reviewer, custom])
+      expect(available.workers).toEqual([...native, terminal, custom])
+    }),
+  )
+
+  it.live("names how a worker's last task ended, and lists its report", () =>
+    Effect.gen(function* () {
+      const team: Herdr.Profile = {
+        workers: [
+          { id: "architect", engine: "opencode" },
+          { id: "critic", engine: "opencode", name: "Critic" },
+          { id: "analyst", engine: "opencode" },
+          { id: "builder", engine: "opencode" },
+        ],
+      }
+      const metadata = { herdr: { settings: { programming: team }, mode: "programming" } }
+      const coordinator = info({ id: "ses_herdr_outcomes", metadata })
+      const child = (id: string, extra: Partial<Parameters<typeof info>[0]>) =>
+        info({ id: HerdrSession.workerID(coordinator.id, id), metadata, parentID: coordinator.id, ...extra })
+      const architect = child("architect", { idle: 10, outcome: "succeeded" })
+      const critic = child("critic", { idle: 20, outcome: "succeeded" })
+      const analyst = child("analyst", { idle: 30, outcome: "interrupted" })
+      const builder = child("builder", {})
+      const report = "# Review\n\nالخطة **واضحة**"
+      const reads: string[] = []
+      const test = fixture([coordinator, architect, critic, analyst, builder], {
+        active: [architect.id],
+        messages: (sessionID) => {
+          reads.push(sessionID)
+          return sessionID === critic.id ? [reply("msg_herdr_critic", report)] : []
+        },
+      })
+      const herdr = yield* test.herdr
+
+      const response = yield* herdr.workflow(coordinator.id)
+      expect(response.workers.map((worker) => [worker.id, worker.status])).toEqual([
+        ["architect", "running"],
+        ["critic", "done"],
+        ["analyst", "stopped"],
+        ["builder", "idle"],
+      ])
+      expect(response.artifacts.answers).toEqual([
+        { worker: "critic", name: "Critic", at: 20, contentHash: sha256(report), markdown: report },
+      ])
+
+      // The app asks every few seconds; a finished worker's messages are read once.
+      yield* herdr.workflow(coordinator.id)
+      expect(reads.filter((id) => id === critic.id)).toHaveLength(1)
+    }),
+  )
+
+  it.live("approves a plan without the agreement of a worker the user turned off", () =>
+    Effect.gen(function* () {
+      const coordinator = info({
+        id: "ses_herdr_disabled_worker",
+        metadata: {
+          herdr: {
+            mode: "programming",
+            settings: {
+              programming: {
+                workers: [
+                  { id: "implementer", engine: "opencode" },
+                  { id: "reviewer", engine: "opencode", disabled: true },
+                ],
+              },
+            },
+          },
+        },
+      })
+      const test = fixture([coordinator])
+      const herdr = yield* test.herdr
+      const plan = agreed(submitted(undefined, [pkg("1.1.1.1")]), ["implementer"])
+      yield* test.seed(coordinator.id, plan)
+
+      const response = yield* herdr.workflow(coordinator.id)
+      expect(response.requiredPeers).toEqual(["implementer"])
+      expect(response.missingAgreements).toEqual([])
+      expect(response.workers.map((worker) => worker.id)).toEqual(["implementer"])
+
+      const approved = yield* herdr.approve(coordinator.id)
+      expect(approved.state?.approved?.fingerprint).toBe(plan.fingerprint)
     }),
   )
 })
@@ -602,7 +719,7 @@ describe("Herdr routes", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.live("reports a built-in CLI worker interactive only while hc is available", () =>
+  it.live("reports a built-in CLI worker's terminal only while hc is enabled", () =>
     Effect.gen(function* () {
       const root = (yield* tmpdirScoped("opencode-herdr-routes-hc-")).path
       const bin = path.join(root, "bin")
@@ -621,7 +738,7 @@ describe("Herdr routes", () => {
       })
       const workflow = `/api/experimental/herdr/workflow?sessionID=${sessionID}`
 
-      const available = yield* withEnv({ OPENCODE_HERDR_HC: undefined, PATH: bin }, () => request(workflow, 200))
+      const available = yield* withEnv({ OPENCODE_HERDR_HC: "1", PATH: bin }, () => request(workflow, 200))
       // HerdrDaemon needs a Unix user ID, so hc is never available on Windows.
       expect(available.workers).toEqual([
         process.getuid === undefined
@@ -635,8 +752,8 @@ describe("Herdr routes", () => {
             },
       ])
 
-      const disabled = yield* withEnv({ OPENCODE_HERDR_HC: "0", PATH: bin }, () => request(workflow, 200))
-      expect(disabled.workers).toEqual([{ id: "reviewer", engine: "claude", interactive: false, status: "one-shot" }])
+      const disabled = yield* withEnv({ OPENCODE_HERDR_HC: undefined, PATH: bin }, () => request(workflow, 200))
+      expect(disabled.workers).toEqual([{ id: "reviewer", engine: "claude", interactive: true, status: "not_started" }])
     }).pipe(Effect.scoped),
   )
 })

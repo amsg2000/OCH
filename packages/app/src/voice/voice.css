@@ -11,9 +11,10 @@
   z-index: 50;
   width: min(340px, calc(100vw - 32px));
   padding: 6px 6px 6px 12px;
-  border-radius: 10px;
-  background: var(--v2-background-bg-layer-01);
-  box-shadow: var(--v2-elevation-floating);
+  border-radius: var(--glass-radius-floating);
+  background: var(--glass-floating);
+  backdrop-filter: var(--glass-filter);
+  box-shadow: var(--glass-shadow-floating);
   font-size: 13px;
   line-height: var(--line-height-compact);
   cursor: grab;

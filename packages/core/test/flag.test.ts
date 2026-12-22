@@ -50,16 +50,19 @@ describe("Flag.resolve", () => {
     )
   })
 
-  test("the Herdr release candidate enables only Herdr by default", () => {
+  test("an OCH build enables only its own features by default, and config turns one off", () => {
     const channel = "herdr-rc"
+    const on: Flag.State = { enabled: true, source: "default" }
     expect(Flag.resolve({ entries: [], channel })).toEqual({
       ...every({ enabled: false, source: "default" }),
-      herdr: { enabled: true, source: "default" },
+      herdr: on,
+      home_memory: on,
+      artifacts: on,
+      sqlite_fts: on,
     })
-    expect(Flag.resolve({ entries: [document({ herdr: false })], channel }).herdr).toEqual({
-      enabled: false,
-      source: "config",
-    })
+    const flags = Flag.resolve({ entries: [document({ home_memory: false })], channel })
+    expect(flags.home_memory).toEqual({ enabled: false, source: "config" })
+    expect(flags.artifacts).toEqual(on)
   })
 
   test.each(["todo"] as const)("%s is opt-in only: on only when named in OPENCODE_FLAGS or experimental.%s", (key) => {

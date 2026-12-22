@@ -47,9 +47,9 @@
       width: 100%;
       padding-inline-end: 4px;
 
-      border-radius: var(--radius-md);
+      border-radius: var(--glass-radius-field);
       border: 1px solid var(--v2-border-border-base);
-      background: var(--input-base);
+      background: var(--glass-control);
 
       &:focus-within:not(:has([data-readonly])) {
         border-color: transparent;

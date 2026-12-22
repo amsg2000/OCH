@@ -1122,7 +1122,7 @@ test("artifact actions copy and download content, switch source, and follow the 
   await page.getByRole("link", { name: "Table", exact: true }).click()
   await expect(panel.getByRole("columnheader", { name: /^name(?:\s|$)/ })).toHaveCSS(
     "background-color",
-    "rgb(242, 242, 242)",
+    "rgb(238, 241, 247)",
   )
   const nameCell = panel.getByRole("cell", { name: /^Jensen, Oliver(?:\s|$)/ })
   await expect(nameCell).toBeVisible()

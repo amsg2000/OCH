@@ -12,7 +12,6 @@ import { createNewSessionWorkspaceController } from "./workspace/controller"
 import { useNewSessionCommands } from "./commands"
 import { createDraftMcpControls } from "./mcp"
 import { useData, useServer } from "@/runtime/server/current"
-import { useLanguage } from "@/runtime/i18n/language"
 import { useLocal } from "@/providers/models/selection"
 import { useSettings } from "@/settings/model"
 import { Herdr } from "@opencode/schema/herdr"
@@ -27,7 +26,6 @@ export default function NewSessionPage(props: { draftId: string }) {
   const data = useData()
   const server = useServer()
   const settings = useSettings()
-  const language = useLanguage()
   const local = useLocal()
 
   const draftTab = createMemo(() =>
@@ -95,9 +93,6 @@ export default function NewSessionPage(props: { draftId: string }) {
       enabled: () => Boolean(herdrAvailable() && herdrMode()),
       mode: herdrMode,
       personas: () => herdrSettings()?.personas ?? [],
-      planningLabel: () => language.t("herdr.mode.planning"),
-      programmingLabel: () => language.t("herdr.mode.programming"),
-      unnamedLabel: () => language.t("herdr.team.unnamed"),
       onSelect: setHerdr,
     },
     coordinator: () =>
@@ -108,7 +103,7 @@ export default function NewSessionPage(props: { draftId: string }) {
 
   const model = createComposerModel(composer.adapter)
 
-  useComposerCommands({ model: composer.model })
+  useComposerCommands({ model: composer.model, agents: () => composer.adapter.controls().agents })
 
   const project = createPromptProjectController({ controls: composer.project })
 

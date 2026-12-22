@@ -412,6 +412,10 @@ const source = {
   "ui.sessionTimeline.notice.finished": "{{actor}} finished",
   "ui.sessionTimeline.notice.instructionsUpdated": "Instructions updated",
   "ui.sessionTimeline.notice.restart": "Continuing after restart",
+  "ui.sessionTimeline.notice.relayed": "Sent to {{actor}}",
+  "ui.sessionTimeline.notice.relayedUntranslated": "Sent to {{actor}} without translation",
+  "ui.sessionTimeline.notice.relayFailed": "Not sent",
+  "ui.sessionTimeline.notice.relayCancelled": "Sending stopped",
   "ui.message.queued": "Queued",
   "ui.message.attachment.alt": "attachment",
 

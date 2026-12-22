@@ -86,18 +86,18 @@ function SettingsWindowShell(props: ParentProps) {
   return (
     <div
       data-slot="settings-window-shell"
-      class="relative bg-v2-background-bg-deep flex-1 min-h-0 min-w-0 flex flex-col select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
+      class="glass-backdrop relative bg-v2-background-bg-deep flex-1 min-h-0 min-w-0 flex flex-col select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
       style={{
         "--shell-inline-inset": "8px",
         "--shell-top-inset": customTitlebar() ? "0px" : "8px",
         "--shell-bottom-inset": "8px",
       }}
     >
-      <Title>{`${language.t("sidebar.settings")} · OpenCode`}</Title>
+      <Title>{`${language.t("sidebar.settings")} · OCH`}</Title>
       <Show when={customTitlebar()}>
         <header
           data-slot="settings-window-titlebar"
-          class="shrink-0 relative flex items-center bg-v2-background-bg-deep select-none"
+          class="shrink-0 relative flex items-center select-none"
           classList={{
             "justify-center px-24": mac(),
             "justify-start ps-3.5": windows(),
@@ -289,7 +289,7 @@ function MainShell(props: ParentProps) {
 
   return (
     <div
-      class="relative bg-v2-background-bg-deep flex-1 min-h-0 min-w-0 flex flex-col select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
+      class="glass-backdrop relative bg-v2-background-bg-deep flex-1 min-h-0 min-w-0 flex flex-col select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
       style={{
         // Mobile panels only need clearance for their outer border.
         "--shell-inline-inset": mobile() ? "1px" : "8px",
@@ -354,13 +354,13 @@ function MainShell(props: ParentProps) {
                 ref={peekSurface}
                 data-slot="vertical-tabs-peek-surface"
                 aria-hidden="true"
-                class="pointer-events-none absolute inset-y-0 end-0 bg-v2-background-bg-deep shadow-[var(--v2-elevation-floating)]"
+                class="pointer-events-none absolute inset-y-0 end-0 glass-floating !rounded-none"
                 style={{ width: "var(--sidebar-peek-width)" }}
               />
               <div
                 ref={(element) => setState("tabsMount", element)}
                 data-slot="vertical-tabs-mount"
-                class="absolute inset-y-0 end-0 contain-strict [overflow-clip-margin:var(--sidebar-divider-bleed,0px)] will-change-[opacity] flex min-h-0 flex-col bg-v2-background-bg-deep ps-[var(--sidebar-inset-start)] pe-[var(--sidebar-inset-end)] pb-[var(--shell-bottom-inset,8px)] pt-[var(--shell-top-inset,8px)]"
+                class="absolute inset-y-0 end-0 contain-strict [overflow-clip-margin:var(--sidebar-divider-bleed,0px)] will-change-[opacity] flex min-h-0 flex-col ps-[var(--sidebar-inset-start)] pe-[var(--sidebar-inset-end)] pb-[var(--shell-bottom-inset,8px)] pt-[var(--shell-top-inset,8px)]"
                 style={{
                   width: "var(--sidebar-peek-width)",
                   "padding-bottom": "max(10px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))",

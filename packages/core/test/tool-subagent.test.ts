@@ -25,6 +25,7 @@ import { JobTable } from "@opencode/core/job/sql"
 import { KV } from "@opencode/core/kv"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Session } from "@opencode/core/session"
+import { SessionContext } from "@opencode/core/session/context"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { HerdrSession } from "@opencode/core/session/herdr"
@@ -1068,6 +1069,42 @@ productionIt.live("routes Herdr messages inside the team and reuses the selected
         const unrelated = yield* sessions.create({ location, model: parentModel })
         expect((yield* send(unrelated.id, "implementer", "Do not deliver")).status).toBe("error")
         expect((yield* sessions.list({ parentID: unrelated.id })).data).toEqual([])
+
+        // Planning sessions strip write, shell, and side-effect tools from coordinator and native OpenCode workers.
+        const planningCoordinator = yield* sessions.create({
+          location,
+          model: parentModel,
+          metadata: {
+            herdr: {
+              mode: "planning",
+              settings: { planning: { workers: [{ id: "architect", engine: "opencode" }] } },
+            },
+          },
+        })
+        expect((yield* send(planningCoordinator.id, "architect", "Draft plan")).status).toBe("completed")
+        const architectID = HerdrSession.workerID(planningCoordinator.id, "architect")
+        const sessionContext = yield* SessionContext.Service.pipe(Effect.provide(locations.get(location)))
+        const coordTools = (yield* sessionContext.select(planningCoordinator.id)).tools.definitions.map((t) => t.name)
+        const workerTools = (yield* sessionContext.select(architectID)).tools.definitions.map((t) => t.name)
+        for (const forbidden of [
+          "edit",
+          "write",
+          "patch",
+          "shell",
+          "execute",
+          "generate_image",
+          "generate_video",
+          "automation",
+        ]) {
+          expect(coordTools).not.toContain(forbidden)
+          expect(workerTools).not.toContain(forbidden)
+        }
+        for (const allowed of ["read", HerdrTool.name, HerdrSession.workflowTool]) {
+          expect(coordTools).toContain(allowed)
+          expect(workerTools).toContain(allowed)
+        }
+        expect(coordTools).toContain("question")
+        expect(workerTools).not.toContain("question")
       }),
     ),
   ),
@@ -1078,7 +1115,7 @@ describe.skipIf(process.platform === "win32")("Herdr subscription workers", () =
   productionIt.live("runs only the selected team's CLI workers and delivers one peer message directly", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
-        withEnv({ PATH: `${dir.path}${path.delimiter}${process.env.PATH}`, OPENCODE_HERDR_HC: "0" }, () =>
+        withEnv({ PATH: `${dir.path}${path.delimiter}${process.env.PATH}`, OPENCODE_HERDR_HC: "1" }, () =>
           Effect.gen(function* () {
             const global = yield* Global.Service
             const skill = { id: "54c9f14b-7f1d-4957-8788-2896b5d1abd2", name: "local-checklist" }
@@ -1238,7 +1275,7 @@ describe.skipIf(process.platform === "win32")("Herdr subscription workers", () =
           {
             PATH: `${dir.path}${path.delimiter}${process.env.PATH}`,
             FAKE_HC_DIR: dir.path,
-            OPENCODE_HERDR_HC: undefined,
+            OPENCODE_HERDR_HC: "1",
           },
           () =>
             Effect.gen(function* () {

@@ -132,7 +132,7 @@ export function HomeProjectsView(props: HomeProjectsViewProps) {
               ref={trigger}
               data-component="home-projects-dropdown"
               aria-label={props.language.t("home.projects")}
-              class="flex h-10 w-full min-w-0 items-center gap-2 rounded-[6px] bg-v2-background-bg-base px-1.5 text-start text-v2-text-text-base hover:bg-v2-background-bg-layer-01 focus-visible:-outline-offset-2"
+              class="flex h-10 w-full min-w-0 items-center gap-2 rounded-[var(--glass-radius-row)] px-1.5 text-start text-v2-text-text-base hover:bg-v2-background-bg-layer-01 focus-visible:-outline-offset-2"
             >
               <Show when={selected()} fallback={<Icon name={scopedServer() ? "server" : "folder"} />}>
                 {(project) => <HomeProjectAvatar project={project()} />}
@@ -176,7 +176,7 @@ export function HomeProjectsView(props: HomeProjectsViewProps) {
             onCloseAutoFocus={(event) => overlayFocus.restore(event, trigger)}
             dir={props.language.direction()}
             style={props.scope ? { width: "280px" } : undefined}
-            class="z-50 max-h-[min(70dvh,var(--kb-popper-content-available-height))] overflow-hidden rounded-[10px] bg-v2-background-bg-base p-1.5 shadow-[var(--v2-elevation-floating)] outline-none data-[expanded]:animate-in data-[expanded]:fade-in data-[expanded]:slide-in-from-top-2 duration-150 ease-out motion-reduce:animate-none"
+            class="z-50 max-h-[min(70dvh,var(--kb-popper-content-available-height))] overflow-hidden glass-floating p-1.5 outline-none data-[expanded]:animate-in data-[expanded]:fade-in data-[expanded]:slide-in-from-top-2 duration-150 ease-out motion-reduce:animate-none"
           >
             <HomeProjectsPanel
               {...props}
@@ -477,7 +477,7 @@ function HomeServerRow(props: {
       }
     >
       <div
-        class="group/server relative flex h-7 w-full min-w-0 items-center rounded-[6px]"
+        class="group/server relative flex h-7 w-full min-w-0 items-center rounded-[var(--glass-radius-row)]"
         data-home-row
         data-dimmed={!healthy() && !incompatible()}
         data-selected={props.selected ? "" : undefined}
@@ -546,7 +546,7 @@ function HomeServerRow(props: {
         <div
           data-slot="home-row-actions"
           class={`
-          hover-reveal absolute bottom-0 right-1 top-0 flex items-center gap-1 rounded-r-[6px] pl-2
+          hover-reveal absolute bottom-0 right-1 top-0 flex items-center gap-1 rounded-r-[var(--glass-radius-row)] pl-2
           group-hover/server:opacity-100 focus-within:opacity-100 data-[menu=true]:opacity-100
         `}
           data-menu={props.contextMenuOpen(contextMenuID())}
@@ -679,7 +679,7 @@ function HomeProjectRow(
 
   return (
     <div
-      class="group/project relative flex h-7 min-w-0 items-center rounded-[6px]"
+      class="group/project relative flex h-7 min-w-0 items-center rounded-[var(--glass-radius-row)]"
       data-home-row
       data-dimmed={serverUnreachable()}
       data-selected={props.selected ? "" : undefined}
@@ -705,7 +705,7 @@ function HomeProjectRow(
       <div
         data-slot="home-row-actions"
         class={`
-          hover-reveal absolute bottom-0 right-1 top-0 flex items-center gap-1 rounded-r-[6px] pl-2
+          hover-reveal absolute bottom-0 right-1 top-0 flex items-center gap-1 rounded-r-[var(--glass-radius-row)] pl-2
           group-hover/project:opacity-100 focus-within:opacity-100 data-[menu=true]:opacity-100
         `}
         data-menu={props.contextMenuOpen(contextMenuID())}
@@ -752,7 +752,7 @@ function HomeProjectNavButton(props: JSX.ButtonHTMLAttributes<HTMLButtonElement>
       {...rest}
       data-slot="home-project-nav-button"
       class={`
-        flex h-7 min-w-0 w-full shrink-0 cursor-default items-center gap-2 rounded-[6px] bg-transparent px-1.5 text-left
+        flex h-7 min-w-0 w-full shrink-0 cursor-default items-center gap-2 rounded-[var(--glass-radius-row)] bg-transparent px-1.5 text-left
         text-v2-text-text-muted [font-weight:440] transition-[background-color,color] duration-[120ms] ease-in-out
         hover:bg-v2-background-bg-layer-01 hover:text-v2-text-text-base
         data-[selected]:bg-v2-background-bg-layer-03 data-[selected]:text-v2-text-text-base
@@ -766,7 +766,7 @@ function HomeProjectNavButton(props: JSX.ButtonHTMLAttributes<HTMLButtonElement>
   )
 }
 
-function HomeProjectAvatar(props: { project: LocalProject; outline?: boolean }) {
+export function HomeProjectAvatar(props: { project: LocalProject; outline?: boolean }) {
   const name = createMemo(() => displayName(props.project))
 
   return (

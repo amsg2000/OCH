@@ -21,9 +21,10 @@
     min-block-size: 0;
     overflow: clip;
     padding: 8px 12px 12px;
-    background-color: var(--v2-background-bg-base);
-    border-radius: 10px;
-    box-shadow: var(--v2-elevation-raised);
+    background-color: var(--glass-raised);
+    backdrop-filter: var(--glass-filter);
+    border-radius: var(--glass-radius-raised);
+    box-shadow: var(--glass-shadow-raised);
   }
 
   [data-slot="question-header"] {

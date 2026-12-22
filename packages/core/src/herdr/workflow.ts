@@ -3,7 +3,8 @@ export * as HerdrWorkflowEngine from "./workflow.js"
 import { Herdr } from "@opencode/schema/herdr"
 import { HerdrWorkflow } from "@opencode/schema/herdr-workflow"
 import { AppProcess } from "@opencode/util/process"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
+import path from "node:path"
 import { Effect, Option, Schema, Semaphore } from "effect"
 import { ChildProcess } from "effect/process"
 import { KV } from "../kv.js"
@@ -14,6 +15,7 @@ export const maxReportLength = 32_000
 // Mirrors the HerdrWorkflow.Finding message and resolution limits, so admitted findings always reload.
 const maxFindingLength = 2000
 const kvPrefix = "herdr:workflow:"
+const workerOutputPrefix = "herdr:worker-output:"
 const passOutputLimit = 500
 const failOutputLimit = 4000
 const decodeState = Schema.decodeUnknownOption(HerdrWorkflow.State)
@@ -175,6 +177,42 @@ export function submitPlan(
   }
 }
 
+export function upsertPlan(
+  previous: HerdrWorkflow.State | undefined,
+  input: {
+    readonly upsertPackages?: readonly HerdrWorkflow.WorkPackage[]
+    readonly removePackageIDs?: readonly HerdrWorkflow.PackageID[]
+  },
+): { ok: true; state: HerdrWorkflow.State; changedPackages: readonly string[] } | { ok: false; error: string } {
+  const upserts = input.upsertPackages ?? []
+  const removals = input.removePackageIDs ?? []
+  if (upserts.length === 0 && removals.length === 0)
+    return { ok: false, error: "Provide at least one package in upsertPackages or removePackageIDs" }
+  const seenUpserts = new Set<string>()
+  const duplicateUpserts = upserts
+    .filter((pkg) => {
+      if (seenUpserts.has(pkg.id)) return true
+      seenUpserts.add(pkg.id)
+      return false
+    })
+    .map((pkg) => pkg.id)
+  if (duplicateUpserts.length > 0)
+    return { ok: false, error: `Duplicate work package IDs in upsertPackages: ${[...new Set(duplicateUpserts)].join(", ")}` }
+  const removeSet = new Set<string>(removals)
+  const overlap = upserts.filter((pkg) => removeSet.has(pkg.id)).map((pkg) => pkg.id)
+  if (overlap.length > 0)
+    return { ok: false, error: `Cannot both upsert and remove work package IDs: ${overlap.join(", ")}` }
+  const base = previous?.packages ?? []
+  const existingIDs = new Set<string>(base.map((pkg) => pkg.id))
+  const missingRemovals = [...removeSet].filter((id) => !existingIDs.has(id))
+  if (missingRemovals.length > 0)
+    return { ok: false, error: `Cannot remove unknown work package IDs: ${missingRemovals.join(", ")}` }
+  const byID = new Map(upserts.map((pkg) => [pkg.id, pkg]))
+  const updated = base.filter((pkg) => !removeSet.has(pkg.id)).map((pkg) => byID.get(pkg.id) ?? pkg)
+  const appended = upserts.filter((pkg) => !existingIDs.has(pkg.id))
+  return submitPlan(previous, [...updated, ...appended])
+}
+
 function reconcileBatch(
   batch: HerdrWorkflow.BatchState,
   before: readonly HerdrWorkflow.WorkPackage[],
@@ -333,6 +371,7 @@ export function submitExecutorReport(
   report: string,
   resolutions: Readonly<Record<string, string>>,
   sourceHash: string,
+  preReviewCheck?: HerdrWorkflow.CheckRecord,
 ): { ok: true; state: HerdrWorkflow.State } | { ok: false; error: string } {
   const lockError = verifyLock(state)
   if (lockError) return { ok: false, error: lockError }
@@ -371,6 +410,7 @@ export function submitExecutorReport(
         executorReport: report,
         findings: resolvedFindings,
         preReviewSourceHash: sourceHash,
+        ...(preReviewCheck ? { preReviewCheck } : { preReviewCheck: undefined }),
         seal: undefined,
       },
     },
@@ -471,6 +511,7 @@ export function submitReview(
           reviewerReport: input.report,
           verdict: "FAIL",
           findings: numbered,
+          preReviewCheck: undefined,
           check: input.check,
           seal: undefined,
         },
@@ -503,6 +544,7 @@ export function submitReview(
         ...active,
         reviewerReport: input.report,
         verdict: "PASS",
+        preReviewCheck: undefined,
         check: input.check,
         seal,
       },
@@ -878,37 +920,77 @@ function fence(value: string, info: string) {
   return [`${marker}${info}`, value, marker]
 }
 
+function parsePorcelainV2Paths(tokens: readonly string[]): {
+  readonly headerOid: string
+  readonly entries: readonly string[]
+  readonly paths: readonly string[]
+} {
+  const folded = tokens.reduce(
+    (acc, token) => {
+      if (acc.skipNext) return { ...acc, skipNext: false, entries: [...acc.entries, `orig:${token}`] }
+      if (!token) return acc
+      if (token.startsWith("# "))
+        return token.startsWith("# branch.oid ") ? { ...acc, headerOid: token } : acc
+      if (token.startsWith("? "))
+        return { ...acc, entries: [...acc.entries, token], paths: [...acc.paths, token.slice(2)] }
+      if (token.startsWith("1 ")) {
+        const rel = sliceFields(token, 8)
+        return { ...acc, entries: [...acc.entries, token], paths: rel ? [...acc.paths, rel] : acc.paths }
+      }
+      if (token.startsWith("2 ")) {
+        const rel = sliceFields(token, 9)
+        return {
+          ...acc,
+          skipNext: true,
+          entries: [...acc.entries, token],
+          paths: rel ? [...acc.paths, rel] : acc.paths,
+        }
+      }
+      if (token.startsWith("u ")) {
+        const rel = sliceFields(token, 10)
+        return { ...acc, entries: [...acc.entries, token], paths: rel ? [...acc.paths, rel] : acc.paths }
+      }
+      return { ...acc, entries: [...acc.entries, token] }
+    },
+    { headerOid: "", entries: [] as string[], paths: [] as string[], skipNext: false },
+  )
+  return { headerOid: folded.headerOid, entries: folded.entries, paths: [...new Set(folded.paths)].sort() }
+}
+
+function sliceFields(line: string, count: number): string {
+  const offset = Array.from({ length: count }).reduce<number>((pos) => {
+    if (pos < 0) return -1
+    const space = line.indexOf(" ", pos)
+    return space === -1 ? -1 : space + 1
+  }, 0)
+  return offset < 0 ? "" : line.slice(offset)
+}
+
 export const sourceSnapshot = Effect.fn("HerdrWorkflowEngine.sourceSnapshot")(function* (
   directory: string,
   processes: AppProcess.Interface,
 ) {
   const status = yield* processes
-    .run(ChildProcess.make("git", ["status", "--porcelain=v1", "-uall"], { cwd: directory, stdin: "ignore" }), {
-      timeout: "10 seconds",
-      maxOutputBytes: 256 * 1024,
-      maxErrorBytes: 8 * 1024,
-    })
+    .run(
+      ChildProcess.make("git", ["status", "--porcelain=v2", "-z", "--branch", "-uall"], {
+        cwd: directory,
+        stdin: "ignore",
+      }),
+      {
+        timeout: "10 seconds",
+        maxOutputBytes: 2 * 1024 * 1024,
+        maxErrorBytes: 8 * 1024,
+      },
+    )
     .pipe(Effect.option)
   if (Option.isNone(status) || status.value.exitCode !== 0) return sha256(`no-git:${directory}`)
-  const statusText = status.value.stdout.toString("utf8")
-  const diff = yield* processes
-    .run(ChildProcess.make("git", ["diff", "HEAD"], { cwd: directory, stdin: "ignore" }), {
-      timeout: "15 seconds",
-      maxOutputBytes: 2 * 1024 * 1024,
-      maxErrorBytes: 8 * 1024,
-    })
-    .pipe(Effect.option)
-  const diffText = Option.isSome(diff) && diff.value.exitCode === 0 ? diff.value.stdout.toString("utf8") : ""
-  const untracked = statusText
-    .split("\n")
-    .filter((line) => line.startsWith("?? "))
-    .map((line) => line.slice(3).trim())
-    .sort()
-  const untrackedHashes = yield* Effect.forEach(
-    untracked,
+  if (status.value.stdoutTruncated) return sha256(`truncated:${directory}:${randomUUID()}`)
+  const parsed = parsePorcelainV2Paths(status.value.stdout.toString("utf8").split("\0"))
+  const fileHashes = yield* Effect.forEach(
+    parsed.paths,
     (rel) =>
       Effect.promise(async () => {
-        const file = Bun.file(`${directory}/${rel}`)
+        const file = Bun.file(path.join(directory, rel))
         if (!(await file.exists())) return `${rel}:missing`
         return `${rel}:${createHash("sha256")
           .update(await file.bytes())
@@ -916,22 +998,27 @@ export const sourceSnapshot = Effect.fn("HerdrWorkflowEngine.sourceSnapshot")(fu
       }),
     { concurrency: 8 },
   )
-  return sha256(`${statusText}\x1f${diffText}\x1f${untrackedHashes.join("\n")}`)
+  return sha256(`${parsed.headerOid}\x1f${parsed.entries.join("\n")}\x1f${fileHashes.join("\n")}`)
 })
+
+export function normalizeAcceptanceCommand(rawCommand: string | undefined): string {
+  const trimmed = (rawCommand ?? "").trim()
+  // Strip single Markdown code-span backticks so the shell runs the command itself.
+  const unwrapped =
+    trimmed.length > 1 && trimmed.startsWith("`") && trimmed.endsWith("`") && trimmed.split("`").length === 3
+      ? trimmed.slice(1, -1).trim()
+      : trimmed
+  return unwrapped || "-"
+}
 
 export const runAcceptance = Effect.fn("HerdrWorkflowEngine.runAcceptance")(function* (
   rawCommand: string | undefined,
   directory: string,
   processes: AppProcess.Interface,
 ) {
-  const trimmed = (rawCommand ?? "").trim()
-  // Strip single Markdown code-span backticks so the shell runs the command itself.
-  const command =
-    trimmed.length > 1 && trimmed.startsWith("`") && trimmed.endsWith("`") && trimmed.split("`").length === 3
-      ? trimmed.slice(1, -1).trim()
-      : trimmed
+  const command = normalizeAcceptanceCommand(rawCommand)
   const before = yield* sourceSnapshot(directory, processes)
-  if (!command || command === "-") {
+  if (command === "-") {
     return {
       command: "-",
       status: "manual" as const,
@@ -998,3 +1085,21 @@ export const load = (kv: KV.Interface, sessionID: string) =>
 
 export const save = (kv: KV.Interface, sessionID: string, state: HerdrWorkflow.State) =>
   kv.set(`${kvPrefix}${sessionID}`, state)
+
+export const workerOutputKey = (sessionID: string, epoch: number | undefined, worker: Herdr.Worker) =>
+  `${workerOutputPrefix}${sessionID}:${epoch ?? 0}:${worker}`
+
+export const saveWorkerOutput = (
+  kv: KV.Interface,
+  sessionID: string,
+  epoch: number | undefined,
+  worker: Herdr.Worker,
+  output: string,
+) => kv.set(workerOutputKey(sessionID, epoch, worker), output)
+
+export const loadWorkerOutput = (
+  kv: KV.Interface,
+  sessionID: string,
+  epoch: number | undefined,
+  worker: Herdr.Worker,
+) => kv.get(workerOutputKey(sessionID, epoch, worker)).pipe(Effect.map((raw) => (typeof raw === "string" ? raw : undefined)))

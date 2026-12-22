@@ -2,18 +2,18 @@
   :root {
     /* ── Grey ── */
     --v2-grey-50: #ffffffff;
-    --v2-grey-100: #fafafaff;
-    --v2-grey-200: #f2f2f2ff;
-    --v2-grey-300: #eeeeeeff;
-    --v2-grey-400: #dbdbdbff;
-    --v2-grey-500: #aeaeaeff;
-    --v2-grey-600: #808080ff;
-    --v2-grey-700: #5c5c5cff;
-    --v2-grey-800: #3a3a3aff;
-    --v2-grey-900: #2e2e2eff;
-    --v2-grey-1000: #242424ff;
-    --v2-grey-1100: #161616ff;
-    --v2-grey-1200: #080808ff;
+    --v2-grey-100: #f7f9fcff;
+    --v2-grey-200: #eef1f7ff;
+    --v2-grey-300: #e8ecf4ff;
+    --v2-grey-400: #d3d9e4ff;
+    --v2-grey-500: #a5adbcff;
+    --v2-grey-600: #788196ff;
+    --v2-grey-700: #535b6bff;
+    --v2-grey-800: #343b4bff;
+    --v2-grey-900: #272d3bff;
+    --v2-grey-1000: #1d222eff;
+    --v2-grey-1100: #12151eff;
+    --v2-grey-1200: #070910ff;
 
     /* ── Alpha Dark ── */
     --v2-alpha-dark-100: #000000ff;

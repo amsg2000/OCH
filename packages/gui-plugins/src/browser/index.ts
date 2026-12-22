@@ -8,12 +8,15 @@ import { SessionLinksStore } from "./session-links"
 
 /**
  * The browser's preferences on this device.
+ * - `enabled`: the browser offers itself: in the New tab view, for web links in a session, and when the agent shows a
+ *   page. Off until the person turns it on in Settings › Browser; its own command opens it either way.
  * - `links`: web links in a session open in the browser pane.
  * - `agentPages`: previews and the tabs the agent opens or focuses can open the pane and select their tab; defaults to true. Activity marks are independent.
  * - `advanced`: Settings › Browser shows its Advanced section open; closed until the person opens it.
  * - `welcomed`: the user imported sign-ins or declined the pane's offer, so the pane stops offering.
  */
 const Preferences = Schema.Struct({
+  enabled: Schema.optionalKey(Schema.Boolean),
   links: Schema.Boolean,
   welcomed: Schema.Boolean,
   agentPages: Schema.optionalKey(Schema.Boolean),

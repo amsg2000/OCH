@@ -1,0 +1,130 @@
+/* The Liquid Glass material: one ambient backdrop, and the surfaces that float over it.
+
+   Everything derives from the theme's own tokens, so each theme gets its glass without defining any.
+
+   - Panels cover most of the window and hold scrolling content. They only let the backdrop through, without a blur:
+     the backdrop is already smooth, and blurring behind a scrolling transcript costs a pass on every frame.
+   - Raised cards and floating surfaces have content moving behind them, so they blur it.
+   - Bars blur without a tint: they vanish at rest and show only while content slides under them. */
+@layer theme {
+  :root,
+  [data-color-scheme="light"] {
+    --glass-tint: var(--v2-background-bg-accent);
+
+    --glass-radius-panel: 18px;
+    --glass-radius-raised: 20px;
+    --glass-radius-floating: 14px;
+    --glass-radius-card: 14px;
+    --glass-radius-field: 10px;
+    --glass-radius-row: 9px;
+    --glass-radius-control: 9999px;
+
+    --glass-filter: blur(28px) saturate(180%);
+    --glass-filter-bar: blur(20px);
+    --glass-bar: transparent;
+
+    --glass-panel: color-mix(in srgb, var(--v2-background-bg-base) 62%, transparent);
+    --glass-raised: color-mix(in srgb, var(--v2-background-bg-base) 58%, transparent);
+    --glass-floating: color-mix(in srgb, var(--v2-background-bg-base) 72%, transparent);
+    --glass-dialog: color-mix(in srgb, var(--v2-background-bg-base) 84%, transparent);
+    --glass-inset: color-mix(in srgb, var(--v2-background-bg-base) 46%, transparent);
+    --glass-control: color-mix(in srgb, var(--v2-background-bg-base) 70%, transparent);
+
+    /* Light catches the upper edge and leaves by the lower one. */
+    --glass-edge:
+      inset 0 0.5px 0 0.5px var(--v2-alpha-light-80), inset 0 -0.5px 0 0 var(--v2-alpha-light-40),
+      0 0 0 0.5px var(--v2-alpha-dark-10);
+    --glass-shadow-panel:
+      var(--glass-edge), 0 1px 2px 0 var(--v2-alpha-dark-4), 0 12px 32px -12px var(--v2-alpha-dark-10);
+    --glass-shadow-raised:
+      var(--glass-edge), 0 2px 6px 0 var(--v2-alpha-dark-6), 0 12px 28px -8px var(--v2-alpha-dark-12);
+    --glass-shadow-floating:
+      var(--glass-edge), 0 4px 12px 0 var(--v2-alpha-dark-8), 0 18px 48px -8px var(--v2-alpha-dark-20);
+    --glass-shadow-control:
+      inset 0 0.5px 0 0 var(--v2-alpha-light-80), 0 0 0 0.5px var(--v2-alpha-dark-12),
+      0 1px 2px 0 var(--v2-alpha-dark-8);
+
+    /* What an agent is doing: at work, finished, stopped, or without a task. */
+    --agent-working: var(--v2-green-700);
+    --agent-done: var(--v2-orange-600);
+    --agent-stopped: var(--v2-red-700);
+    --agent-idle: var(--v2-grey-500);
+
+    --glass-backdrop:
+      radial-gradient(60% 70% at 8% -8%, oklch(from var(--glass-tint) 0.8 calc(c * 0.62) h / 0.55), transparent 70%),
+      radial-gradient(
+        52% 64% at 102% 12%,
+        oklch(from var(--glass-tint) 0.85 calc(c * 0.4) calc(h - 45) / 0.5),
+        transparent 72%
+      ),
+      radial-gradient(
+        70% 60% at 78% 112%,
+        oklch(from var(--glass-tint) 0.82 calc(c * 0.5) calc(h + 45) / 0.42),
+        transparent 72%
+      ),
+      radial-gradient(50% 50% at 18% 108%, oklch(0.9 0.05 75 / 0.55), transparent 70%);
+  }
+
+  [data-color-scheme="dark"] {
+    --glass-panel: color-mix(in srgb, var(--v2-background-bg-layer-01) 52%, transparent);
+    --glass-raised: color-mix(in srgb, var(--v2-background-bg-layer-02) 46%, transparent);
+    --glass-floating: color-mix(in srgb, var(--v2-background-bg-layer-01) 66%, transparent);
+    --glass-dialog: color-mix(in srgb, var(--v2-background-bg-layer-01) 80%, transparent);
+    --glass-inset: var(--v2-alpha-light-4);
+    --glass-control: var(--v2-alpha-light-8);
+
+    --glass-edge:
+      inset 0 0.5px 0 0.5px var(--v2-alpha-light-16), inset 0 -0.5px 0 0 var(--v2-alpha-light-6),
+      0 0 0 0.5px var(--v2-alpha-dark-40);
+    --glass-shadow-panel: var(--glass-edge), 0 12px 32px -12px var(--v2-alpha-dark-40);
+    --glass-shadow-raised:
+      var(--glass-edge), 0 2px 6px 0 var(--v2-alpha-dark-20), 0 14px 32px -8px var(--v2-alpha-dark-50);
+    --glass-shadow-floating:
+      var(--glass-edge), 0 4px 12px 0 var(--v2-alpha-dark-30), 0 20px 56px -8px var(--v2-alpha-dark-60);
+    --glass-shadow-control:
+      inset 0 0.5px 0 0 var(--v2-alpha-light-20), inset 0 0 0 0.5px var(--v2-alpha-light-8),
+      0 1px 2px 0 var(--v2-alpha-dark-30);
+
+    --agent-working: var(--v2-green-600);
+    --agent-done: var(--v2-orange-600);
+    --agent-stopped: var(--v2-red-600);
+    --agent-idle: var(--v2-grey-600);
+
+    --glass-backdrop:
+      radial-gradient(70% 90% at 0% -10%, oklch(from var(--glass-tint) 0.46 calc(c * 0.75) h / 0.75), transparent 75%),
+      radial-gradient(
+        60% 80% at 105% 0%,
+        oklch(from var(--glass-tint) 0.44 calc(c * 0.5) calc(h - 45) / 0.6),
+        transparent 75%
+      ),
+      radial-gradient(
+        80% 80% at 85% 112%,
+        oklch(from var(--glass-tint) 0.4 calc(c * 0.62) calc(h + 40) / 0.65),
+        transparent 75%
+      ),
+      radial-gradient(
+        60% 60% at 10% 112%,
+        oklch(from var(--glass-tint) 0.38 calc(c * 0.45) calc(h - 20) / 0.6),
+        transparent 75%
+      ),
+      linear-gradient(
+        oklch(from var(--glass-tint) 0.24 calc(c * 0.28) h),
+        oklch(from var(--glass-tint) 0.2 calc(c * 0.24) h)
+      );
+  }
+
+  /* macOS Reduce Transparency and Windows' transparency switch: the same shapes, made of solid material. */
+  @media (prefers-reduced-transparency: reduce) {
+    :root,
+    [data-color-scheme="dark"] {
+      --glass-filter: none;
+      --glass-filter-bar: none;
+      --glass-bar: var(--v2-background-bg-base);
+      --glass-panel: var(--v2-background-bg-base);
+      --glass-raised: var(--v2-background-bg-layer-01);
+      --glass-floating: var(--v2-background-bg-layer-01);
+      --glass-dialog: var(--v2-background-bg-layer-01);
+      --glass-backdrop: none;
+    }
+  }
+}

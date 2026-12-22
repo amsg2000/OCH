@@ -596,7 +596,7 @@ export function SidebarCustomized(props: {
     return (
       <div
         data-slot="sidebar-project-row"
-        class="group/sidebar-group relative flex min-w-0 shrink-0 items-center rounded-[6px] pe-1"
+        class="group/sidebar-group relative flex min-w-0 shrink-0 items-center rounded-[var(--glass-radius-row)] pe-1"
         classList={{
           "h-7 hover:bg-v2-overlay-simple-overlay-hover has-[:focus-visible]:bg-v2-overlay-simple-overlay-hover":
             !section(),
@@ -606,7 +606,7 @@ export function SidebarCustomized(props: {
       >
         <button
           type="button"
-          class="flex h-full min-w-0 flex-1 cursor-default items-center gap-2 rounded-[6px] bg-transparent px-2 text-start leading-[var(--line-height-compact)] focus-visible:outline-none"
+          class="flex h-full min-w-0 flex-1 cursor-default items-center gap-2 rounded-[var(--glass-radius-row)] bg-transparent px-2 text-start leading-[var(--line-height-compact)] focus-visible:outline-none"
           classList={{
             "text-[13px] text-v2-text-text-muted [font-weight:440] group-hover/sidebar-group:text-v2-text-text-base focus-visible:text-v2-text-text-base":
               !section(),

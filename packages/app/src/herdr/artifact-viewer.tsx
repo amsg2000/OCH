@@ -2,13 +2,17 @@ import {
   ClientError,
   type HerdrRenderedReport,
   type HerdrTranslateResponse,
+  type HerdrWorkerReport,
   type HerdrWorkflowResponse,
   isServiceUnavailableError,
 } from "@opencode/client/promise"
+import { agentName } from "@opencode/gui-plugins/herdr-agents/status"
+import { Markdown } from "@opencode/session-ui/markdown"
 import { Badge } from "@opencode/ui/badge"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
+import { Icon } from "@opencode/ui/icon"
 import { Loader } from "@opencode/ui/loader"
 import { Select } from "@opencode/ui/select"
 import { uuid } from "@opencode/util/uuid"
@@ -45,9 +49,15 @@ type Artifact = {
   /** Names this revision, so a translation never reads a newer one. */
   readonly contentHash: string
   readonly report?: HerdrRenderedReport
-} & ({ readonly kind: "plan"; readonly id?: undefined } | { readonly kind: "report" | "note"; readonly id: string })
+  readonly answer?: HerdrWorkerReport
+} & (
+  | { readonly kind: "plan"; readonly id?: undefined }
+  | { readonly kind: "report" | "answer" | "note"; readonly id: string }
+)
 
-type TranslateRequest = ServerApi["experimental"]["herdr"]["translate"]
+type TranslateRequest = ServerApi["experimental"]["herdr"]["translate"] & {
+  readonly modelKey?: () => string
+}
 
 type ViewerProps = {
   /** The coordinator the workflow belongs to. */
@@ -99,9 +109,21 @@ export function useArtifactTranslate(): TranslateRequest {
   const sdk = useServerSDK()
   const server = useServer()
   const settings = useSettings()
+  const chosen = () => settings.herdr.get(server.key)?.translator
 
-  return (input, options) =>
-    sdk.api.experimental.herdr.translate({ ...input, model: settings.herdr.get(server.key)?.translator }, options)
+  return Object.assign(
+    (
+      input: Parameters<ServerApi["experimental"]["herdr"]["translate"]>[0],
+      options?: Parameters<ServerApi["experimental"]["herdr"]["translate"]>[1],
+    ) => sdk.api.experimental.herdr.translate({ ...input, model: chosen() }, options),
+    {
+      modelKey: () => {
+        const model = chosen()
+
+        return model ? `${model.providerID}/${model.id}` : ""
+      },
+    },
+  )
 }
 
 function ArtifactDialog(props: ViewerProps & { translate: TranslateRequest }) {
@@ -164,11 +186,34 @@ export function createArtifactReader(props: ViewerProps & { translate: Translate
 
   const plan = () => artifacts().find((item) => item.kind === "plan")
   const reports = () => artifacts().filter((item) => item.kind === "report")
+  const answers = () => artifacts().filter((item) => item.kind === "answer")
   const notes = () => artifacts().filter((item) => item.kind === "note")
 
-  const translation = createArtifactTranslation((input, signal) =>
-    props.translate({ sessionID: props.sessionID, ...input }, { signal }),
-  )
+  const time = createMemo(() => new Intl.DateTimeFormat(language.intl(), { dateStyle: "medium", timeStyle: "short" }))
+
+  const cachedTranslations = new Map<string, HerdrTranslateResponse>()
+  onCleanup(() => cachedTranslations.clear())
+
+  const translation = createArtifactTranslation(async (input, signal) => {
+    const key = translationCacheKey(props.sessionID, input.artifact, input.targetLanguage, props.translate.modelKey?.())
+    const hit = key ? cachedTranslations.get(key) : undefined
+
+    if (hit) return hit
+
+    const result = await props.translate({ sessionID: props.sessionID, ...input }, { signal })
+
+    if (key && !signal.aborted) {
+      if (cachedTranslations.size >= 32) {
+        const oldest = cachedTranslations.keys().next().value
+
+        if (oldest !== undefined) cachedTranslations.delete(oldest)
+      }
+
+      cachedTranslations.set(key, result)
+    }
+
+    return result
+  })
 
   // The stored files are English, so English is never a target.
   const targets = createMemo(() =>
@@ -231,7 +276,7 @@ export function createArtifactReader(props: ViewerProps & { translate: Translate
       type="button"
       data-action={`herdr-viewer-${item.kind}`}
       aria-current={selected() === item ? "true" : undefined}
-      class="flex min-h-7 w-full min-w-0 shrink-0 items-center gap-2 rounded-[6px] px-1.5 py-1 text-start text-v2-text-text-muted hover:bg-v2-background-bg-layer-01 hover:text-v2-text-text-base aria-[current]:bg-v2-background-bg-layer-02 aria-[current]:text-v2-text-text-base"
+      class="flex min-h-7 w-full min-w-0 shrink-0 items-center gap-2 rounded-[var(--glass-radius-row)] px-2 py-1 text-start text-v2-text-text-muted hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base aria-[current]:bg-[var(--glass-control)] aria-[current]:text-v2-text-text-base aria-[current]:shadow-[var(--glass-shadow-control)]"
       onClick={() => setState({ selected: item.key, packageID: item.report?.packageID })}
     >
       {label}
@@ -241,26 +286,62 @@ export function createArtifactReader(props: ViewerProps & { translate: Translate
   const body = (placement: "dialog" | "pane") => (
     <div
       data-component="herdr-artifact-viewer"
-      class="flex min-h-0 flex-1 flex-col gap-2 px-4 text-[13px] leading-[var(--line-height-base)] text-v2-text-text-base"
+      class="flex min-h-0 flex-1 flex-col gap-4 px-4 text-[13px] leading-[var(--line-height-base)] text-v2-text-text-base"
       classList={{ "sm:flex-row sm:gap-4": placement === "dialog" }}
     >
       {/* Stacked above the text, the list gives up its height first, so a short window still has text to read. */}
       <nav
         aria-label={language.t("herdr.viewer.title")}
         data-scrollable
-        class="flex max-h-[clamp(3.5rem,calc(50dvh-9rem),10rem)] min-h-7 flex-col gap-3 overflow-y-auto"
+        class="glass-inset flex max-h-[clamp(3.5rem,calc(50dvh-9rem),14rem)] min-h-7 shrink-0 flex-col gap-3 overflow-y-auto p-2"
         classList={{ "sm:max-h-none sm:w-56 sm:shrink-0": placement === "dialog" }}
       >
-        <Show when={plan()}>{(item) => entry(item(), language.t("herdr.project.plan"))}</Show>
-        <Show when={reports().length > 0}>
+        <section class="flex min-w-0 shrink-0 flex-col gap-0.5">
+          <Show
+            when={plan()}
+            fallback={
+              <p data-slot="herdr-viewer-no-plan" class="px-2 py-1 text-v2-text-text-muted">
+                {language.t("herdr.viewer.noPlan")}
+              </p>
+            }
+          >
+            {(item) =>
+              entry(
+                item(),
+                <>
+                  <Icon name="file-document" class="shrink-0" />
+                  {language.t("herdr.project.plan")}
+                </>,
+              )
+            }
+          </Show>
+        </section>
+        <Show when={reports().length + answers().length > 0}>
           <section class="flex min-w-0 shrink-0 flex-col gap-0.5">
-            <h3 class="px-1.5 font-medium">{language.t("herdr.viewer.reports")}</h3>
+            <h3 class="px-2 text-v2-text-text-faint">{language.t("herdr.viewer.reports")}</h3>
+            <For each={answers()}>
+              {(item) =>
+                entry(
+                  item,
+                  <>
+                    <span class="min-w-0 flex-1 truncate">
+                      <bdi>{item.title}</bdi>
+                    </span>
+                    <Show when={item.answer}>
+                      {(answer) => <span class="shrink-0 text-v2-text-text-faint">{time().format(answer().at)}</span>}
+                    </Show>
+                  </>,
+                )
+              }
+            </For>
             <For each={reports()}>
               {(item) =>
                 entry(
                   item,
                   <>
-                    <bdi class="min-w-0 flex-1 truncate">{item.title}</bdi>
+                    <span class="min-w-0 flex-1 truncate">
+                      <bdi>{item.title}</bdi>
+                    </span>
                     <Show when={item.report}>{(report) => <ReportStatus report={report()} />}</Show>
                   </>,
                 )
@@ -270,8 +351,17 @@ export function createArtifactReader(props: ViewerProps & { translate: Translate
         </Show>
         <Show when={notes().length > 0}>
           <section class="flex min-w-0 shrink-0 flex-col gap-0.5">
-            <h3 class="px-1.5 font-medium">{language.t("herdr.project.notes")}</h3>
-            <For each={notes()}>{(item) => entry(item, <bdi class="min-w-0 truncate">{item.title}</bdi>)}</For>
+            <h3 class="px-2 text-v2-text-text-faint">{language.t("herdr.project.notes")}</h3>
+            <For each={notes()}>
+              {(item) =>
+                entry(
+                  item,
+                  <span class="min-w-0 truncate">
+                    <bdi>{item.title}</bdi>
+                  </span>,
+                )
+              }
+            </For>
           </section>
         </Show>
       </nav>
@@ -325,13 +415,9 @@ export function createArtifactReader(props: ViewerProps & { translate: Translate
                   </p>
                 )}
               </Show>
-              <pre
-                dir="auto"
-                data-slot="herdr-viewer-markdown"
-                class="m-0 select-text whitespace-pre-wrap break-words font-mono"
-              >
-                {translation.view().text ?? selected()?.markdown}
-              </pre>
+              <div dir="auto" data-slot="herdr-viewer-markdown" class="select-text break-words pb-4">
+                <Markdown text={translation.view().text ?? selected()?.markdown ?? ""} />
+              </div>
             </section>
           </div>
         )}
@@ -523,6 +609,16 @@ function listArtifacts(workflow: ArtifactSource): Artifact[] {
       contentHash: report.contentHash,
       report,
     })),
+    ...workflow.artifacts.answers.map((answer) => ({
+      key: `answer:${answer.worker}`,
+      kind: "answer" as const,
+      id: answer.worker,
+      title: agentName({ id: answer.worker, name: answer.name }),
+      fileName: markdownFileName(`Report-${agentName({ id: answer.worker, name: answer.name })}`),
+      markdown: answer.markdown,
+      contentHash: answer.contentHash,
+      answer,
+    })),
     ...workflow.artifacts.notes.map((note) => ({
       key: `note:${note.id}`,
       kind: "note" as const,
@@ -541,6 +637,7 @@ function sameArtifact(a: Artifact, b: Artifact) {
   return (
     a.contentHash === b.contentHash &&
     a.title === b.title &&
+    a.answer?.at === b.answer?.at &&
     a.report?.active === b.report?.active &&
     a.report?.verdict === b.report?.verdict &&
     a.report?.revisionHash === b.report?.revisionHash
@@ -554,7 +651,34 @@ function artifactReference(artifact: Artifact): ArtifactReference {
     return { kind: "report", reportID: artifact.id, contentHash: artifact.contentHash }
   }
 
+  if (artifact.kind === "answer") {
+    return { kind: "answer", worker: artifact.id, contentHash: artifact.contentHash }
+  }
+
   return { kind: "note", noteID: artifact.id, contentHash: artifact.contentHash }
+}
+
+function translationCacheKey(
+  sessionID: string,
+  artifact: ArtifactReference,
+  targetLanguage: string,
+  modelKey: string | undefined,
+) {
+  if (!artifact.contentHash) return
+
+  if (artifact.kind === "plan") {
+    return `${sessionID}\u0000plan@${artifact.contentHash}\u0000${targetLanguage}\u0000${modelKey ?? ""}`
+  }
+
+  if (artifact.kind === "report") {
+    return `${sessionID}\u0000report:${artifact.reportID}@${artifact.contentHash}\u0000${targetLanguage}\u0000${modelKey ?? ""}`
+  }
+
+  if (artifact.kind === "answer") {
+    return `${sessionID}\u0000answer:${artifact.worker}@${artifact.contentHash}\u0000${targetLanguage}\u0000${modelKey ?? ""}`
+  }
+
+  return `${sessionID}\u0000note:${artifact.noteID}@${artifact.contentHash}\u0000${targetLanguage}\u0000${modelKey ?? ""}`
 }
 
 function findTarget(artifacts: readonly Artifact[], target: HerdrArtifactTarget | undefined) {

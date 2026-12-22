@@ -4,10 +4,10 @@ export default {
   "action.checking": "確認中…",
   "action.downloading": "ダウンロード中…",
   "action.installRestart": "インストールして再起動",
-  "action.download": "OpenCodeをダウンロード",
+  "action.download": "OCHをダウンロード",
   "action.installing": "インストール中…",
   "toast.latest.title": "最新です",
-  "toast.latest.description": "OpenCode は最新バージョンです。",
+  "toast.latest.description": "OCH は最新バージョンです。",
   "migration.title": "ベータ版から安定版へ移行",
   "migration.description":
     "現在、OpenCode BetaはOpenCode安定版へ移行中です。更新を引き続き受け取るには、バージョン{{version}}をダウンロードし、ディスクイメージからOpenCodeをインストールしてください。",
@@ -33,7 +33,7 @@ export default {
   "action.reloading": "再読み込み中…",
   "web.ready.title": "アップデートの準備ができました",
   "web.ready.message":
-    "OpenCodeの新しいバージョンの準備ができました。再読み込みすると、開いているすべてのウインドウで使用できます。",
+    "OCHの新しいバージョンの準備ができました。再読み込みすると、開いているすべてのウインドウで使用できます。",
   "web.reload": "再読み込み",
   "web.reset.title": "サーバーから再読み込み",
   "web.reset.description": "保存されたアプリのコピーを消去し、サーバーの現在のバージョンを読み込みます",

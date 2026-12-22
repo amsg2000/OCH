@@ -12,7 +12,15 @@ type Entry<Tab> = {
   description?: Label
   section?: Label
   subtab?: "mcps" | "plugins" | "skills" | "lsps"
-  available?: "desktop" | "linux" | "browser" | "mobile"
+  available?:
+    | "desktop"
+    | "linux"
+    | "browser"
+    | "mobile"
+    | "navigation"
+    | "navigation-off"
+    | "navigation-tabs"
+    | "navigation-sessions"
 }
 
 export const clientSettings: Entry<SettingsRootTab>[] = [
@@ -34,6 +42,7 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
     label: "settings.general.row.interfaceMode.title",
     target: "settings-tab-layout",
     keywords: "top side tabs inbox sidebar mode layout vertical horizontal focus pro",
+    available: "navigation-off",
   },
   {
     tab: "general",
@@ -160,61 +169,58 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
     description: "settings.experimental.row.newCodeModeTimeline.description",
     keywords: "new code mode timeline flatten execute scripts tools",
   },
-  // Matches newNavigationAvailable in settings/model.tsx (local and dev builds, and any dev server); that module is
-  // too heavy to import here.
-  ...(import.meta.env?.VITE_OPENCODE_CHANNEL === "local" ||
-  import.meta.env?.VITE_OPENCODE_CHANNEL === "dev" ||
-  import.meta.env?.DEV
-    ? [
-        {
-          tab: "experimental",
-          label: "navigation.experiment.title",
-          target: "settings-new-navigation",
-          description: "navigation.experiment.description",
-          keywords: "new navigation sidebar sessions list tabs inbox group status",
-        } satisfies Entry<SettingsRootTab>,
-        // New navigation's Sidebar section in General, rendered while the experiment is on.
-        {
-          tab: "general",
-          label: "navigation.page.title",
-          target: "settings-navigation-mode",
-          description: "navigation.page.description",
-          keywords: "new navigation sidebar sessions tabs",
-        } satisfies Entry<SettingsRootTab>,
-        {
-          tab: "general",
-          label: "navigation.setting.mode.title",
-          target: "settings-navigation-mode",
-          description: "navigation.setting.mode.description",
-          section: "navigation.page.title",
-          keywords: "tabs sessions list sidebar layout",
-        } satisfies Entry<SettingsRootTab>,
-        {
-          tab: "general",
-          label: "navigation.setting.tabPosition.title",
-          target: "settings-navigation-tab-position",
-          description: "navigation.setting.tabPosition.description",
-          section: "navigation.page.title",
-          keywords: "top side tabs vertical horizontal",
-        } satisfies Entry<SettingsRootTab>,
-        {
-          tab: "general",
-          label: "navigation.setting.groupBy.title",
-          target: "settings-navigation-group-by",
-          description: "navigation.setting.groupBy.description",
-          section: "navigation.page.title",
-          keywords: "group status project server manual sessions",
-        } satisfies Entry<SettingsRootTab>,
-        {
-          tab: "general",
-          label: "navigation.setting.rowDetails.title",
-          target: "settings-navigation-row-details",
-          description: "navigation.setting.rowDetails.description",
-          section: "navigation.page.title",
-          keywords: "compact detailed rows branch server project",
-        } satisfies Entry<SettingsRootTab>,
-      ]
-    : []),
+  {
+    tab: "experimental",
+    label: "navigation.experiment.title",
+    target: "settings-new-navigation",
+    description: "navigation.experiment.description",
+    keywords: "new navigation sidebar sessions list tabs inbox group status",
+  },
+  // New navigation's Sidebar section in General, rendered while New navigation is on; some rows only in one mode.
+  {
+    tab: "general",
+    label: "navigation.page.title",
+    target: "settings-navigation-mode",
+    description: "navigation.page.description",
+    keywords: "new navigation sidebar sessions tabs",
+    available: "navigation",
+  },
+  {
+    tab: "general",
+    label: "navigation.setting.mode.title",
+    target: "settings-navigation-mode",
+    description: "navigation.setting.mode.description",
+    section: "navigation.page.title",
+    keywords: "tabs sessions list sidebar layout",
+    available: "navigation",
+  },
+  {
+    tab: "general",
+    label: "navigation.setting.tabPosition.title",
+    target: "settings-navigation-tab-position",
+    description: "navigation.setting.tabPosition.description",
+    section: "navigation.page.title",
+    keywords: "top side tabs vertical horizontal",
+    available: "navigation-tabs",
+  },
+  {
+    tab: "general",
+    label: "navigation.setting.groupBy.title",
+    target: "settings-navigation-group-by",
+    description: "navigation.setting.groupBy.description",
+    section: "navigation.page.title",
+    keywords: "group status project server manual sessions",
+    available: "navigation-sessions",
+  },
+  {
+    tab: "general",
+    label: "navigation.setting.rowDetails.title",
+    target: "settings-navigation-row-details",
+    description: "navigation.setting.rowDetails.description",
+    section: "navigation.page.title",
+    keywords: "compact detailed rows branch server project",
+    available: "navigation-sessions",
+  },
   // Matches questionComposerAvailable in settings/model.tsx.
   ...(import.meta.env?.VITE_OPENCODE_CHANNEL === "local" || import.meta.env?.VITE_OPENCODE_CHANNEL === "dev"
     ? [
@@ -233,6 +239,7 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
     target: "settings-tab-groups",
     description: "settings.experimental.row.tabGroups.description",
     keywords: "tab groups server project colors drag organize search sessions",
+    available: "navigation-off",
   },
   {
     tab: "experimental",
@@ -240,6 +247,7 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
     target: "settings-sidebar-organize",
     description: "settings.experimental.row.sidebarOrganize.description",
     keywords: "vertical side tabs projects recents organize sidebar",
+    available: "navigation-off",
   },
   {
     tab: "appearance",

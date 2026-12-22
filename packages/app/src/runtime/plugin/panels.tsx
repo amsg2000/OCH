@@ -40,6 +40,7 @@ import {
   transitionNewTabs,
   type NewTabsEvent,
 } from "./new-tab-machine"
+import { createSessionPanelMenuEntries } from "./panel-menu"
 
 type Tabs = Accessor<{
   tabs(): SessionTabs
@@ -362,12 +363,18 @@ export function createRegion(input: {
   const [newTabsState, setNewTabsState] = createSignal(createNewTabsState())
   const [sideOpen, setSideOpen] = createSignal(false)
 
+  const menu = createSessionPanelMenuEntries()
+  const landing = createMemo(() => menu().find((entry) => entry.item.landing && !entry.item.opened))
+
   const dispatchNewTabs = (event: NewTabsEvent) => {
     const next = transitionNewTabs(untrack(newTabsState), event)
 
     setNewTabsState(next.state)
 
-    if (next.effects.length > 0) emptied()
+    next.effects.forEach((effect) => {
+      if (effect.type === "emptied") return emptied()
+      untrack(landing)?.item.run()
+    })
   }
 
   // Feeds the machine the region's tabs each time they change: a tab that selects itself replaces the New tab its pane
@@ -380,6 +387,7 @@ export function createRegion(input: {
         empty: empty(),
         regionActive: active(),
         sideOpen: sideOpen(),
+        landing: landing() !== undefined,
         panes: {
           side: { active: panes.side.active(), keys: panes.side.keys() },
           split: { active: panes.split.active(), keys: panes.split.keys() },

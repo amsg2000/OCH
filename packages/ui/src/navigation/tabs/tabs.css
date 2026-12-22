@@ -474,21 +474,13 @@
   :is(#review-panel, #bottom-panel)
   [data-component="tabs"][data-variant="normal"][data-orientation="horizontal"],
 :root body #terminal-panel [data-component="tabs"][data-variant="normal"][data-orientation="horizontal"] {
-  background-color: var(--v2-background-bg-base);
+  background-color: transparent;
 
   [data-slot="tabs-list"] {
-    background-color: var(--v2-background-bg-base);
+    background-color: transparent;
 
     > .sticky {
-      background-color: var(--v2-background-bg-base);
-
-      &::before {
-        background: linear-gradient(90deg, transparent, var(--v2-background-bg-base));
-      }
-
-      &:dir(rtl)::before {
-        background: linear-gradient(270deg, transparent, var(--v2-background-bg-base));
-      }
+      background-color: transparent;
     }
   }
 }
@@ -516,8 +508,9 @@
     height: 28px;
     min-width: 0;
     flex-shrink: 1;
-    padding-inline: 10px;
+    padding-inline: 12px;
     border: 0;
+    border-radius: var(--glass-radius-control);
     background-color: transparent;
     box-shadow: none;
 
@@ -544,8 +537,8 @@
     }
 
     &:has([data-selected]) {
-      background-color: var(--v2-background-bg-layer-02);
-      box-shadow: none;
+      background-color: var(--glass-control);
+      box-shadow: var(--glass-shadow-control);
     }
   }
 
@@ -594,7 +587,6 @@
   gap: 8px;
   box-sizing: border-box;
   border-bottom: 0.5px solid var(--v2-border-border-base);
-  background-color: var(--v2-background-bg-base);
 }
 
 :root

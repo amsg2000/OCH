@@ -771,7 +771,7 @@ export function browserPaneFixture(input: PaneHost | LabHost) {
           set: (next: History) => setStore("history", reconcile(next)),
         },
         // Already welcomed: the pane's offer to import sign-ins needs main's profile, which this fixture has none of.
-        preferences: { value: { links: true, welcomed: true }, set() {} },
+        preferences: { value: { enabled: true, links: true, welcomed: true }, set() {} },
         // The pane fixture has no strip to draw saved tabs in.
         tabs: { value: { sessions: [] }, set() {} },
         links: { value: { sessions: [] }, set() {} },
@@ -1534,7 +1534,12 @@ export function mountBrowserRegion(input: RegionHost) {
     const storage = (plugin: string): Storage => ({
       store(key, options) {
         const name = `${plugin}:${key}`
-        const saved = kept.get(name)
+
+        // The person turned the browser on, which it is not until they do.
+        const saved =
+          kept.get(name) ??
+          (key === "preferences" ? () => JSON.stringify({ enabled: true, links: true, welcomed: false }) : undefined)
+
         const opened = keep(name, saved ? Schema.decodeUnknownSync(options.schema)(JSON.parse(saved())) : options.initial).store
         kept.set(name, () => JSON.stringify(opened.value))
 

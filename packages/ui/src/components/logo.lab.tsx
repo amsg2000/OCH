@@ -41,11 +41,11 @@ export const Basic = {
     <div style={{ display: "grid", gap: "16px", "align-items": "start" }}>
       <div>
         <div style={{ color: "var(--text-weak)", "font-size": "12px" }}>Mark</div>
-        <Mark />
+        <Mark class="size-6" />
       </div>
       <div>
         <div style={{ color: "var(--text-weak)", "font-size": "12px" }}>Splash</div>
-        <Splash class="h-[100px] w-20" />
+        <Splash class="size-20" />
       </div>
       <div>
         <div style={{ color: "var(--text-weak)", "font-size": "12px" }}>Logo</div>
@@ -55,8 +55,8 @@ export const Basic = {
   ),
 }
 
-export const CompactMark = { render: () => <Mark /> }
+export const CompactMark = { render: () => <Mark class="size-6" /> }
 
-export const SplashMark = { render: () => <Splash class="h-[100px] w-20" /> }
+export const SplashMark = { render: () => <Splash class="size-20" /> }
 
 export const Wordmark = { render: () => <Logo class="w-[200px]" /> }

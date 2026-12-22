@@ -11,6 +11,7 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { useGlobal } from "@/runtime/server/runtime"
 import { ProjectIcon } from "@/shell/layout/project-icon"
 import { useCommand } from "@/shell/commands/command"
+import { useSettings } from "./model"
 import { useSettingsServers } from "./servers/inventory"
 import { canIndexServerSettings } from "./servers/machine"
 import { useSettingsSurface } from "./surface"
@@ -253,6 +254,7 @@ export function createSettingsSearchCatalog() {
   const platform = usePlatform()
   const global = useGlobal()
   const servers = useSettingsServers()
+  const settings = useSettings()
   const surface = useSettingsSurface()
   const mobile = createMediaQuery("(max-width: 767px)")
 
@@ -277,6 +279,7 @@ export function createSettingsSearchCatalog() {
       linux: platform.platform === "desktop" && platform.os === "linux",
       browser: platform.platform === "desktop",
       mobile: mobile(),
+      navigation: settings.general.newNavigation() ? settings.navigation.get().mode : undefined,
       translate: language.t,
       plugins: surface.plugins.items(),
     }),

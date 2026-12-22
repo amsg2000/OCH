@@ -9,6 +9,7 @@ import { ChildProcess } from "effect/process"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { chmod, mkdir, rename, writeFile } from "node:fs/promises"
 import path from "node:path"
+import { HerdrUserDirs } from "../../herdr/user-dirs.js"
 import { HerdrInstructions } from "../../instructions/herdr.js"
 import { HerdrDaemon } from "../../persistent-pty/herdr.js"
 import { which } from "../../util/which.js"
@@ -21,22 +22,12 @@ const executable: Record<Herdr.BuiltInCli, string> = {
   codex: "codex",
 }
 const permit = Semaphore.makeUnsafe(1)
+const planningPermit = Semaphore.makeUnsafe(4)
 const terminalLocks = new Map<string, Semaphore.Semaphore>()
 const primedLabel = "opencode.primed"
 const peerReadyLabel = "opencode.peer_ready"
 const protocolLabel = "opencode.protocol"
 const responseLimit = 8_000
-
-const decodeUserDirs = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)))
-
-/**
- * The user's own XDG folders, undefined where unset. Desktop keeps its data in a private profile and the managed core
- * has its own state folder; a CLI must see neither, or it stores its updates and settings inside OpenCode's folders.
- */
-const userDirs = (): Record<string, string | undefined> => {
-  const own = Option.getOrElse(decodeUserDirs(process.env[Herdr.userDirsEnv]), () => process.env)
-  return Object.fromEntries(Herdr.profileDirs.map((name) => [name, own[name]]))
-}
 
 // Atomic replacement: concurrent writers of the same file each rename a complete private copy into place.
 const writePrivate = async (file: string, text: string) => {
@@ -53,7 +44,7 @@ const writePrivate = async (file: string, text: string) => {
 const writeLauncher = (bin: string, global: Global.Interface) => {
   const script = [
     "#!/bin/sh",
-    ...Object.entries(userDirs()).map(([name, value]) =>
+    ...Object.entries(HerdrUserDirs.read()).map(([name, value]) =>
       value === undefined ? `unset ${name}` : `export ${name}=${shellQuote(value)}`,
     ),
     `exec ${shellQuote(bin)} "$@"`,
@@ -269,7 +260,7 @@ export const persona = (worker: Herdr.Persona, storage: Parameters<typeof HerdrI
   )
 
 export function supportsHc(worker: Herdr.Persona, global: Global.Interface, processes: AppProcess.Interface): boolean {
-  if (process.env.OPENCODE_HERDR_HC === "0") return false
+  if (process.env.OPENCODE_HERDR_HC !== "1") return false
   if (worker.engine === "opencode" || worker.engine === "custom") return false
   const daemon = HerdrDaemon.make(HerdrDaemon.profilePath(global), global, processes)
   return Boolean(daemon?.binary())
@@ -1093,12 +1084,13 @@ export const run = Effect.fn("HerdrCli.run")(function* (input: {
     ],
     custom: customArgs.map((arg) => (arg === "{prompt}" ? input.prompt : arg.replaceAll("{model}", () => model ?? ""))),
   }
-  const result = yield* permit
+  const activePermit = mode ? planningPermit : permit
+  const result = yield* activePermit
     .withPermit(
       input.processes.run(
         ChildProcess.make(bin, args[engine], {
           cwd: input.directory,
-          env: userDirs(),
+          env: HerdrUserDirs.read(),
           extendEnv: true,
         }),
         {

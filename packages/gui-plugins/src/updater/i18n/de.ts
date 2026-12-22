@@ -4,10 +4,10 @@ export default {
   "action.checking": "Wird geprüft…",
   "action.downloading": "Wird heruntergeladen…",
   "action.installRestart": "Installieren und neu starten",
-  "action.download": "OpenCode herunterladen",
+  "action.download": "OCH herunterladen",
   "action.installing": "Wird installiert…",
   "toast.latest.title": "OpenCode ist auf dem neuesten Stand",
-  "toast.latest.description": "Die aktuelle Version von OpenCode wird verwendet.",
+  "toast.latest.description": "Die aktuelle Version von OCH wird verwendet.",
   "migration.title": "Von Beta zu Stabil wechseln",
   "migration.description":
     "OpenCode Beta wird vorerst zu OpenCode Stabil verschoben. Laden Sie Version {{version}} herunter und installieren Sie OpenCode anschließend über das Disk-Image, um weiterhin Updates zu erhalten.",
@@ -33,7 +33,7 @@ export default {
   "action.reloading": "Wird neu geladen…",
   "web.ready.title": "Update bereit",
   "web.ready.message":
-    "Eine neue Version von OpenCode ist bereit. Laden Sie neu, um sie in allen geöffneten Fenstern zu verwenden.",
+    "Eine neue Version von OCH ist bereit. Laden Sie neu, um sie in allen geöffneten Fenstern zu verwenden.",
   "web.reload": "Neu laden",
   "web.reset.title": "Vom Server neu laden",
   "web.reset.description": "Die gespeicherte Kopie der App löschen und die aktuelle Version des Servers laden",

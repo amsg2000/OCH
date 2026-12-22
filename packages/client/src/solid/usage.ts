@@ -17,6 +17,11 @@ export function lastAssistantWithUsage(messages: ReadonlyArray<SessionMessageInf
 
   return messages.findLast(
     (message, index): message is SessionMessageAssistant & { tokens: NonNullable<SessionMessageAssistant["tokens"]> } =>
-      message.type === "assistant" && message.tokens !== undefined && index > compactionIndex && index < end,
+      message.type === "assistant" &&
+      message.tokens !== undefined &&
+      // A Herdr worker's answer shown in its coordinator's session used none of the session's context window.
+      !message.id.startsWith("msg_herdr_answer_") &&
+      index > compactionIndex &&
+      index < end,
   )
 }

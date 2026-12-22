@@ -28,13 +28,13 @@ export default {
   copyConfigPath: "Copy configuration file path",
   configFileMissing: "No configuration file found",
   timedOut: "The server took too long to respond",
-  "setup.mcp": "Add a server with OpenCode",
+  "setup.mcp": "Add a server with OCH",
   "setup.mcp.prompt":
     "Help me add an MCP server to my global OpenCode config. Ask me which service I want to connect, then set it up and check that it connects.",
-  "setup.plugins": "Add a plugin with OpenCode",
+  "setup.plugins": "Add a plugin with OCH",
   "setup.plugins.prompt":
     "Help me add a plugin to my global OpenCode config. Ask me what I want it to do, suggest a plugin, then add it.",
-  "setup.skills": "New skill with OpenCode",
+  "setup.skills": "New skill with OCH",
   "setup.skills.prompt":
     "Help me write a new OpenCode skill in my global config. Ask me what it should teach you, then write its SKILL.md.",
   loadingChanges: "Loading changes…",

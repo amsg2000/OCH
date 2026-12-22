@@ -44,6 +44,61 @@ export function buildSessionHerdrMetadata(
   return next ? { ...rest, herdr: herdrMembershipJson({ ...next, activation: uuid() }) } : rest
 }
 
+/** `team` with its messages going where Settings sends them now. Returns `team` itself when nothing changes. */
+function withRelay<T extends Herdr.Profile>(team: T, source: Herdr.Profile | undefined): T {
+  if (!source || (team.relay === source.relay && team.lead === source.lead)) return team
+
+  return { ...team, relay: source.relay, lead: source.lead }
+}
+
+const sameModel = (a: Herdr.Settings["translator"], b: Herdr.Settings["translator"]) =>
+  a?.providerID === b?.providerID && a?.id === b?.id && a?.variant === b?.variant
+
+/**
+ * The session's team with what Settings has now for the parts that reach a running session: each worker turned on or
+ * off, where the user's messages go, and the model that translates them. Undefined when nothing differs. Everything
+ * else in the team stays as it was when the session chose it.
+ */
+export function herdrLiveSettings(member: Herdr.Membership, saved: Herdr.Settings | undefined) {
+  const mode = member.mode ?? "programming"
+  const custom = Herdr.customPersona(member.settings, mode)
+  const fixed = mode === "planning" || mode === "programming" ? member.settings[mode] : undefined
+
+  const savedTeam = custom
+    ? Herdr.customPersona(saved, custom.id)
+    : fixed && Herdr.profile(saved, mode === "planning" ? "planning" : "programming")
+
+  const persona = custom && withRelay(Herdr.withWorkerStates(custom, savedTeam), savedTeam)
+
+  const team =
+    fixed &&
+    withRelay(Herdr.withWorkerStates(fixed, savedTeam), saved?.[mode === "planning" ? "planning" : "programming"])
+
+  const translator = saved ? saved.translator : member.settings.translator
+  const planning = member.planning && Herdr.withWorkerStates(member.planning.profile, Herdr.profile(saved, "planning"))
+
+  if (
+    persona === custom &&
+    team === fixed &&
+    planning === member.planning?.profile &&
+    sameModel(translator, member.settings.translator)
+  )
+    return
+
+  return {
+    ...member,
+    settings: {
+      ...member.settings,
+      translator,
+      ...(persona && {
+        personas: member.settings.personas?.map((entry) => (entry.id === persona.id ? persona : entry)),
+      }),
+      ...(team && { [mode]: team }),
+    },
+    ...(member.planning && planning && { planning: { ...member.planning, profile: planning } }),
+  }
+}
+
 function teamCatalog(catalog: Herdr.Settings["catalog"], profile: Herdr.Profile) {
   if (!catalog) return
 
@@ -73,6 +128,8 @@ export function herdrMembership(
           rules: profile.rules,
           skills: profile.skills,
           importedSkills: profile.importedSkills,
+          relay: profile.relay,
+          lead: profile.lead,
           workers: profile.workers,
         },
       }
@@ -83,7 +140,12 @@ export function herdrMembership(
 
   return {
     mode,
-    settings: { ...selected, ...(coordinator && { coordinator }), ...(catalog && { catalog }) },
+    settings: {
+      ...selected,
+      ...(coordinator && { coordinator }),
+      ...(saved?.translator && { translator: saved.translator }),
+      ...(catalog && { catalog }),
+    },
     ...(planning && { planning: { profile: planning, ...(planningCatalog && { catalog: planningCatalog }) } }),
   }
 }

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Switch, untrack } from "solid-js"
+import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch, untrack } from "solid-js"
 import { Portal } from "solid-js/web"
 import { useLocation } from "@solidjs/router"
 import { uuid } from "@opencode/util/uuid"
@@ -21,6 +21,7 @@ import { WindowsAppMenu } from "./windows-menu"
 import { createTitlebarHistory } from "./history"
 import { TitlebarTabStrip } from "@/shell/titlebar/tab-strip"
 import { createPinnedLeading, PinMenuItems, PinnedArea, PinsProvider, usePins } from "@/shell/titlebar/pinned-area"
+import { SidebarAction } from "@/shell/titlebar/sidebar-action"
 import { macVerticalTrafficLights, SidebarToggle } from "@/shell/sidebar-toggle"
 import { SidebarInbox } from "@/shell/titlebar/inbox"
 import { SidebarCustomized, type SidebarStripGrouping } from "@/shell/titlebar/sidebar-customized"
@@ -34,12 +35,15 @@ import {
   NavigationSessions,
 } from "@/shell/navigation/sidebar"
 import { NavigationTabs } from "@/shell/navigation/tabs"
+import { NavigationAccount } from "@/shell/navigation/account"
+import { createNavigationFirstRun } from "@/shell/navigation/first-run"
+import { NavigationMenu } from "@/shell/navigation/menu"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createMediaQuery } from "@solid-primitives/media"
 import { readSessionTabsRemovedDetail, SESSION_TABS_REMOVED_EVENT } from "@/shell/titlebar/session-events"
 import { useGlobal } from "@/runtime/server/runtime"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
-import { tabKey, useTabs, type Tab } from "@/shell/tabs/tabs"
+import { tabKey, useTabs, type AppScreen, type Tab } from "@/shell/tabs/tabs"
 import type { ComposerState } from "@/composer/persistence"
 import "./titlebar.css"
 import { MobileDrawer, MobileDrawerContent, MobileDrawerLabel, MobileDrawerTrigger } from "@/shell/mobile-drawer"
@@ -90,38 +94,6 @@ const macTrafficLightsTopClearance = 28
 // iOS blurs page content just below the status bar in Home Screen web apps, so with a top safe area the phone
 // titlebar row stays 16px clear of it, as ChatGPT's phone header does. Without one, 8px matches the content gap below.
 const mobileTopClearance = "max(8px, min(16px, env(safe-area-inset-top, 0px) * 1000))"
-
-function SidebarAction(props: {
-  action: string
-  icon: string
-  label: string
-  keybind: string[]
-  pressed?: boolean
-  current?: boolean
-  onClick: () => void
-}) {
-  return (
-    <button
-      type="button"
-      data-titlebar-tab-action
-      data-action={props.action}
-      data-state={props.pressed || props.current ? "pressed" : undefined}
-      class="group flex h-7 w-full shrink-0 items-center gap-2 rounded-[6px] px-2 text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-faint hover:text-v2-text-text-base data-[state=pressed]:text-v2-text-text-base"
-      aria-label={props.label}
-      aria-pressed={props.pressed}
-      aria-current={props.current ? "page" : undefined}
-      onClick={props.onClick}
-    >
-      <Icon name={props.icon} class="shrink-0" />
-      <span class="min-w-0 truncate">{props.label}</span>
-      <Show when={props.keybind.length > 0}>
-        <div class="ms-auto hidden shrink-0 group-hover:block group-focus-visible:block" aria-hidden="true">
-          <Keybind keys={props.keybind} variant="neutral" dir="ltr" />
-        </div>
-      </Show>
-    </button>
-  )
-}
 
 export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
   const platform = usePlatform()
@@ -231,7 +203,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
       data-focus-scope
       hidden={hideVerticalTitlebar()}
       classList={{
-        "shrink-0 relative flex flex-row h-9 bg-v2-background-bg-deep overflow-visible": true,
+        "shrink-0 relative flex flex-row h-9 overflow-visible": true,
         "order-last": bottom(),
       }}
       style={{
@@ -372,6 +344,8 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 }
 
                 case "automations":
+                case "projects":
+                case "library":
                 case "settings":
                 case "connect":
                 case "components":
@@ -443,8 +417,10 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
               return language.t("home.title")
             }
 
-            const toggleAutomations = () =>
-              tabs.toggleAutomations({ automations: layout.route().type === "automations", current: currentTab() })
+            const toggleScreen = (screen: AppScreen) =>
+              tabs.toggleScreen({ screen, open: layout.route().type === screen, current: currentTab() })
+
+            const toggleAutomations = () => toggleScreen("automations")
 
             const homeButton = (vertical = false) => (
               <Show
@@ -603,7 +579,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 keybind: "mod+shift+f",
                 onSelect: async () => {
                   // Without a search dialog, search is on Home, whose search field takes focus when it opens.
-                  if (settings.appearance.homeSearch()) {
+                  if (settings.appearance.navigationPrototype()) {
                     if (layout.route().type !== "home") return void toggleHome()
 
                     return void command.trigger("session.search")
@@ -758,6 +734,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                     // New navigation's manual groups, one store shared by its tabs and its Sessions list.
                     const navigationGroups = createNavigationGroups()
                     createNavigationGroupsPrune(navigationGroups)
+                    createNavigationFirstRun()
                     const newNavigation = () => settings.general.newNavigation()
 
                     // One source, auto-archive and live region per window while New navigation is on, in both modes.
@@ -765,8 +742,53 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                       newNavigation() ? untrack(createNavigationWindow) : undefined,
                     )
 
-                    // The Sessions list brings its own New session and Search rows in place of the sidebar actions.
+                    // Flags load per folder, so screens without one keep the last answer.
+                    const herdrSeen = createMemo((seen: boolean) => seen || !!herdrAvailable(), false)
+
+                    // The Sessions list brings its own New and menu rows in place of the sidebar actions.
                     const navigationSessions = () => newNavigation() && settings.navigation.get().mode === "sessions"
+
+                    const historyButtons = () => (
+                      <div data-slot="sidebar-history" class="flex shrink-0 items-center [app-region:no-drag]">
+                        <For
+                          each={
+                            [
+                              { ...goBackCommand, direction: "back", icon: "chevron-left", run: history.back },
+                              {
+                                ...goForwardCommand,
+                                direction: "forward",
+                                icon: "chevron-right",
+                                run: history.forward,
+                              },
+                            ] as const
+                          }
+                        >
+                          {(item) => (
+                            <Tooltip
+                              placement="bottom"
+                              value={
+                                <>
+                                  {language.t(item.id)}
+                                  <Keybind keys={command.keybindParts(item.id)} variant="neutral" dir="ltr" />
+                                </>
+                              }
+                            >
+                              <IconButton
+                                type="button"
+                                variant="ghost-muted"
+                                size="large"
+                                class="shrink-0 focus-visible:-outline-offset-2"
+                                data-action={`sidebar-history-${item.direction}`}
+                                icon={<Icon name={item.icon} />}
+                                disabled={!history.available()[item.direction]}
+                                onClick={item.run}
+                                aria-label={language.t(item.id)}
+                              />
+                            </Tooltip>
+                          )}
+                        </For>
+                      </div>
+                    )
 
                     const pinMenu = (tab: Tab) => {
                       const ref = pins.refOf(tab)
@@ -866,6 +888,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                         </Show>
                         <Show when={windows() && props.verticalTabs}>
                           <SidebarToggle />
+                          <Show when={navigationSessions()}>{historyButtons()}</Show>
                         </Show>
                         <Show when={!mobile() && !props.verticalTabs}>
                           {/* Pulls the first tab's avatar 10px from Search, past the row gap plus the tab's own inset. */}
@@ -905,7 +928,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                             >
                               <MobileDrawerTrigger
                                 data-slot="mobile-tabs-trigger"
-                                class="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-[6px] px-2 text-[13px] leading-4 text-v2-text-text-base focus-visible:-outline-offset-2 [app-region:no-drag]"
+                                class="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-[var(--glass-radius-row)] px-2 text-[13px] leading-4 text-v2-text-text-base focus-visible:-outline-offset-2 [app-region:no-drag]"
                                 aria-label={language.t("titlebar.tabs")}
                               >
                                 <Show when={currentTab()} fallback={<Icon name="sessions-stack" class="shrink-0" />}>
@@ -974,7 +997,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                   <button
                                     type="button"
                                     data-action="mobile-tabs-new-session"
-                                    class="flex h-7 w-full shrink-0 items-center gap-2 rounded-[6px] px-2 text-[13px] leading-4 text-v2-text-text-base hover:bg-v2-background-bg-layer-02 focus-visible:-outline-offset-2"
+                                    class="flex h-7 w-full shrink-0 items-center gap-2 rounded-[var(--glass-radius-row)] px-2 text-[13px] leading-4 text-v2-text-text-base hover:bg-v2-background-bg-layer-02 focus-visible:-outline-offset-2"
                                     onClick={() => {
                                       openNewTab()
                                       closeMobileTabs()
@@ -989,7 +1012,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                       data-action="mobile-tabs-home"
                                       data-state={layout.route().type === "home" ? "pressed" : undefined}
                                       aria-current={layout.route().type === "home" ? "page" : undefined}
-                                      class="flex h-7 w-full items-center gap-2 rounded-[6px] px-2 text-[13px] leading-4 text-v2-text-text-faint data-[state=pressed]:text-v2-text-text-base focus-visible:-outline-offset-2"
+                                      class="flex h-7 w-full items-center gap-2 rounded-[var(--glass-radius-row)] px-2 text-[13px] leading-4 text-v2-text-text-faint data-[state=pressed]:text-v2-text-text-base focus-visible:-outline-offset-2"
                                       onClick={() => {
                                         if (layout.route().type !== "home") toggleHome()
                                         closeMobileTabs()
@@ -1002,7 +1025,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                       <button
                                         type="button"
                                         data-action="mobile-tabs-settings"
-                                        class="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-[6px] px-2 text-[13px] leading-4 text-v2-text-text-faint hover:bg-v2-background-bg-layer-02 focus-visible:-outline-offset-2"
+                                        class="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-[var(--glass-radius-row)] px-2 text-[13px] leading-4 text-v2-text-text-faint hover:bg-v2-background-bg-layer-02 focus-visible:-outline-offset-2"
                                         onClick={() => dispatchMobileTabs({ type: "settings.requested" })}
                                       >
                                         <Icon name="settings-gear" />
@@ -1011,7 +1034,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                       <button
                                         type="button"
                                         data-action="mobile-tabs-help"
-                                        class="flex h-7 shrink-0 items-center gap-2 rounded-[6px] px-2 text-[13px] leading-4 text-v2-text-text-faint hover:bg-v2-background-bg-layer-02 focus-visible:-outline-offset-2"
+                                        class="flex h-7 shrink-0 items-center gap-2 rounded-[var(--glass-radius-row)] px-2 text-[13px] leading-4 text-v2-text-text-faint hover:bg-v2-background-bg-layer-02 focus-visible:-outline-offset-2"
                                         onClick={() => {
                                           closeMobileTabs()
                                           platform.openExternal("https://opencode.ai/desktop-feedback")
@@ -1086,7 +1109,9 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                     <Show when={!windows()}>
                                       <div
                                         data-slot="sidebar-header"
-                                        data-has-action={actionInSidebarHeader() || linux() ? "" : undefined}
+                                        data-has-action={
+                                          (actionInSidebarHeader() && !navigationSessions()) || linux() ? "" : undefined
+                                        }
                                         class="flex w-full shrink-0 gap-2"
                                         classList={{
                                           "items-start pt-2.5 pb-[3px]": actionInSidebarHeader(),
@@ -1116,12 +1141,30 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                           </div>
                                         </Show>
                                         <Show
-                                          when={actionInSidebarHeader() && !navigationSessions()}
-                                          fallback={<div class="flex-1" />}
+                                          when={navigationSessions()}
+                                          fallback={
+                                            <>
+                                              <Show when={actionInSidebarHeader()} fallback={<div class="flex-1" />}>
+                                                <div class="min-w-0 flex-1">{firstSidebarAction()}</div>
+                                              </Show>
+                                              <SidebarToggle handoff="out" />
+                                            </>
+                                          }
                                         >
-                                          <div class="min-w-0 flex-1">{firstSidebarAction()}</div>
+                                          {/* At the header's start the toggle rests where the collapsed one shows, so
+                                              closing the sidebar leaves it in place. */}
+                                          <div
+                                            class="flex shrink-0 items-center gap-1"
+                                            classList={{
+                                              "ms-[calc(18px-var(--sidebar-inset-start))]":
+                                                !macTrafficLights() && !linux(),
+                                              "ms-0.5": macTrafficLights(),
+                                            }}
+                                          >
+                                            <SidebarToggle handoff="out" />
+                                            {historyButtons()}
+                                          </div>
                                         </Show>
-                                        <SidebarToggle handoff="out" />
                                       </div>
                                     </Show>
                                     <Show when={!navigationSessions()}>
@@ -1159,12 +1202,16 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                               navigation={navigation()}
                                               groups={navigationGroups}
                                               onNewSession={openNewTab}
+                                              onNewProjectSession={(server, directory) => {
+                                                global.serverCtx(server)?.projects.touch(directory)
+                                                void tabs.newDraft({ server, directory })
+                                              }}
                                               actions={
-                                                <>
-                                                  {homeButton(true)}
-                                                  {automationsButton(true)}
-                                                  {settingsButton()}
-                                                </>
+                                                <NavigationMenu
+                                                  herdr={herdrSeen()}
+                                                  onHome={toggleHome}
+                                                  onScreen={toggleScreen}
+                                                />
                                               }
                                             />
                                           )}
@@ -1204,6 +1251,9 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                       <div data-slot="vertical-tabs-footer" class="mt-2 flex w-full shrink-0 flex-col">
                                         <TitlebarItems items={titlebarItems} vertical />
                                       </div>
+                                    </Show>
+                                    <Show when={navigationSessions()}>
+                                      <NavigationAccount />
                                     </Show>
                                   </Portal>
                                 )}

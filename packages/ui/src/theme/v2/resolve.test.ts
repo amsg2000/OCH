@@ -46,9 +46,9 @@ describe("contrast icon-button tokens", () => {
   test("OC-2 dark mode uses a light background and an inverse icon matching the base surface", () => {
     const tokens = resolveThemeV2(theme).dark
     expect(tokens["v2-background-bg-icon-button-contrast"]).toBe("var(--v2-grey-400)")
-    expect(tokens["v2-grey-400"]).toBe("#dbdbdbff")
+    expect(tokens["v2-grey-400"]).toBe("#d3d9e4ff")
     expect(tokens["v2-icon-icon-inverse"]).toBe(tokens["v2-background-bg-base"])
-    expect(tokens["v2-grey-1100"]).toBe("#161616ff")
+    expect(tokens["v2-grey-1100"]).toBe("#12151eff")
     expect(tokens["v2-background-bg-contrast"]).toBe("var(--v2-grey-700)")
     expect(tokens["v2-text-text-contrast"]).toBe("var(--v2-grey-50)")
   })
@@ -150,18 +150,15 @@ describe("bundled non-default themes accessibility and hierarchy", () => {
         "var(--v2-background-bg-layer-01)",
       )
       expect(contrastRatio(color("v2-text-text-base"), bgBase), `${file} (${mode}) text-base`).toBeGreaterThanOrEqual(7)
-      expect(
+      expect(contrastRatio(color("v2-text-text-muted"), bgBase), `${file} (${mode}) text-muted`).toBeGreaterThanOrEqual(
+        4.5,
+      )
+      expect(contrastRatio(color("v2-text-text-faint"), bgBase), `${file} (${mode}) text-faint`).toBeGreaterThanOrEqual(
+        3,
+      )
+      expect(contrastRatio(color("v2-text-text-faint"), bgBase), `${file} (${mode}) faint < muted`).toBeLessThan(
         contrastRatio(color("v2-text-text-muted"), bgBase),
-        `${file} (${mode}) text-muted`,
-      ).toBeGreaterThanOrEqual(4.5)
-      expect(
-        contrastRatio(color("v2-text-text-faint"), bgBase),
-        `${file} (${mode}) text-faint`,
-      ).toBeGreaterThanOrEqual(3)
-      expect(
-        contrastRatio(color("v2-text-text-faint"), bgBase),
-        `${file} (${mode}) faint < muted`,
-      ).toBeLessThan(contrastRatio(color("v2-text-text-muted"), bgBase))
+      )
       expect(
         contrastRatio(color("v2-text-text-accent"), bgBase),
         `${file} (${mode}) text-accent`,
