@@ -5,6 +5,8 @@
 
 > [!IMPORTANT]
 > OCH is an unofficial, personal project based on [OpenCode](https://github.com/anomalyco/opencode). It is not built by the OpenCode team or the Herdr team, and it is not affiliated with or endorsed by either of them. Please don't report OCH problems to them.
+>
+> I made my changes on macOS with the interface in English. Other systems are untested, and other languages, including Arabic, may have rough edges.
 
 ## The idea
 
@@ -66,7 +68,7 @@ Everything else, including the agent itself, the editor, the model providers and
 
 ## Status
 
-- This is a personal build. I use it on macOS with Apple Silicon and have not tested it on other systems.
+- This is a personal build. I build and use it on macOS with Apple Silicon and the English interface. I have not tested it on Windows or Linux.
 - There are no ready-made downloads. Local builds are not signed with an Apple certificate, so macOS may ask for Keychain access again after each update.
 - Translation with OpenCode's free models depends on their usage limits and may be refused. You can pick another model in the Herdr settings.
 
