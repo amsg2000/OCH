@@ -978,6 +978,13 @@ function mockHandlers(
             }
           }),
         skill: () => Effect.sync(() => ({ location: location(config), data: resolve(config.skills ?? []) })),
+        skillInstalled: () =>
+          Effect.sync(() => ({
+            location: location(config),
+            data: resolve(config.skills ?? [])
+              .filter(Predicate.isObject)
+              .map((skill) => ({ enabled: true, locked: false, removable: false, ...skill })),
+          })),
         plugin: () => Effect.sync(() => ({ location: location(config), data: resolve(config.plugins ?? []) })),
         mcp: (ctx) =>
           Effect.sync(() => {
@@ -1036,6 +1043,8 @@ function mockHandlers(
             return Effect.succeed({ delivered: true, duplicate: false, childSessionID: ctx.payload.childSessionID })
           })
         },
+        // No CLI is installed, so the settings show the built-in models.
+        herdrCliModels: () => Effect.succeed({ models: [] }),
         // No scenario saves Herdr plans for a project, so its library is empty.
         herdrProjectWorkflows: () => Effect.succeed({ items: [] }),
         herdrApprove: () =>

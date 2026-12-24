@@ -624,7 +624,8 @@ export type AgentsModel = ReturnType<typeof createAgentsModel>
  * aborts the load in flight and clears the one timer that may be waiting.
  */
 export function startPolling(input: {
-  readonly interval: number
+  /** Read again before each wait. */
+  readonly interval: () => number
   readonly first: (signal: AbortSignal) => Promise<RefreshResult>
   readonly next: (signal: AbortSignal) => Promise<RefreshResult>
   readonly settled: () => void
@@ -636,7 +637,7 @@ export function startPolling(input: {
     void load.then(() => {
       if (stop.signal.aborted) return
 
-      timer = setTimeout(() => follow(input.next(stop.signal)), input.interval)
+      timer = setTimeout(() => follow(input.next(stop.signal)), input.interval())
       input.settled()
     })
 

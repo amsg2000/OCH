@@ -32,10 +32,26 @@ export const WorkerStatus = Schema.Struct({
    * interrupted), `idle` or `not_started`; one in an hc terminal reports what hc does.
    */
   status: Schema.String,
+  /** The model the worker last ran on, or the one its settings choose. Absent when its CLI picks one it has not named. */
+  model: Schema.optional(Schema.String),
+  /** What a running CLI worker is doing. Absent for other workers, and until the CLI says it. */
+  activity: Schema.optional(Herdr.Activity),
   sessionID: Schema.optional(Session.ID),
   terminalName: Schema.optional(Schema.String),
 }).annotate({ identifier: "Herdr.WorkerStatus" })
 export type WorkerStatus = typeof WorkerStatus.Type
+
+/** A model a CLI offers. `id` is what the CLI accepts, which can be an alias of its latest version. */
+export const CliModel = Schema.Struct({
+  id: Schema.String,
+  name: Schema.optional(Schema.String),
+}).annotate({ identifier: "Herdr.CliModel" })
+export type CliModel = typeof CliModel.Type
+
+export const CliModelsResponse = Schema.Struct({
+  models: Schema.Array(CliModel),
+}).annotate({ identifier: "Herdr.CliModelsResponse" })
+export type CliModelsResponse = typeof CliModelsResponse.Type
 
 // Every `contentHash` is the SHA-256 hex digest of that artifact's `markdown`, so any rendered change shows.
 export const RenderedPlan = Schema.Struct({
@@ -167,6 +183,19 @@ export type ImportProjectResponse = typeof ImportProjectResponse.Type
 
 /** Lives in the `server.experimental` group (see `groups/experimental.ts`). */
 export const HerdrEndpoints = [
+  HttpApiEndpoint.get("herdr.cliModels", "/api/experimental/herdr/cli/models", {
+    query: Schema.Struct({ cli: Herdr.BuiltInCli }),
+    success: CliModelsResponse,
+    error: [InvalidRequestError],
+  }).annotateMerge(
+    OpenApi.annotations({
+      identifier: "experimental.herdr.cliModels",
+      summary: "List a CLI's models",
+      description:
+        "Ask a subscription CLI on the server machine which models it offers the account signed in to it. Empty when the CLI is not installed, not signed in, or did not answer. Experimental: may change without compatibility guarantees.",
+      transform: (operation) => ({ ...operation, tags: ["experimental"] }),
+    }),
+  ),
   HttpApiEndpoint.get("herdr.workflow", "/api/experimental/herdr/workflow", {
     query: Schema.Struct({ sessionID: Session.ID }),
     success: WorkflowResponse,

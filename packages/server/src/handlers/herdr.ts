@@ -1,6 +1,7 @@
 import { Agent } from "@opencode/core/agent"
 import { Environment } from "@opencode/core/environment/index"
 import { Flag } from "@opencode/core/flag"
+import { HerdrActivity } from "@opencode/core/herdr/activity"
 import { HerdrImport } from "@opencode/core/herdr/import"
 import { HerdrWorkflowEngine } from "@opencode/core/herdr/workflow"
 import { Instance } from "@opencode/core/instance/service"
@@ -19,6 +20,7 @@ import { HerdrCli } from "@opencode/core/tool/plugin/herdr-cli"
 import { ConflictError, InvalidRequestError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import type {
   ArtifactRef,
+  CliModelsResponse,
   ImportProjectResponse,
   ProjectWorkflowItem,
   RenderedReport,
@@ -146,16 +148,24 @@ export const makeHerdr = Effect.gen(function* () {
           engine: worker.engine,
           ...(worker.name === undefined ? {} : { name: worker.name }),
         }
+        const chosen = worker.engine === "opencode" ? worker.model?.id : worker.cliModel?.trim() || undefined
+        const named = (model: string | undefined) => (model === undefined ? {} : { model })
         if (HerdrSession.hasSession(worker)) {
           const sessionID = HerdrSession.workerID(coordinator.id, worker.id, team.activation, state?.workerEpoch)
           const session = yield* sessions
             .get(sessionID)
             .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.succeed(undefined)))
-          if (!session) return { ...base, interactive: true, status: "not_started" }
+          if (!session) return { ...base, ...named(chosen), interactive: true, status: "not_started" }
+          const reported =
+            worker.engine === "opencode" ? session.model?.id : yield* kv.get(HerdrSession.modelKey(sessionID))
+          const running = active.has(sessionID)
+          const activity = running ? HerdrActivity.get(sessionID) : undefined
           return {
             ...base,
+            ...named(typeof reported === "string" ? reported : chosen),
             interactive: true,
-            status: active.has(sessionID) ? "running" : ended(session.outcome),
+            status: running ? "running" : ended(session.outcome),
+            ...(activity && { activity }),
             sessionID,
           }
         }
@@ -164,11 +174,12 @@ export const makeHerdr = Effect.gen(function* () {
           Option.isNone(global) ||
           !HerdrCli.supportsHc(worker, global.value, processes)
         )
-          return { ...base, interactive: false, status: "one-shot" }
+          return { ...base, ...named(chosen), interactive: false, status: "one-shot" }
         const terminalName = HerdrSession.terminalName(coordinator.id, worker.id, team.activation, state?.workerEpoch)
         const terminal = terminals.find((item) => item.name === terminalName)
         return {
           ...base,
+          ...named(chosen),
           interactive: true,
           status: terminal ? (terminal.status ?? terminal.state) : "not_started",
           terminalName,
@@ -408,6 +419,21 @@ export const makeHerdr = Effect.gen(function* () {
   })
 
   return {
+    cliModels: Effect.fn("HerdrHandler.cliModels")(function* (
+      engine: Herdr.BuiltInCli,
+    ): Effect.fn.Return<CliModelsResponse> {
+      if (Option.isNone(global)) return { models: [] }
+      const { HerdrDirect } = yield* Effect.promise(() => import("@opencode/core/herdr/direct"))
+      return {
+        models: yield* HerdrDirect.models({ engine, global: global.value, processes }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("A Herdr CLI did not list its models", { engine, detail: error.detail }).pipe(
+              Effect.as([]),
+            ),
+          ),
+        ),
+      }
+    }),
     workflow: Effect.fn("HerdrHandler.workflow")(function* (sessionID: Session.ID) {
       const resolved = yield* resolve(sessionID)
       const state = yield* HerdrWorkflowEngine.load(kv, resolved.coordinator.id)

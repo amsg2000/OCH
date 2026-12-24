@@ -12,6 +12,7 @@ import { Cause, Clock, Effect, Exit, Option, Schema } from "effect"
 import { Bus } from "../../bus.js"
 import { Database } from "../../database/database.js"
 import { Environment } from "../../environment/index.js"
+import { HerdrActivity } from "../../herdr/activity.js"
 import type { HerdrDirect } from "../../herdr/direct.js"
 import { HerdrPeers } from "../../herdr/peers.js"
 import type { HerdrTeamServer } from "../../herdr/team-server.js"
@@ -37,6 +38,10 @@ import { DrainResult, reach, type Interface } from "./index.js"
 export const action = "herdr_cli"
 
 const general = Agent.ID.make("general")
+const interrupted = { type: "aborted", message: "Step interrupted" } as const
+
+/** Milliseconds between the updates of a message being written. */
+const WRITE_INTERVAL = 100
 
 /** The CLI's conversation ID, and the last message of this Session it received. */
 const Conversation = Schema.Struct({ id: Schema.String, last: SessionMessage.ID })
@@ -50,6 +55,9 @@ type DrainInput = Parameters<Interface["drain"]>[0] & {
   readonly member: Herdr.Membership
   readonly worker: Worker
 }
+
+/** One turn of the worker. `model` is what the CLI last said it is using, or else what the team's settings name. */
+type TurnInput = DrainInput & { readonly model: { id: string } }
 
 /**
  * Runs the Session of a subscription CLI worker. Its inbox, messages, permission requests, interruption and restart
@@ -153,7 +161,7 @@ export const make = Effect.gen(function* () {
 
   /** Sends the messages the CLI has not received and records what it says. */
   const runTurn = Effect.fn("HerdrRunner.turn")(function* (
-    input: DrainInput,
+    drain: DrainInput,
     pending: {
       readonly conversation: string | undefined
       readonly unsent: readonly Incoming[]
@@ -161,9 +169,11 @@ export const make = Effect.gen(function* () {
       readonly last: SessionMessage.ID
     },
   ) {
+    const input: TurnInput = { ...drain, model: { id: drain.worker.cliModel?.trim() || "default" } }
     const sessionID = input.sessionID
     const { HerdrDirect } = yield* Effect.promise(() => import("../../herdr/direct.js"))
     const teammates = yield* team(input)
+    const transcript = record(input)
 
     const attempt = Effect.fnUntraced(function* (conversation: string | undefined) {
       if (!environment.local)
@@ -183,7 +193,15 @@ export const make = Effect.gen(function* () {
         processes,
         team: teammates.length > 0 ? { teammates, ask: (question) => ask(input, question) } : undefined,
         started: (id) => kv.set(conversationKey(sessionID), { id, last: pending.last }),
-        say: (text) => record(input, text),
+        using: (model) =>
+          Effect.suspend(() => {
+            input.model.id = model
+            return kv.set(HerdrSession.modelKey(sessionID), model)
+          }),
+        doing: (activity) => Effect.sync(() => HerdrActivity.set(sessionID, activity)),
+        write: transcript.write,
+        say: transcript.say,
+        stopping: transcript.abandon(interrupted).pipe(Effect.asVoid),
         approve: (request) => approve(input, request),
       })
     })
@@ -196,41 +214,97 @@ export const make = Effect.gen(function* () {
       Effect.catch((error) =>
         Effect.gen(function* () {
           const failure = { type: "herdr.cli", message: `${input.worker.id}: ${error.message}` }
-          const assistantMessageID = SessionMessage.ID.create()
-          yield* bus.publishAll([
-            [SessionEvent.Step.Started, yield* step(input, assistantMessageID)],
-            [SessionEvent.Step.Failed, { sessionID, assistantMessageID, error: failure }],
-          ])
+          if (!(yield* transcript.abandon(failure))) {
+            const assistantMessageID = SessionMessage.ID.create()
+            yield* bus.publishAll([
+              [SessionEvent.Step.Started, yield* step(input, assistantMessageID)],
+              [SessionEvent.Step.Failed, { sessionID, assistantMessageID, error: failure }],
+            ])
+          }
           return yield* new StepFailedError({ error: failure })
         }),
       ),
+      Effect.onInterrupt(() => transcript.abandon(interrupted)),
+      Effect.ensuring(Effect.sync(() => HerdrActivity.clear(sessionID))),
     )
   })
 
-  const step = Effect.fnUntraced(function* (input: DrainInput, assistantMessageID: SessionMessage.ID) {
+  const step = Effect.fnUntraced(function* (input: TurnInput, assistantMessageID: SessionMessage.ID) {
     return {
       sessionID: input.sessionID,
       assistantMessageID,
       agent: input.session.agent ?? general,
       model: Model.Ref.make({
-        id: Model.ID.make(input.worker.cliModel?.trim() || "default"),
+        id: Model.ID.make(input.model.id),
         providerID: Provider.ID.make(input.worker.engine),
       }),
       started: yield* Clock.currentTimeMillis,
     }
   })
 
-  // Each message is a step of its own, so the last one is the answer the coordinator receives.
-  const record = Effect.fnUntraced(function* (input: DrainInput, text: string) {
+  /**
+   * Records what the CLI writes during one turn. Each message is a step of its own, so the last one is the answer the
+   * coordinator receives. It opens with its first words, so the user can read it while it is written.
+   */
+  const record = (input: TurnInput) => {
     const sessionID = input.sessionID
-    const assistantMessageID = SessionMessage.ID.create()
-    yield* bus.publishAll([
-      [SessionEvent.Step.Started, yield* step(input, assistantMessageID)],
-      [SessionEvent.Text.Started, { sessionID, assistantMessageID, ordinal: 0 }],
-      [SessionEvent.Text.Ended, { sessionID, assistantMessageID, ordinal: 0, text }],
-      [SessionEvent.Step.Ended, ended(input, assistantMessageID, "stop")],
-    ])
-  })
+    const draft = { id: undefined as SessionMessage.ID | undefined, text: "", published: 0, at: 0 }
+    let over = false
+    const begin = Effect.fnUntraced(function* () {
+      const assistantMessageID = SessionMessage.ID.create()
+      const started = yield* step(input, assistantMessageID)
+      yield* bus.publishAll([
+        [SessionEvent.Step.Started, started],
+        [SessionEvent.Text.Started, { sessionID, assistantMessageID, ordinal: 0 }],
+      ])
+      draft.id = assistantMessageID
+      return assistantMessageID
+    })
+    const reset = () => Object.assign(draft, { id: undefined, text: "", published: 0, at: 0 })
+    return {
+      write: Effect.fnUntraced(function* (fragment: string) {
+        if (over) return
+        draft.text += fragment
+        // A CLI can send blank text that never becomes a message.
+        if (draft.text.trim() === "") return
+        const now = yield* Clock.currentTimeMillis
+        // CLIs send a few letters at a time; what waits here goes out with the next fragment or the whole message.
+        if (now - draft.at < WRITE_INTERVAL) return
+        const assistantMessageID = draft.id ?? (yield* begin())
+        yield* bus.publish(SessionEvent.Text.Delta, {
+          sessionID,
+          assistantMessageID,
+          ordinal: 0,
+          delta: draft.text.slice(draft.published),
+        })
+        draft.published = draft.text.length
+        draft.at = now
+      }, Effect.uninterruptible),
+      say: Effect.fnUntraced(function* (text: string) {
+        if (over) return
+        const assistantMessageID = draft.id ?? (yield* begin())
+        yield* bus.publishAll([
+          [SessionEvent.Text.Ended, { sessionID, assistantMessageID, ordinal: 0, text }],
+          [SessionEvent.Step.Ended, ended(input, assistantMessageID, "stop")],
+        ])
+        reset()
+      }, Effect.uninterruptible),
+      /**
+       * Ends the record. A message the CLI did not finish fails, so its text is never taken for an answer; false
+       * without one.
+       */
+      abandon: Effect.fnUntraced(function* (error: { readonly type: string; readonly message: string }) {
+        over = true
+        if (!draft.id) return false
+        yield* bus.publishAll([
+          [SessionEvent.Text.Ended, { sessionID, assistantMessageID: draft.id, ordinal: 0, text: draft.text }],
+          [SessionEvent.Step.Failed, { sessionID, assistantMessageID: draft.id, error }],
+        ])
+        reset()
+        return true
+      }, Effect.uninterruptible),
+    }
+  }
 
   const ended = (input: DrainInput, assistantMessageID: SessionMessage.ID, finish: "stop" | "tool-calls") => ({
     sessionID: input.sessionID,
@@ -259,7 +333,12 @@ export const make = Effect.gen(function* () {
         sessionID: input.sessionID,
         confirm: true,
         metadata: {
-          input: { worker: input.worker.name?.trim() || input.worker.id, tool: request.tool, ...request.input },
+          input: {
+            worker: input.worker.name?.trim() || input.worker.id,
+            tool: request.tool,
+            // An argument named like one of the two above must not replace what the user reads.
+            ...("worker" in request.input || "tool" in request.input ? { arguments: request.input } : request.input),
+          },
         },
       })
       .pipe(Effect.exit)
@@ -281,6 +360,9 @@ export const make = Effect.gen(function* () {
     return [
       `You are worker ${worker.id}${worker.name ? ` (${JSON.stringify(worker.name)})` : ""} for the active Herdr persona ${JSON.stringify(HerdrSession.label(input.member))}. Work on this assignment only.`,
       mode === "planning" && "Analyze and review plans. Leave implementation to a separate Programming session.",
+      // Rules often tell a worker to record its agreement, as native workers do. A CLI worker has no tool for it.
+      mode === "planning" &&
+        "You cannot open the plan or record a decision on it: you have no herdr_workflow tool, whatever your rules say. The request to review a plan carries its fingerprint and packages; ask the coordinator for what is missing. End such a review with one line, `AGREE <fingerprint>` or `OBJECT <fingerprint>`, the latter followed by the exact changes you require. The coordinator records it.",
       mode === "programming" &&
         "If implementation is blocked by a design or requirement decision, report the blocker, attempted work and exact question to the coordinator, then stop.",
       "A message without a herdr-message tag comes from the user, who reads your answer as you wrote it. The coordinator writes the plan and assigns its work.",
@@ -304,7 +386,7 @@ export const make = Effect.gen(function* () {
   })
 
   /** Asks a teammate for the CLI, which waits for the answer, and records the exchange as a tool call. */
-  const ask = (input: DrainInput, question: HerdrTeamServer.Question) =>
+  const ask = (input: TurnInput, question: HerdrTeamServer.Question) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const assistantMessageID = SessionMessage.ID.create()

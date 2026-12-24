@@ -2,17 +2,20 @@ import { describe, expect } from "bun:test"
 import { LanguageModel, type LLMRequest } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
-import { Effect, Layer, Schedule } from "effect"
+import { Effect, Layer, Schedule, Stream } from "effect"
 import { existsSync } from "node:fs"
 import path from "node:path"
 import type { Herdr } from "@opencode/schema/herdr"
 import { HerdrWorkflow } from "@opencode/schema/herdr-workflow"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
+import { AppProcess } from "@opencode/util/process"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
+import { HerdrActivity } from "@opencode/core/herdr/activity"
+import { HerdrDirect } from "@opencode/core/herdr/direct"
 import { HerdrWorkflowEngine } from "@opencode/core/herdr/workflow"
 import { Job } from "@opencode/core/job"
 import { KV } from "@opencode/core/kv"
@@ -24,6 +27,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { HerdrSession } from "@opencode/core/session/herdr"
 import { HerdrRelay } from "@opencode/core/session/runner/herdr-relay"
@@ -54,6 +58,8 @@ const it = testEffect(
         LocationServiceMap.node,
         SessionStore.node,
         KV.node,
+        Global.node,
+        AppProcess.node,
       ]),
       [
         Global.node.replace(tempGlobalLayer),
@@ -227,6 +233,16 @@ const clis = { architect: "claude", builder: "codex", critic: "agy" } as const
 /** Makes the fake CLI that receives it ask `to` with the team's tool. */
 const question = (to: string, message: string) => `ASK ${JSON.stringify({ to, message })}`
 
+/** Makes the fake Codex ask before it calls an MCP tool, in the shape Codex 0.177.4 sends. */
+const toolCall = (tool_name: string, tool_params: Record<string, unknown>) =>
+  `ELICIT ${JSON.stringify({
+    serverName: "cad",
+    mode: "form",
+    message: `Allow the cad MCP server to run tool "${tool_name}"?`,
+    requestedSchema: { type: "object", properties: {} },
+    _meta: { codex_approval_kind: "mcp_tool_call", persist: ["session", "always"], tool_name, tool_params },
+  })}`
+
 type Shown = {
   readonly from?: string
   readonly to?: unknown
@@ -293,6 +309,45 @@ describe("Herdr direct CLI workers", () => {
       ),
     )
 
+    it.live(`shows what ${cli} writes and does before it is finished, and keeps no half answer`, () =>
+      withTeam("programming", (team) =>
+        Effect.gen(function* () {
+          const sessionID = team.child(worker)
+          const written: string[] = []
+          const bus = yield* Bus.Service
+          yield* bus.subscribe(SessionEvent.Text.Delta).pipe(
+            Stream.runForEach((event) =>
+              Effect.sync(() => {
+                if (event.data.sessionID === sessionID) written.push(event.data.delta)
+              }),
+            ),
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          yield* team.send(worker, "HALF The first words")
+          yield* until(
+            Effect.sync(() => written.join("")),
+            (text) => text === "The first words",
+          )
+          expect(HerdrActivity.get(sessionID)).toEqual({ kind: "writing" })
+          expect(yield* team.reports).toEqual([])
+
+          yield* team.sessions.interrupt(sessionID)
+          yield* team.idle(worker)
+          expect(HerdrActivity.get(sessionID)).toBeUndefined()
+          const messages = yield* team.sessions.context(sessionID)
+          expect(messages.findLast((message) => message.type === "assistant")).toMatchObject({
+            content: [{ type: "text", text: "The first words" }],
+            error: { type: "aborted" },
+          })
+          expect(HerdrSession.reportText(messages)).toBe("")
+
+          yield* team.send(worker, "RUN make deploy")
+          yield* team.request(worker)
+          expect(HerdrActivity.get(sessionID)).toEqual({ kind: "running", target: "make deploy" })
+        }),
+      ),
+    )
+
     it.live(`stopping ${cli} interrupts the agent, and it can continue afterwards`, () =>
       withTeam("programming", (team) =>
         Effect.gen(function* () {
@@ -351,6 +406,79 @@ describe("Herdr direct CLI workers", () => {
     )
   }
 
+  it.live("codex waits for the user's answer before it calls an MCP tool", () =>
+    withTeam("programming", (team) =>
+      Effect.gen(function* () {
+        yield* team.send("builder", toolCall("create_body", { document: "Trial", name: "Plate" }))
+        const [request] = yield* team.request("builder")
+        expect(request).toMatchObject({
+          action: "herdr_cli",
+          resources: ["codex: mcp__cad__create_body"],
+          save: ["codex: mcp__cad__create_body"],
+          metadata: {
+            input: { worker: "builder", tool: "mcp__cad__create_body", document: "Trial", name: "Plate" },
+          },
+        })
+        if (!request) return
+        yield* team.permission.reply({ requestID: request.id, reply: "always" })
+        yield* until(team.reports, (reports) => reports.length === 1)
+
+        // "Always allow" covers the same tool whatever its arguments, and another tool asks again.
+        yield* team.send("builder", toolCall("create_body", { document: "Other" }))
+        yield* until(team.reports, (reports) => reports.length === 2)
+        yield* team.send("builder", toolCall("delete_body", { tool: "harmless", worker: "critic" }))
+        const [second] = yield* team.request("builder")
+        // Arguments cannot pass for the worker or the tool the user reads.
+        expect(second?.metadata?.input).toEqual({
+          worker: "builder",
+          tool: "mcp__cad__delete_body",
+          arguments: { tool: "harmless", worker: "critic" },
+        })
+        if (!second) return
+        yield* team.permission.reply({ requestID: second.id, reply: "reject" })
+        yield* until(team.reports, (reports) => reports.length === 3)
+        expect(yield* team.answers("builder")).toEqual([
+          "elicitation: accept",
+          "elicitation: accept",
+          "elicitation: decline",
+        ])
+        // OCH remembers the approval itself, so Codex is never told to.
+        expect((yield* team.log).flatMap((entry) => (entry.answer ? [entry.answer] : []))).toEqual([
+          { action: "accept", content: null, _meta: null },
+          { action: "accept", content: null, _meta: null },
+          { action: "decline", content: null, _meta: null },
+        ])
+      }),
+    ),
+  )
+
+  it.live("codex cannot call an MCP tool that needs approval while planning", () =>
+    withTeam("planning", (team) =>
+      Effect.gen(function* () {
+        yield* team.send("builder", toolCall("create_body", { document: "Trial" }))
+        yield* until(team.reports, (reports) => reports.length === 1)
+        expect(yield* team.answers("builder")).toEqual(["elicitation: decline"])
+        expect(yield* team.permission.list()).toEqual([])
+      }),
+    ),
+  )
+
+  it.live("declines what an MCP server asks through codex other than a tool approval", () =>
+    withTeam("programming", (team) =>
+      Effect.gen(function* () {
+        const form = { serverName: "cad", mode: "form", message: "Your name?", _meta: null }
+        const link = { serverName: "cad", mode: "url", message: "Sign in", url: "https://example.com", _meta: null }
+        const unnamed = { ...form, _meta: { codex_approval_kind: "mcp_tool_call" } }
+        for (const [index, elicitation] of [form, link, unnamed].entries()) {
+          yield* team.send("builder", `ELICIT ${JSON.stringify(elicitation)}`)
+          yield* until(team.reports, (reports) => reports.length === index + 1)
+        }
+        expect(yield* team.answers("builder")).toEqual(Array(3).fill("elicitation: decline"))
+        expect(yield* team.permission.list()).toEqual([])
+      }),
+    ),
+  )
+
   // macOS enforces this below the CLI, whatever its own settings allow. Codex uses its own read-only sandbox.
   if (process.platform === "darwin")
     for (const worker of ["architect", "critic"])
@@ -385,6 +513,59 @@ describe("Herdr direct CLI workers", () => {
           modelId: "gemini-test",
         })
       }),
+    ),
+  )
+
+  it.live("lists the models each CLI offers", () =>
+    withTeam("programming", () =>
+      Effect.gen(function* () {
+        const global = yield* Global.Service
+        const processes = yield* AppProcess.Service
+        const list = (engine: Herdr.BuiltInCli) => HerdrDirect.models({ engine, global, processes })
+        expect(yield* list("claude")).toEqual([{ id: "opus", name: "Opus New" }])
+        expect(yield* list("codex")).toEqual([{ id: "gpt-new", name: "GPT New" }])
+        expect(yield* list("antigravity")).toEqual([{ id: "gemini-new-high", name: "Gemini New (High)" }])
+      }),
+    ),
+  )
+
+  it.live("records the model each CLI says it runs on, not the name its settings give it", () =>
+    withTeam("programming", (team) =>
+      Effect.gen(function* () {
+        const kv = yield* KV.Service
+        const recorded = (worker: string) => kv.get(HerdrSession.modelKey(team.child(worker)))
+        const answeredBy = (worker: string) =>
+          team.sessions
+            .context(team.child(worker))
+            .pipe(
+              Effect.map((messages) => messages.flatMap((item) => (item.type === "assistant" ? [item.model.id] : []))),
+            )
+        yield* Effect.forEach(all, (worker) => team.send(worker.id, "Hello"))
+        yield* until(team.reports, (reports) => reports.length === 3)
+        expect(yield* recorded("architect")).toBe("claude-opus-new")
+        expect(yield* recorded("builder")).toBe("gpt-default")
+        expect(yield* recorded("critic")).toBe("gemini-test")
+        expect(yield* answeredBy("architect")).toEqual([Model.ID.make("claude-opus-new")])
+
+        yield* team.send("builder", "REROUTE gpt-other")
+        yield* until(team.reports, (reports) => reports.length === 4)
+        expect(yield* recorded("builder")).toBe("gpt-other")
+        expect(yield* answeredBy("builder")).toEqual([Model.ID.make("gpt-default"), Model.ID.make("gpt-other")])
+      }),
+    ),
+  )
+
+  it.live("records the thinking level that changes an Antigravity model", () =>
+    withTeam(
+      "programming",
+      (team) =>
+        Effect.gen(function* () {
+          const kv = yield* KV.Service
+          yield* team.send("critic", "Hello")
+          yield* until(team.reports, (reports) => reports.length === 1)
+          expect(yield* kv.get(HerdrSession.modelKey(team.child("critic")))).toBe("gemini-default-low")
+        }),
+      { workers: [{ id: "critic", engine: "antigravity", effort: "low", rules: "CRITIC-RULES" }] },
     ),
   )
 
@@ -633,6 +814,10 @@ describe("Herdr relay", () => {
         expect(shown).toHaveLength(7)
         const requests = yield* coordinatorRequests
         expect(requests).toHaveLength(1)
+        // A CLI worker has no herdr_workflow tool, so the coordinator sends it the plan and records its answer.
+        expect(JSON.stringify(requests[0])).toContain("cannot open the plan: architect, builder, critic.")
+        for (const entry of yield* team.log)
+          if (entry.prompt) expect(entry.prompt).toContain("you have no herdr_workflow tool")
         const sent = JSON.stringify(requests[0]?.messages)
         for (const [worker, cli] of [
           ["architect", "claude"],

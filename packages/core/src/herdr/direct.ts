@@ -1,6 +1,7 @@
 export * as HerdrDirect from "./direct.js"
 
 import { Herdr } from "@opencode/schema/herdr"
+import { FSUtil } from "@opencode/util/fs-util"
 import type { AppProcess } from "@opencode/util/process"
 import type { Global } from "@opencode/util/global"
 import { isRecord } from "@opencode/util/record"
@@ -19,9 +20,12 @@ const executable: Record<Herdr.BuiltInCli, string> = {
   codex: "codex",
 }
 const CLOSE_GRACE = "3 seconds"
+const MODELS_TIMEOUT = "20 seconds"
 const STDERR_TAIL = 1_200
+const TARGET_LENGTH = 200
 const SANDBOX = "/usr/bin/sandbox-exec"
 const TEAM_TOKEN = "OCH_TEAM_TOKEN"
+const codexClient = { name: "och", title: "OCH", version: "1" }
 
 /** `missing` marks a conversation the CLI no longer has, so the caller can start a new one. */
 export class DirectError extends Schema.TaggedError<DirectError>()("HerdrDirect.Error", {
@@ -56,8 +60,16 @@ export interface TurnInput {
   readonly team: HerdrTeamServer.Team | undefined
   /** Runs once the conversation's ID is known, before the prompt is sent. */
   readonly started: (conversation: string) => Effect.Effect<void>
+  /** Receives the model the CLI reports it is using, and again when it switches to another. */
+  readonly using: (model: string) => Effect.Effect<void>
+  /** Receives what the agent starts to do, whenever that changes. */
+  readonly doing: (activity: Herdr.Activity) => Effect.Effect<void>
+  /** Receives the message the agent is writing, a fragment at a time. `say` follows with all of it. */
+  readonly write: (fragment: string) => Effect.Effect<void>
   /** Receives each message the agent writes, complete and unmodified, in order. */
   readonly say: (text: string) => Effect.Effect<void>
+  /** Runs before an interruption reaches the agent, which can then pass off a half-written message as complete. */
+  readonly stopping: Effect.Effect<void>
   readonly approve: (request: Approval) => Effect.Effect<Decision>
 }
 
@@ -89,6 +101,101 @@ export const turn = Effect.fn("HerdrDirect.turn")(function* (input: TurnInput) {
 
 const engines = { claude, codex, antigravity }
 
+/** A model a CLI offers. `id` is what the CLI accepts, which can be an alias such as Claude's `opus`. */
+export interface Offer {
+  readonly id: string
+  readonly name?: string
+}
+
+/** The models the CLI offers the account signed in to it, in the CLI's own order. Starts no conversation. */
+export const models = Effect.fn("HerdrDirect.models")(function* (
+  input: Pick<TurnInput, "global" | "processes"> & { readonly engine: Herdr.BuiltInCli },
+) {
+  const name = executable[input.engine]
+  const bin = which(name, undefined, path.join(input.global.home, ".local", "bin"))
+  if (!bin) return yield* new DirectError({ detail: `Herdr could not find ${name} on the OpenCode server's PATH.` })
+  const launch = { bin, directory: input.global.home, processes: input.processes }
+  const list = yield* Effect.scoped(catalogs[input.engine](launch)).pipe(
+    Effect.timeoutOrElse({
+      duration: MODELS_TIMEOUT,
+      orElse: () => Effect.fail(new DirectError({ detail: `${name} did not list its models in time` })),
+    }),
+  )
+  return list.filter((offer) => offer.id !== "" && offer.id.length <= Herdr.maxModelLength)
+})
+
+type Catalog = (launch: Omit<Launch, "args">) => Effect.Effect<readonly Offer[], DirectError, Scope.Scope>
+
+const catalogs: Record<Herdr.BuiltInCli, Catalog> = {
+  claude: (launch) =>
+    Effect.gen(function* () {
+      const done = yield* Deferred.make<readonly Offer[]>()
+      const channel = yield* open({
+        ...launch,
+        args: [
+          "--print",
+          "--input-format=stream-json",
+          "--output-format=stream-json",
+          "--verbose",
+          "--strict-mcp-config",
+        ],
+        receive: (message) => {
+          if (message.type !== "control_response" || !isRecord(message.response)) return Effect.void
+          const response = isRecord(message.response.response) ? message.response.response : {}
+          return Deferred.succeed(
+            done,
+            offers(response.models, "value", "displayName")
+              // The same as choosing no model.
+              .filter((offer) => offer.id !== "default"),
+          )
+        },
+      })
+      yield* channel.send({ type: "control_request", request_id: randomUUID(), request: { subtype: "initialize" } })
+      return yield* Effect.raceFirst(Deferred.await(done), channel.ended)
+    }),
+  codex: (launch) =>
+    Effect.gen(function* () {
+      const rpc = yield* connect({
+        ...launch,
+        args: ["app-server"],
+        request: () => undefined,
+        notify: () => Effect.void,
+      })
+      yield* rpc.call("initialize", { clientInfo: codexClient })
+      yield* rpc.notify("initialized")
+      const result = yield* rpc.call("model/list", { limit: Herdr.maxCliModels })
+      return offers(result.data, "model", "displayName")
+    }),
+  // Its protocol lists models only for a new conversation, which would stay in the user's history.
+  antigravity: (launch) =>
+    launch.processes
+      .run(
+        ChildProcess.make(launch.bin, ["models"], {
+          cwd: launch.directory,
+          env: HerdrUserDirs.read(),
+          extendEnv: true,
+        }),
+      )
+      .pipe(
+        Effect.mapError((error) => new DirectError({ detail: error.message })),
+        Effect.map((result) =>
+          result.stdout
+            .toString("utf8")
+            .split("\n")
+            .flatMap((line) => {
+              const [id, label] = line.split("\t")
+              return id && label ? [{ id: id.trim(), name: label.trim() }] : []
+            }),
+        ),
+      ),
+}
+
+const offers = (list: unknown, id: string, name: string): readonly Offer[] =>
+  (Array.isArray(list) ? list : []).filter(isRecord).flatMap((item) => {
+    const value = text(item[id])
+    return value ? [{ id: value, name: text(item[name]) }] : []
+  })
+
 function claude(input: TurnInput, bin: string, team: HerdrTeamServer.Endpoint | undefined) {
   return Effect.gen(function* () {
     const planning = input.mode === "planning"
@@ -107,6 +214,7 @@ function claude(input: TurnInput, bin: string, team: HerdrTeamServer.Endpoint | 
           "--input-format=stream-json",
           "--output-format=stream-json",
           "--verbose",
+          "--include-partial-messages",
           "--permission-prompt-tool=stdio",
           `--permission-mode=${planning ? "default" : input.worker.autoApprove ? "auto" : "acceptEdits"}`,
           // Questions come back as text, which the coordinator can relay.
@@ -135,10 +243,28 @@ function claude(input: TurnInput, bin: string, team: HerdrTeamServer.Endpoint | 
       receive: (message) =>
         Effect.gen(function* () {
           // A message with a parent belongs to one of Claude's own subagents.
+          if (message.type === "system" && message.subtype === "init") {
+            const running = text(message.model)
+            if (running) yield* input.using(running)
+            return
+          }
+          if (message.type === "stream_event" && !message.parent_tool_use_id) {
+            const event = isRecord(message.event) ? message.event : {}
+            const block = isRecord(event.content_block) ? event.content_block : {}
+            // Claude can take minutes to write a tool's input, such as a new file.
+            if (block.type === "tool_use") yield* input.doing(claudeActivity(input, block))
+            if (block.type === "text") yield* input.doing({ kind: "writing" })
+            if (block.type === "thinking") yield* input.doing({ kind: "thinking" })
+            const fragment = isRecord(event.delta) && event.delta.type === "text_delta" && text(event.delta.text)
+            if (fragment) yield* input.write(fragment)
+            return
+          }
           if (message.type === "assistant" && !message.parent_tool_use_id) {
             const content = isRecord(message.message) ? message.message.content : undefined
             for (const block of Array.isArray(content) ? content : []) {
-              if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") continue
+              if (!isRecord(block)) continue
+              if (block.type === "tool_use") yield* input.doing(claudeActivity(input, block))
+              if (block.type !== "text" || typeof block.text !== "string") continue
               if (block.text.trim() === "") continue
               last = block.text
               yield* input.say(block.text)
@@ -193,6 +319,7 @@ function claude(input: TurnInput, bin: string, team: HerdrTeamServer.Endpoint | 
     yield* input.started(conversation)
     yield* channel.send({ type: "user", message: { role: "user", content: input.prompt } })
     yield* settle(
+      input,
       channel,
       done,
       channel.send({ type: "control_request", request_id: randomUUID(), request: { subtype: "interrupt" } }),
@@ -222,12 +349,39 @@ function codex(input: TurnInput, bin: string, team: HerdrTeamServer.Endpoint | u
           return input
             .approve({ tool: "file change", target: text(params.grantRoot), input: pick(params, ["reason"]) })
             .pipe(Effect.map((decision) => ({ decision: decision.allow ? "accept" : "decline" })))
+        if (method === "mcpServer/elicitation/request") {
+          const answer = (action: "accept" | "decline") => ({ action, content: null, _meta: null })
+          const meta = isRecord(params._meta) ? params._meta : {}
+          const server = text(params.serverName)
+          const tool = text(meta.tool_name)
+          // Servers can also ask for form input or to open a link, which no one can answer here.
+          if (params.mode !== "form" || meta.codex_approval_kind !== "mcp_tool_call" || !server || !tool)
+            return Effect.succeed(answer("decline"))
+          return input
+            .approve({ tool: `mcp__${server}__${tool}`, input: isRecord(meta.tool_params) ? meta.tool_params : {} })
+            .pipe(Effect.map((decision) => answer(decision.allow ? "accept" : "decline")))
+        }
         return undefined
       },
       notify: (method, params) =>
         Effect.gen(function* () {
           // Codex can run other threads, such as its own subagents, over the same connection.
           if (params.threadId !== thread) return
+          if (method === "model/rerouted") {
+            const running = text(params.toModel)
+            if (running) yield* input.using(running)
+            return
+          }
+          if (method === "item/started" && isRecord(params.item)) {
+            const activity = codexActivity(input, params.item)
+            if (activity) yield* input.doing(activity)
+            return
+          }
+          if (method === "item/agentMessage/delta") {
+            const fragment = text(params.delta)
+            if (fragment) yield* input.write(fragment)
+            return
+          }
           if (method === "item/completed" && isRecord(params.item) && params.item.type === "agentMessage") {
             const message = text(params.item.text)
             if (message?.trim()) yield* input.say(message)
@@ -240,7 +394,7 @@ function codex(input: TurnInput, bin: string, team: HerdrTeamServer.Endpoint | u
         }),
     })
 
-    yield* rpc.call("initialize", { clientInfo: { name: "och", title: "OCH", version: "1" } })
+    yield* rpc.call("initialize", { clientInfo: codexClient })
     yield* rpc.notify("initialized")
     const model = input.worker.cliModel?.trim()
     const options = {
@@ -267,12 +421,15 @@ function codex(input: TurnInput, bin: string, team: HerdrTeamServer.Endpoint | u
     if (!id) return yield* new DirectError({ detail: "Codex did not open a conversation" })
     thread = id
     yield* input.started(id)
+    const running = text(opened.model)
+    if (running) yield* input.using(running)
     const started = yield* rpc.call("turn/start", {
       threadId: id,
       input: [{ type: "text", text: input.prompt, text_elements: [] }],
       ...(input.worker.effort && { effort: input.worker.effort }),
     })
     yield* settle(
+      input,
       rpc,
       done,
       rpc
@@ -318,11 +475,19 @@ function antigravity(input: TurnInput, bin: string, team: HerdrTeamServer.Endpoi
         Effect.gen(function* () {
           if (!live || method !== "session/update" || !isRecord(params.update)) return
           const update = params.update
-          if (update.sessionUpdate === "tool_call") return yield* flush
+          if (update.sessionUpdate === "agent_thought_chunk") return yield* input.doing({ kind: "thinking" })
+          if (update.sessionUpdate === "tool_call") {
+            yield* flush
+            return yield* input.doing(antigravityActivity(input, update))
+          }
           if (update.sessionUpdate !== "agent_message_chunk" || !isRecord(update.content)) return
           if (update.messageId !== message.id) yield* flush
           message.id = update.messageId
-          message.text += text(update.content.text) ?? ""
+          const fragment = text(update.content.text)
+          if (!fragment) return
+          message.text += fragment
+          yield* input.doing({ kind: "writing" })
+          yield* input.write(fragment)
         }),
     })
 
@@ -350,38 +515,45 @@ function antigravity(input: TurnInput, bin: string, team: HerdrTeamServer.Endpoi
     yield* rpc.call("session/set_mode", { sessionId, modeId })
     const model = input.worker.cliModel?.trim()
     if (model) yield* rpc.call("session/set_model", { sessionId, modelId: model })
-    if (input.worker.effort)
-      yield* rpc
-        .call("session/set_config_option", { sessionId, configId: "thought_level", value: input.worker.effort })
-        // Models offer different levels; an unavailable one keeps the model's own.
-        .pipe(Effect.ignore)
+    const configured = input.worker.effort
+      ? yield* rpc
+          .call("session/set_config_option", { sessionId, configId: "thought_level", value: input.worker.effort })
+          // Models offer different levels; an unavailable one keeps the model's own.
+          .pipe(Effect.orElseSucceed((): Message => ({})))
+      : {}
     yield* input.started(sessionId)
+    const running =
+      antigravityModel(configured.configOptions) ??
+      (model || (isRecord(opened.models) ? text(opened.models.currentModelId) : undefined))
+    if (running) yield* input.using(running)
     live = true
     const done = yield* Deferred.make<void, DirectError>()
     yield* rpc.call("session/prompt", { sessionId, prompt: [{ type: "text", text: input.prompt }] }).pipe(
-      Effect.tap(() => flush),
+      // Any other reason, such as a cancellation, can leave a message half written.
       Effect.flatMap((result) =>
         result.stopReason === "end_turn"
-          ? Effect.void
+          ? flush
           : Effect.fail(new DirectError({ detail: `Antigravity stopped: ${String(result.stopReason)}` })),
       ),
       Effect.exit,
       Effect.flatMap((exit) => Deferred.done(done, exit)),
       Effect.forkScoped,
     )
-    yield* settle(rpc, done, rpc.notify("session/cancel", { sessionId }))
+    yield* settle(input, rpc, done, rpc.notify("session/cancel", { sessionId }))
   })
 }
 
 /** Waits for the turn to end. An interruption stops the agent first, so the CLI saves the conversation it can resume. */
 const settle = (
+  input: Pick<TurnInput, "stopping">,
   channel: Pick<Channel, "ended">,
   done: Deferred.Deferred<void, DirectError>,
   interrupt: Effect.Effect<void>,
 ) =>
   Effect.raceFirst(Deferred.await(done), channel.ended).pipe(
     Effect.onInterrupt(() =>
-      interrupt.pipe(
+      input.stopping.pipe(
+        Effect.andThen(interrupt),
         Effect.andThen(Effect.raceFirst(Deferred.await(done), channel.ended)),
         Effect.timeoutOption(CLOSE_GRACE),
         Effect.ignore,
@@ -535,6 +707,92 @@ function readOnly(input: TurnInput, command: Command): Command {
       ...command.args,
     ],
   }
+}
+
+/** Antigravity's model IDs end with the thinking level, which its settings report apart from the model. */
+function antigravityModel(options: unknown) {
+  const current = (id: string) =>
+    text((Array.isArray(options) ? options : []).filter(isRecord).find((option) => option.id === id)?.currentValue)
+  const model = current("model")
+  const level = current("thought_level")
+  return model && level ? `${model}-${level}` : model
+}
+
+const claudeTools = new Map<unknown, Herdr.Activity["kind"]>([
+  ["Read", "reading"],
+  ["Edit", "editing"],
+  ["Write", "editing"],
+  ["NotebookEdit", "editing"],
+  ["Grep", "searching"],
+  ["Glob", "searching"],
+  ["Bash", "running"],
+  ["WebFetch", "browsing"],
+  ["WebSearch", "browsing"],
+])
+
+function claudeActivity(input: TurnInput, block: Message) {
+  const kind = claudeTools.get(block.name)
+  if (!kind)
+    return describe(
+      input,
+      "tool",
+      text(block.name)
+        ?.replace(/^mcp__/, "")
+        .replace("__", ": "),
+    )
+  const args = isRecord(block.input) ? block.input : {}
+  // A search can also name the folder it looks in; what it looks for says more.
+  return describe(input, kind, text(args.pattern) ?? text(args.query) ?? target(args))
+}
+
+function codexActivity(input: TurnInput, item: Message) {
+  if (item.type === "agentMessage") return describe(input, "writing")
+  if (item.type === "reasoning") return describe(input, "thinking")
+  if (item.type === "webSearch") return describe(input, "browsing", text(item.query))
+  if (item.type === "mcpToolCall") return describe(input, "tool", `${text(item.server)}: ${text(item.tool)}`)
+  if (item.type === "fileChange") {
+    const changes = (Array.isArray(item.changes) ? item.changes : []).filter(isRecord)
+    return describe(input, "editing", text(changes[0]?.path))
+  }
+  if (item.type !== "commandExecution") return
+  // Codex runs everything through a shell, and says what it understood of the command.
+  const actions = (Array.isArray(item.commandActions) ? item.commandActions : []).filter(isRecord)
+  if (actions.length > 0 && actions.every((action) => action.type === "read"))
+    return describe(input, "reading", text(actions[0]?.path) ?? text(actions[0]?.name))
+  const search = actions.find((action) => action.type === "search" && text(action.query))
+  if (search) return describe(input, "searching", text(search.query))
+  return describe(
+    input,
+    "running",
+    actions.flatMap((action) => text(action.command) ?? []).join("; ") || text(item.command),
+  )
+}
+
+const antigravityTools = new Map<unknown, Herdr.Activity["kind"]>([
+  ["read", "reading"],
+  ["edit", "editing"],
+  ["delete", "editing"],
+  ["move", "editing"],
+  ["search", "searching"],
+  ["execute", "running"],
+  ["fetch", "browsing"],
+  ["think", "thinking"],
+])
+
+const antigravityActivity = (input: TurnInput, call: Message) =>
+  describe(
+    input,
+    antigravityTools.get(call.kind) ?? "tool",
+    (isRecord(call.rawInput) ? target(call.rawInput) : undefined) ?? text(call.title),
+  )
+
+/** The target is one short line, and a file of the project is named from its folder. */
+function describe(input: TurnInput, kind: Herdr.Activity["kind"], target?: string): Herdr.Activity {
+  const line = target?.trim().split("\n")[0]
+  if (!line) return { kind }
+  const inside = (kind === "reading" || kind === "editing") && FSUtil.contains(input.directory, line)
+  const shown = (inside && path.relative(input.directory, line)) || line
+  return { kind, target: Array.from(shown).slice(0, TARGET_LENGTH).join("") }
 }
 
 const missing = (error: DirectError) => new DirectError({ detail: error.detail, missing: true })

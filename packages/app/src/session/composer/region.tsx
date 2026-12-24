@@ -17,6 +17,7 @@ import {
   buildSessionHerdrMetadata,
   herdrMembershipJson,
   herdrLiveSettings,
+  herdrTeam,
   readHerdrMembership,
 } from "@/herdr/session"
 import { HerdrWorkflowPanel } from "@/herdr/workflow-panel"
@@ -106,6 +107,12 @@ export function createActiveSessionRegion(input: {
 
   const herdrMode = () => herdrMember() && (herdrMember()?.mode ?? "programming")
 
+  const herdrMembers = createMemo(() => {
+    const member = herdrMember()
+
+    return member && herdrTeam(member)
+  })
+
   const herdrPersonas = createMemo(() =>
     activeHerdrPersonas(settings.herdr.get(currentServer.key), herdrMember(), herdrMode()),
   )
@@ -135,9 +142,9 @@ export function createActiveSessionRegion(input: {
       })
   }
 
-  // Turning a worker off or on in Settings, or changing where messages go, reaches the team this session already runs,
-  // so a worker that is out of usage stops holding the team up without restarting it. The activation stays, so the
-  // other workers keep their state.
+  // Renaming a worker or turning it off or on in Settings, or changing where messages go, reaches the team this session
+  // already runs, so a worker that is out of usage stops holding the team up without restarting it. The activation
+  // stays, so the other workers keep their state.
   createEffect(
     on(
       () => {
@@ -146,23 +153,30 @@ export function createActiveSessionRegion(input: {
         return member && herdrAvailable() ? herdrLiveSettings(member, settings.herdr.get(currentServer.key)) : undefined
       },
       (next) => {
-        const info = input.session.data.info()
+        if (!next) return
 
-        if (!next || !info) return
+        // A name arrives letter by letter.
+        const timer = setTimeout(() => {
+          const info = input.session.data.info()
 
-        void server.api.session
-          .update({ sessionID: info.id, metadata: { ...info.metadata, herdr: herdrMembershipJson(next) } })
-          .then(async () => {
-            data.session.invalidate(info.id)
-            await data.session.sync(info.id)
-          })
-          .catch((error: Error) => {
-            showToast({
-              variant: "error",
-              title: language.t("herdr.worker.syncFailed"),
-              description: errorMessage(error, language.t("common.requestFailed")),
+          if (!info) return
+
+          void server.api.session
+            .update({ sessionID: info.id, metadata: { ...info.metadata, herdr: herdrMembershipJson(next) } })
+            .then(async () => {
+              data.session.invalidate(info.id)
+              await data.session.sync(info.id)
             })
-          })
+            .catch((error: Error) => {
+              showToast({
+                variant: "error",
+                title: language.t("herdr.worker.syncFailed"),
+                description: errorMessage(error, language.t("common.requestFailed")),
+              })
+            })
+        }, 300)
+
+        onCleanup(() => clearTimeout(timer))
       },
     ),
   )
@@ -174,6 +188,7 @@ export function createActiveSessionRegion(input: {
       enabled: () => Boolean(herdrAvailable() && herdrMode()),
       mode: herdrMode,
       personas: herdrPersonas,
+      team: herdrMembers,
       onSelect: selectHerdrMode,
     },
   })
@@ -522,6 +537,11 @@ export function createActiveSessionRegion(input: {
           pending: pendingSteer,
           chooseModel: () => command.trigger("model.choose"),
           openAttachment,
+          mentions: (text) => {
+            const team = herdrMembers()
+
+            return team ? Herdr.mentions(team, text) : []
+          },
         }),
     },
     requests: state,

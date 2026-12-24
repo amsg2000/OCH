@@ -423,6 +423,12 @@ function suggestionSelected(
             : `${item.label} `
           : replaceTrigger(current, "/", `${item.label} `),
     })
+  } else if (item.kind === "worker") {
+    // The name stays text: the server reads who the message is for from what the user wrote.
+    commands.push(
+      { type: "draft.removeTextBefore", value: `@${state.popover.type === "context" ? state.popover.query : ""}` },
+      { type: "draft.addText", value: `${item.label} ` },
+    )
   } else {
     commands.push({
       type: "mention.add",

@@ -5,7 +5,7 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Panel, type PanelSidebar } from "@opencode/plugin/gui"
 import { PanelContext } from "@opencode/plugin/gui/host"
-import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, Show, Suspense } from "solid-js"
+import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, Show, Suspense, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
 import { HerdrArtifactViewer } from "@/herdr/artifact-viewer"
 import { herdrProjectDirectory, readHerdrMembership } from "@/herdr/session"
@@ -112,7 +112,13 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined; wo
       const id = worker.sessionID
       const waiting = !!id && !!(requests.permission.list(id)?.length || requests.form.list(id)?.length)
 
-      return { id: worker.id, name: agentName(worker), status: agentStatus(worker, waiting) }
+      return {
+        id: worker.id,
+        name: agentName(worker),
+        model: worker.model,
+        activity: worker.activity,
+        status: agentStatus(worker, waiting),
+      }
     }),
   )
 
@@ -147,13 +153,15 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined; wo
         let timer: ReturnType<typeof setTimeout> | undefined
 
         const schedule = () => {
+          const interval = untrack(agents).some((agent) => agent.activity) ? 1000 : 3000
+
           timer = setTimeout(async () => {
             if (closed.signal.aborted) return
 
             if (!hasHerdrPoller(currentServer.key, sessionID)) await refresh(sessionID, closed.signal)
 
             if (!closed.signal.aborted) schedule()
-          }, 3000)
+          }, interval)
         }
 
         schedule()
@@ -262,8 +270,24 @@ export function HerdrWorkflowPanel(props: { session: SessionInfo | undefined; wo
       {(agent) => (
         <span data-agent={agent.id} class="flex min-w-0 items-center gap-2">
           <span class="agent-light" data-status={agent.status} aria-hidden="true" />
-          <bdi class="min-w-0 truncate">{agent.name}</bdi>
+          <bdi class="max-w-full shrink-0 truncate">{agent.name}</bdi>
+          <Show when={agent.model}>
+            <bdi class="min-w-0 truncate text-v2-text-text-muted" data-slot="agent-model">
+              {agent.model}
+            </bdi>
+          </Show>
           <span class="sr-only">{language.t(`herdr.agent.${agent.status}`)}</span>
+          <Show when={agent.status === "working" && agent.activity}>
+            {(activity) => (
+              <span
+                class="min-w-0 truncate text-v2-text-text-muted"
+                data-slot="agent-activity"
+                title={activity().target}
+              >
+                {language.t(`herdr.activity.${activity().kind}`)} <bdi>{activity().target}</bdi>
+              </span>
+            )}
+          </Show>
         </span>
       )}
     </For>

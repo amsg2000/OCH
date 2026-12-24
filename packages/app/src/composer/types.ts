@@ -48,7 +48,8 @@ export type ComposerOption = {
 
 export type ComposerSuggestion = {
   id: string
-  kind: "agent" | "command" | "file" | "reference" | "resource" | "skill" | "session" | "history"
+  /** A `worker` is a member of the session's Herdr team; picking it writes its label, which says who the message is for. */
+  kind: "agent" | "command" | "file" | "reference" | "resource" | "skill" | "session" | "history" | "worker"
   label: string
   title?: string
   trigger?: string

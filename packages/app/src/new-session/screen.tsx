@@ -15,7 +15,7 @@ import { useData, useServer } from "@/runtime/server/current"
 import { useLocal } from "@/providers/models/selection"
 import { useSettings } from "@/settings/model"
 import { Herdr } from "@opencode/schema/herdr"
-import { herdrMembership } from "@/herdr/session"
+import { herdrMembership, herdrTeam } from "@/herdr/session"
 
 /** The draft-only Session page. Submitting promotes the draft into a real Session. */
 export default function NewSessionPage(props: { draftId: string }) {
@@ -93,6 +93,11 @@ export default function NewSessionPage(props: { draftId: string }) {
       enabled: () => Boolean(herdrAvailable() && herdrMode()),
       mode: herdrMode,
       personas: () => herdrSettings()?.personas ?? [],
+      team: () => {
+        const member = herdrMembership(herdrSettings(), herdrMode())
+
+        return member && herdrTeam(member)
+      },
       onSelect: setHerdr,
     },
     coordinator: () =>

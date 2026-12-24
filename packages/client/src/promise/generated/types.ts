@@ -381,7 +381,14 @@ export type ArtifactID = string
 
 export type ArtifactTime = { created: number; updated: number }
 
+export type HerdrCliModel = { id: string; name?: string | undefined }
+
 export type HerdrLiveTerminal = { address: string; name: string; state: string; status?: string | undefined }
+
+export type HerdrActivity = {
+  kind: "thinking" | "writing" | "reading" | "editing" | "searching" | "running" | "browsing" | "tool"
+  target?: string | undefined
+}
 
 export type HerdrRenderedPlan = { markdown: string; contentHash: string }
 
@@ -501,16 +508,6 @@ export type PluginInfo = { id?: PluginID; source: PluginSource; features: Plugin
 
 export type AutomationTarget = { session: SessionID; subagent?: never } | { subagent: AgentID; session?: never }
 
-export type HerdrWorkerStatus = {
-  id: string
-  name?: string | undefined
-  engine: "opencode" | "claude" | "antigravity" | "codex" | "custom"
-  interactive: boolean
-  status: string
-  sessionID?: SessionID | undefined
-  terminalName?: string | undefined
-}
-
 export type HerdrProjectWorkflowItem = {
   sessionID: SessionID
   title?: string | undefined
@@ -613,6 +610,16 @@ export type SkillInfo = {
   autoinvoke?: boolean
   path: AbsolutePath
   content: string
+}
+
+export type SkillInstalled = {
+  id: SkillID
+  name: SkillName
+  description?: string
+  path: AbsolutePath
+  enabled: boolean
+  locked: boolean
+  removable: boolean
 }
 
 export type SessionInboxSynthetic = {
@@ -1179,6 +1186,20 @@ export type ArtifactInfo = {
   entry: string
   url: string
   time: ArtifactTime
+}
+
+export type HerdrCliModelsResponse = { models: Array<HerdrCliModel> }
+
+export type HerdrWorkerStatus = {
+  id: string
+  name?: string | undefined
+  engine: "opencode" | "claude" | "antigravity" | "codex" | "custom"
+  interactive: boolean
+  status: string
+  model?: string | undefined
+  activity?: HerdrActivity | undefined
+  sessionID?: SessionID | undefined
+  terminalName?: string | undefined
 }
 
 export type HerdrWorkflowArtifacts = {
@@ -4975,6 +4996,19 @@ export type SkillListInput = { readonly location?: { readonly directory?: string
 
 export type SkillListOutput = { location: LocationPublicRef; data: Array<SkillInfo> }
 
+export type ExperimentalSkillInstalledInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalSkillInstalledOutput = { location: LocationPublicRef; data: Array<SkillInstalled> }
+
+export type ExperimentalSkillRemoveInput = {
+  readonly skillID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalSkillRemoveOutput = void
+
 export type ExperimentalSkillFileInput = {
   readonly skillID: string
   readonly location?: { readonly directory?: string | undefined } | undefined
@@ -5356,6 +5390,10 @@ export type ExperimentalArtifactsViewInput = {
 }
 
 export type ExperimentalArtifactsViewOutput = globalThis.Uint8Array
+
+export type ExperimentalHerdrCliModelsInput = { readonly cli: "claude" | "antigravity" | "codex" }
+
+export type ExperimentalHerdrCliModelsOutput = HerdrCliModelsResponse
 
 export type ExperimentalHerdrWorkflowInput = { readonly sessionID: string }
 
@@ -5838,6 +5876,7 @@ export type ConfigShellsOutput = Array<ConfigShellOption>
 export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
   readonly agents?: { readonly title?: { readonly model?: string | null } } | undefined
+  readonly skill_use?: { readonly [x: string]: boolean } | undefined
 }
 
 export type ExperimentalConfigUpdateOutput = void

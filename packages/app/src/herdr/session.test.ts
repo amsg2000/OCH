@@ -53,6 +53,27 @@ describe("herdrLiveSettings", () => {
     expect(on?.settings.programming?.workers.map((worker) => !!worker.disabled)).toEqual([false, false])
   })
 
+  test("renames a running team's workers as Settings names them", () => {
+    const member: Herdr.Membership = {
+      mode: "programming",
+      settings: {
+        programming: { workers: [{ id: "implementer", name: "Claude", engine: "claude", model: undefined }] },
+      },
+    }
+
+    const saved: Herdr.Settings = {
+      programming: { workers: [{ id: "implementer", name: "Layla", engine: "claude", cliModel: "opus" }] },
+    }
+
+    const renamed = herdrLiveSettings(member, saved)
+    const [worker] = renamed?.settings.programming?.workers ?? []
+    expect(worker?.name).toBe("Layla")
+    expect(worker?.cliModel).toBeUndefined()
+    expect(renamed && herdrLiveSettings(renamed, saved)).toBeUndefined()
+    // A name cleared in Settings, or a team Settings never saved, says nothing about what to call the worker.
+    expect(herdrLiveSettings(member, undefined)).toBeUndefined()
+  })
+
   test("sends a running team's messages where Settings sends them now", () => {
     const workers: Herdr.Persona[] = [
       { id: "implementer", engine: "codex" },

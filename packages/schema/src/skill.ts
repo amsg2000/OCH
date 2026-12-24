@@ -35,6 +35,22 @@ export const Info = Schema.Struct({
   }),
 }).annotate({ identifier: "Skill.Info" })
 
+/** A skill as the settings manage it, including one that is turned off and so never listed as available. */
+export interface Installed extends Schema.Schema.Type<typeof Installed> {}
+export const Installed = Schema.Struct({
+  id: ID,
+  name: Name,
+  description: Schema.String.pipe(optional),
+  path: AbsolutePath,
+  enabled: Schema.Boolean,
+  locked: Schema.Boolean.annotate({
+    description: "A policy other than the user's own switch turned the skill off, so the switch cannot turn it on.",
+  }),
+  removable: Schema.Boolean.annotate({
+    description: "The skill has files of its own in a skills folder, which can be taken out of it.",
+  }),
+}).annotate({ identifier: "Skill.Installed" })
+
 const Updated = ephemeral({ type: "skill.updated", schema: {} })
 export const Event = { Updated, Definitions: inventory(Updated) }
 

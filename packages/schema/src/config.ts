@@ -127,6 +127,9 @@ export const Patch = Schema.Struct({
       model: Schema.NullOr(ConfigModel.Short).pipe(optional),
     }).pipe(optional),
   }).pipe(optional),
+  skill_use: Schema.Record(Schema.String, Schema.Boolean).pipe(optional).annotate({
+    description: "Skills to turn on or off by ID, kept as `skill.use` policies",
+  }),
 }).annotate({ identifier: "Config.Patch" })
 export interface Patch extends Schema.Schema.Type<typeof Patch> {}
 

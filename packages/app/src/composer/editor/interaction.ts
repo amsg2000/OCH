@@ -41,6 +41,7 @@ import {
   type MentionSearchEffect,
   type MentionSearchEvent,
 } from "./mention-search-machine"
+import type { ComposerMentions } from "./mention-highlight"
 
 const MENTION_CONTEXT_CLOSED: MentionSearchEvent = Object.freeze({ type: "context.closed" })
 
@@ -54,6 +55,8 @@ export type ComposerSelectControl = {
 export type ComposerEditorView = {
   draftOnly?: boolean
   placeholder?: Accessor<string>
+  /** Finds the names of the session's Herdr team in the message, which the editor colors. */
+  mentions?: ComposerMentions
   add?: {
     onAttach: () => void
   }
@@ -309,10 +312,16 @@ export function createComposerEditor(input: {
     items: (query) => {
       if (!contextOpen()) return []
 
+      const words = query.toLowerCase()
+      const workers = input.context().filter((item) => item.kind === "worker")
+
+      // The message itself follows a whole name.
+      if (workers.some((item) => words.startsWith(`${item.label.slice(1).toLowerCase()} `))) return []
+
       const sessions = input.searchSessions?.(query) ?? []
 
-      // Only session titles contain spaces; fuzzy matches elsewhere would keep the popover over prose.
-      if (/\s/.test(query)) return sessions
+      // Only names and session titles contain spaces; fuzzy matches elsewhere would keep the popover over prose.
+      if (/\s/.test(query)) return [...workers.filter((item) => item.label.toLowerCase().includes(words)), ...sessions]
 
       const fixed = input.context().filter((item) => item.kind !== "file")
       const recent = input.context().filter((item) => item.kind === "file" && item.recent)
@@ -325,6 +334,8 @@ export function createComposerEditor(input: {
     filterKeys: ["label"],
     skipFilter: (item) => item.kind === "session" || (item.kind === "file" && !item.recent),
     groupBy: (item) => {
+      if (item.kind === "worker") return "worker"
+
       if (item.kind === "session") return "session"
 
       if (item.kind === "reference") return "reference"
@@ -340,7 +351,7 @@ export function createComposerEditor(input: {
       return "file"
     },
     sortGroupsBy: (a, b) => {
-      const order = ["skill", "agent", "session", "reference", "resource", "recent", "file"]
+      const order = ["worker", "skill", "agent", "session", "reference", "resource", "recent", "file"]
 
       return order.indexOf(a.category) - order.indexOf(b.category)
     },
