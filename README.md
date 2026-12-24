@@ -25,6 +25,16 @@ OpenCode is an open source AI coding agent. OCH starts from its desktop app (Ope
 
 ## What I added
 
+### New in 3.2.0
+
+- **Ready teams.** A new team can start from TechDraw or FreeCAD, with rules and skills already written. See [Ready teams](#ready-teams).
+- **Skills you control.** Turn a skill off for OCH's own agents or remove it, under Settings → Extensions → Skills. Removed files are kept in OCH's data folder.
+- **Current models.** The model list comes live from each command-line tool, and a session shows which model each worker runs.
+- **Workers by name.** Type `@` to pick a worker by its name. The mention gets its own color, and new names show up in open sessions.
+- **Live work.** You see a worker's text while it is being written, and what it is doing now.
+- **Codex tool approvals.** When Codex wants to use an MCP tool, OCH asks you, as it does for other workers.
+- **Clearer Herdr settings.** The page is reorganized, Antigravity models are listed once with a separate effort setting, and opening a worker no longer makes the page jump.
+
 ### Agent teams
 
 - **Plan, Build or Chat.** Pick what you want done. The **Herdr** switch decides who does it: your team when it is on, or the OpenCode model alone when it is off. Chat always talks to the model directly.
@@ -35,6 +45,19 @@ OpenCode is an open source AI coding agent. OCH starts from its desktop app (Ope
 - An optional Auto mode for Claude workers. It is off by default.
 
 <img src="assets/screenshots/modes.png" alt="A new session with the Plan, Build and Chat menu open and Herdr switched on" width="49%"> <img src="assets/screenshots/agents.png" alt="The Agents pane listing four workers with their state" width="49%">
+
+### Ready teams
+
+Choose **Add team** in the Herdr settings, then **Use** next to a ready team. You can change everything in it afterwards.
+
+- **TechDraw** plans a part and builds it, or makes the drawing of a model you already have. A designer writes the brief, a drafter is the only one who changes the document, and a checker measures the result and answers PASS or FAIL.
+- **FreeCAD** builds a parametric model, and a second worker reviews it.
+
+<img src="assets/screenshots/ready-teams.png" alt="A new team in the Herdr settings, offering the ready TechDraw and FreeCAD teams" width="49%"> <img src="assets/screenshots/techdraw.png" alt="A drawing of a mounting plate with a top view, a section and ten dimensions" width="49%">
+
+<sub>Right: a drawing the TechDraw team made in FreeCAD from a written description. Its checker passed it.</sub>
+
+Both need a running FreeCAD whose MCP server has modeling and TechDraw tools, set up in the command-line tools your workers use. I tested TechDraw on one simple part with my own FreeCAD build. The FreeCAD team, assemblies and exported drawings are untested.
 
 ### A plan with checks
 
