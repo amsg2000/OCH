@@ -614,8 +614,32 @@ export const node = configured()
 
 function applyPatch(text: string, patch: Patch) {
   const withShell = patch.shell !== undefined ? editConfigJson(text, ["shell"], patch.shell ?? undefined) : text
-  if (patch.agents?.title?.model === undefined) return withShell
-  return applyTitleModelPatch(withShell, patch.agents.title.model)
+  const withSkills = Object.entries(patch.skill_use ?? {}).reduce(
+    (current, [id, enabled]) => applySkillUsePatch(current, id, enabled),
+    withShell,
+  )
+  if (patch.agents?.title?.model === undefined) return withSkills
+  return applyTitleModelPatch(withSkills, patch.agents.title.model)
+}
+
+/** Replaces what the file says about this one skill. A pattern that also covers it is the user's own and stays. */
+function applySkillUsePatch(text: string, id: string, enabled: boolean) {
+  const parsed: unknown = parse(text, [], { allowTrailingComma: true })
+  const policies = isRecord(parsed) && Array.isArray(parsed.policies) ? parsed.policies : []
+  const stale = policies.flatMap((policy, index) =>
+    isRecord(policy) && policy.action === "skill.use" && policy.resource === id ? [index] : [],
+  )
+  const kept = policies.length - stale.length
+  if (kept === 0)
+    return editConfigJson(
+      text,
+      ["policies"],
+      enabled ? undefined : [{ action: "skill.use", resource: id, effect: "deny" }],
+    )
+  const without = stale.reduceRight((current, index) => editConfigJson(current, ["policies", index], undefined), text)
+  if (enabled) return without
+  // The last matching statement of a file decides.
+  return editConfigJson(without, ["policies", kept], { action: "skill.use", resource: id, effect: "deny" })
 }
 
 function applyTitleModelPatch(text: string, model: string | null) {
@@ -649,6 +673,6 @@ function pruneEmptyObjectPath(text: string, [rootKey, childKey]: readonly [strin
   return remaining.length === 0 ? editConfigJson(withoutChild, [rootKey], undefined) : withoutChild
 }
 
-function editConfigJson(text: string, jsonPath: string[], value: unknown) {
+function editConfigJson(text: string, jsonPath: (string | number)[], value: unknown) {
   return applyEdits(text, modify(text, jsonPath, value, { formattingOptions: { tabSize: 2, insertSpaces: true } }))
 }

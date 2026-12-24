@@ -130,6 +130,10 @@ export function make(member: Herdr.Membership, storage?: Storage): Instructions.
     .filter((item) => item.id !== worker?.id)
     .map((item) => `${item.id}${item.name ? ` (${JSON.stringify(item.name)})` : ""} [${item.engine}]`)
     .join(", ")
+  const outside = profile.workers
+    .filter((item) => item.engine !== "opencode")
+    .map((item) => item.id)
+    .join(", ")
   const guidance = [
     worker
       ? `You are worker "${worker.id}" for the active Herdr team ${label}. ${scope}`
@@ -149,6 +153,9 @@ export function make(member: Herdr.Membership, storage?: Storage): Instructions.
       "Translate questions and results into the user's language. Preserve technical identifiers. Consolidate questions, then send the answer to the worker that asked, with the relevant context. Translating an artifact for the user never changes it: the stored English artifact and its approval fingerprint stay exactly as they were, so show the translation only in the conversation.",
     !worker &&
       "Use herdr_workflow when executing structured multi-package plans: submit level-4 work packages (on edits, pass upsertPackages/removePackageIDs and send only changedPackages IDs to peers for re-agreement), collect peer agree/object on the exact fingerprint, request user approve_plan to lock the plan, then run start_package -> submit_report -> submit_review -> close_package (pass reportFromWorker on submit_report/submit_review to avoid repeating worker output, and startNext: true on batch_start/close_package to advance directly without extra turns).",
+    !worker &&
+      outside &&
+      `These workers run outside OpenCode and cannot open the plan: ${outside}. To have one review it, send it the fingerprint and the full text of the packages it has not agreed to yet. Then record its answer with herdr_workflow (action: agree or object, worker: its ID). Never record an agreement that a worker did not give for that exact fingerprint.`,
     HerdrSession.canRequestPlanning(member) &&
       "When a design or requirements decision blocks implementation, call herdr_plan with the exact question, current work, relevant paths and the worker that needs the decision. Issue it alone. Planning's background report returns to this session automatically. Continue the original task using the decision, relaying just the relevant parts to the blocked worker. Ask the user only if the decision requires information or authorization they have not given.",
     member.consultation &&

@@ -1,8 +1,10 @@
-import type { ModelListOutput, ProviderListOutput } from "@opencode/client/promise"
+import type { HerdrCliModel, ModelListOutput, ProviderListOutput } from "@opencode/client/promise"
 import { Herdr } from "@opencode/schema/herdr"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
+import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
+import { Schema } from "effect"
 import { createRequire } from "node:module"
 import { createComponent, createSignal } from "solid-js"
 import { render } from "solid-js/web"
@@ -74,6 +76,9 @@ const [catalog, setCatalog] = createSignal<ModelListOutput["data"]>()
 
 const [serverKey, setServerKey] = createSignal("local")
 
+// What each CLI answers when the settings ask for its models. By default none is installed.
+const cliModels = mock((_input: { cli: Herdr.BuiltInCli }): readonly HerdrCliModel[] => [])
+
 // The server, data, provider catalog and server switcher need a connected app runtime. Settings, language and
 // platform are the real providers, so every assertion reads what the product actually saved.
 mock.module("@/runtime/server/current", () => ({
@@ -82,6 +87,16 @@ mock.module("@/runtime/server/current", () => ({
       return serverKey()
     },
     isLocal: true,
+    ctx: {
+      sdk: {
+        scope: "local",
+        api: {
+          experimental: {
+            herdr: { cliModels: async (input: { cli: Herdr.BuiltInCli }) => ({ models: cliModels(input) }) },
+          },
+        },
+      },
+    },
   }),
   useData: () => ({
     location: {
@@ -107,6 +122,8 @@ mock.module("@/settings/servers/switcher", () => ({ SettingsServerSwitcher: () =
 
 const { normalizeProviderList } = await import("@/runtime/server/global-sync/utils")
 
+const { DialogProvider } = await import("@opencode/ui/context/dialog")
+
 const { LanguageProvider } = await import("@/runtime/i18n/language")
 
 const { PlatformProvider } = await import("@/runtime/platform/platform")
@@ -114,6 +131,10 @@ const { PlatformProvider } = await import("@/runtime/platform/platform")
 const { SettingsProvider, useSettings } = await import("./model")
 
 const { default: SettingsHerdr } = await import("./herdr")
+
+const { defaultCliCatalog } = await import("./herdr-catalog-data")
+
+const { teamTemplates } = await import("./herdr-templates")
 
 const removeHerdrSkill = mock(async () => {})
 
@@ -146,6 +167,7 @@ beforeEach(() => {
   setCatalog(loaded)
   setServerKey("local")
   localStorage.clear()
+  cliModels.mockImplementation(() => [])
   removeHerdrSkill.mockClear()
   pickRules.mockClear()
   pickSkill.mockClear()
@@ -185,7 +207,16 @@ function setup() {
               get children() {
                 return createComponent(SettingsProvider, {
                   get children() {
-                    return createComponent(Screen, {})
+                    return createComponent(DialogProvider, {
+                      get children() {
+                        return createComponent(QueryClientProvider, {
+                          client: new QueryClient(),
+                          get children() {
+                            return createComponent(Screen, {})
+                          },
+                        })
+                      },
+                    })
                   },
                 })
               },
@@ -253,6 +284,23 @@ function setup() {
     clickText: (text: string) => click((button) => button.textContent?.trim() === text),
     clickLabel: (label: string) => click((button) => button.getAttribute("aria-label") === label),
     expandWorker: () => click((button) => button.hasAttribute("aria-expanded")),
+    openInstructions: () =>
+      click((button) => button.hasAttribute("aria-expanded") && !!button.textContent?.startsWith("Instructions for")),
+    // Opening a dialog is deferred, so its buttons exist from the next task.
+    answer: async (text: string) => {
+      await settle()
+
+      const button = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+        (item) => item.textContent?.trim() === text,
+      )
+
+      if (!button) throw new Error(`dialog button not found: ${text}`)
+
+      button.click()
+
+      // It stays in the page through its exit animation, where the next answer would find it.
+      while (document.querySelector('[role="dialog"]')) await settle()
+    },
     openWorker: (name: string) =>
       click((button) => button.hasAttribute("aria-expanded") && !!button.textContent?.startsWith(name)),
   }
@@ -263,11 +311,147 @@ const profile: Herdr.Profile = {
   workers: [{ id: "worker-one", name: "One", engine: "opencode", importedSkills: [workerSkill] }],
 }
 
+describe("Herdr Settings CLI models", () => {
+  const field = (label: string) => {
+    const element = [...document.querySelectorAll("label")]
+      .find((item) => item.querySelector("span")?.textContent === label)
+      ?.querySelector("select")
+
+    if (!element) throw new Error(`field not found: ${label}`)
+
+    return element
+  }
+
+  const options = () => [...field("Worker model").options].map((option) => option.textContent)
+
+  test("a worker chooses among the models its CLI offers now, the ones the user added, and its current one", async () => {
+    cliModels.mockImplementation((input) =>
+      input.cli === "codex"
+        ? [
+            { id: "gpt-new", name: "GPT New" },
+            { id: "gpt-6.2-sol", name: "GPT-6.2-Sol" },
+          ]
+        : [],
+    )
+    const view = setup()
+    view.settings.herdr.setCatalog("local", [{ id: "codex", models: ["gpt-6.2-sol", "gpt-6-sol", "my-model"] }])
+    view.settings.herdr.set("local", "planning", () => ({
+      workers: [{ id: "builder", name: "Builder", engine: "codex", cliModel: "gpt-retired" }],
+    }))
+    await settle()
+    await settle()
+    view.openWorker("Builder")
+
+    expect(options()).toEqual(["Use CLI default model", "GPT New", "GPT-6.2-Sol", "my-model", "gpt-retired"])
+    expect(field("Worker model").value).toBe("gpt-retired")
+
+    field("Worker model").value = "gpt-new"
+    field("Worker model").dispatchEvent(new Event("change", { bubbles: true }))
+
+    expect(view.saved()?.planning?.workers[0]?.cliModel).toBe("gpt-new")
+    expect(field("Worker model").value).toBe("gpt-new")
+  })
+
+  test("a chosen model stays chosen when the CLI's list arrives after the worker was opened", async () => {
+    cliModels.mockImplementation(() => [{ id: "gpt-new" }, { id: "gpt-6-sol", name: "GPT-6-Sol" }])
+    const view = setup()
+    view.settings.herdr.setCatalog("local", [{ id: "codex", models: ["gpt-6.2-sol", "gpt-6-sol"] }])
+    view.settings.herdr.set("local", "planning", () => ({
+      workers: [{ id: "builder", name: "Builder", engine: "codex", cliModel: "gpt-6-sol" }],
+    }))
+    view.openWorker("Builder")
+
+    expect(options()).toEqual(["Use CLI default model", "gpt-6.2-sol", "gpt-6-sol"])
+    await settle()
+    await settle()
+
+    expect(options()).toEqual(["Use CLI default model", "gpt-new", "GPT-6-Sol"])
+    expect(field("Worker model").value).toBe("gpt-6-sol")
+  })
+  test("an Antigravity model is listed once, and its effort is chosen in one place", async () => {
+    cliModels.mockImplementation((input) =>
+      input.cli === "antigravity"
+        ? [
+            { id: "gemini-4-neon-high", name: "Gemini Neon (High)" },
+            { id: "gemini-4-neon-low", name: "Gemini Neon (Low)" },
+            { id: "gemini-helium-low", name: "Gemini Helium (Low)" },
+            { id: "gemini-helium-medium", name: "Gemini Helium (Medium)" },
+            { id: "gemini-pro-orchestrator", name: "Gemini Pro Orchestrator" },
+          ]
+        : [],
+    )
+    const view = setup()
+    view.settings.herdr.setCatalog("local", [{ id: "antigravity", models: [] }])
+    view.settings.herdr.set("local", "planning", () => ({
+      workers: [
+        { id: "builder", name: "Builder", engine: "antigravity", cliModel: "gemini-4-neon-high", effort: "low" },
+      ],
+    }))
+    await settle()
+    await settle()
+    view.openWorker("Builder")
+
+    const worker = () => view.saved()?.planning?.workers[0]
+    const efforts = () => [...field("Reasoning effort").options].map((option) => option.textContent)
+
+    const choose = (label: string, value: string) => {
+      field(label).value = value
+      field(label).dispatchEvent(new Event("change", { bubbles: true }))
+    }
+
+    expect(options()).toEqual(["Use CLI default model", "Gemini Neon", "Gemini Helium", "Gemini Pro Orchestrator"])
+    expect(efforts()).toEqual(["Low", "High"])
+    // Antigravity applies the separate effort last, so that is what a worker saved with both runs at.
+    expect(field("Reasoning effort").value).toBe("low")
+
+    choose("Reasoning effort", "high")
+    expect(worker()).toMatchObject({ cliModel: "gemini-4-neon-high" })
+    expect(worker()?.effort).toBeUndefined()
+
+    choose("Worker model", "gemini-helium")
+    expect(worker()?.cliModel).toBe("gemini-helium-medium")
+    expect(efforts()).toEqual(["Low", "Medium"])
+
+    choose("Worker model", "gemini-pro-orchestrator")
+    expect(worker()?.cliModel).toBe("gemini-pro-orchestrator")
+    expect(() => field("Reasoning effort")).toThrow()
+  })
+})
+
+describe("Herdr Settings ready teams", () => {
+  test("fill an empty team, and are not offered once it has anything of its own", async () => {
+    const view = setup()
+    view.settings.herdr.setPersonas("local", () => [])
+    view.clickText("Add team")
+    view.clickLabel("Use the TechDraw team")
+
+    const [team] = view.saved()?.personas ?? []
+    expect(team?.id).toStartWith("persona-")
+    expect(team).toMatchObject({ name: "TechDraw", behavior: "programming", lead: "designer" })
+    expect(team?.workers.map((worker) => worker.id)).toEqual(["designer", "drafter", "checker"])
+    expect(() => view.clickLabel("Use the FreeCAD team")).toThrow("button not found")
+  })
+
+  test("are valid teams that use models the settings list", () => {
+    const catalog = defaultCliCatalog()
+
+    for (const template of teamTemplates) {
+      const team = Schema.decodeUnknownSync(Herdr.CustomPersona)({ ...template.team, id: "persona-test" })
+
+      expect(team.workers.some((worker) => worker.id === team.lead)).toBe(true)
+
+      for (const worker of team.workers)
+        expect(catalog.find((tool) => tool.id === worker.engine)?.models).toContain(worker.cliModel ?? "")
+    }
+  })
+})
+
 describe("Herdr Settings imported skill folders", () => {
   test("removing a coordinator skill keeps its managed folder", () => {
     const view = setup()
     view.settings.herdr.set("local", "planning", () => profile)
 
+    view.openInstructions()
     view.clickLabel("Remove imported skill coordinator-skill")
 
     expect(view.saved()?.planning?.importedSkills).toEqual([])
@@ -287,22 +471,35 @@ describe("Herdr Settings imported skill folders", () => {
     expect(removeHerdrSkill).toHaveBeenCalledTimes(0)
   })
 
-  test("deleting a worker keeps its managed folders", () => {
+  test("deleting a worker asks first and keeps its managed folders", async () => {
     const view = setup()
     view.settings.herdr.set("local", "planning", () => profile)
 
+    view.openWorker("One")
     view.clickLabel("Remove worker One")
+    await view.answer("Cancel")
+
+    expect(view.saved()?.planning?.workers).toEqual(profile.workers)
+
+    view.clickLabel("Remove worker One")
+    await view.answer("Remove worker")
 
     expect(view.saved()?.planning?.workers).toEqual([])
     expect(removeHerdrSkill).toHaveBeenCalledTimes(0)
   })
 
-  test("deleting a custom team keeps the managed folders of its profile and workers", () => {
+  test("deleting a custom team asks first and keeps the managed folders of its profile and workers", async () => {
     const view = setup()
     view.settings.herdr.setPersonas("local", () => [{ ...profile, id: "persona-team", name: "Docs team" }])
 
     view.clickText("Docs team")
     view.clickText("Remove team")
+    await view.answer("Cancel")
+
+    expect(view.saved()?.personas).toHaveLength(1)
+
+    view.clickText("Remove team")
+    await view.answer("Remove team")
 
     expect(view.saved()?.personas).toEqual([])
     expect(removeHerdrSkill).toHaveBeenCalledTimes(0)
@@ -523,9 +720,11 @@ function openFields(target: Target, fields: Herdr.Instructions) {
 
   if (target === "worker") view.openWorker("One")
 
+  if (target === "coordinator") view.openInstructions()
+
   const area = () => {
     const element = document.querySelector(
-      target === "coordinator" ? 'section[aria-label="Coordinator model"]' : '[role="group"][aria-label="One"]',
+      target === "coordinator" ? 'section[aria-label^="Instructions for"]' : '[role="group"][aria-label="One"]',
     )
 
     if (!element) throw new Error(`${target} fields not found`)
@@ -571,7 +770,7 @@ const invalidRules = "Choose a non-empty UTF-8 text file."
 
 const tooLargeRules = "Not imported. Rules can have up to 8,000 characters in total."
 
-const overBudget = "Not imported. The rules, skills, and imported skills of one persona can total up to 64 KB."
+const overBudget = "Not imported. The rules, skills, and imported skills of one worker or team can total up to 64 KB."
 
 const sizedSkill = (bytes: number) => ({ ...skill("3", "sized-skill"), bytes })
 

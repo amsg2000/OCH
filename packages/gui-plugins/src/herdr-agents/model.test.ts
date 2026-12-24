@@ -1398,7 +1398,7 @@ describe("herdr-agents poll loop", () => {
     const seen = { next: 0, settled: 0 }
 
     const stop = startPolling({
-      interval: 3000,
+      interval: () => 3000,
       first: (signal) => {
         signals.push(signal)
         spyOn(signal, "addEventListener")
@@ -1446,7 +1446,7 @@ describe("herdr-agents poll loop", () => {
     const seen = { next: 0, settled: 0 }
 
     const stop = startPolling({
-      interval: 3000,
+      interval: () => 3000,
       first: () => slow.promise,
       next: () => {
         seen.next += 1

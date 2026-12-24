@@ -627,8 +627,6 @@
   z-index: 10;
   margin-top: 1px;
   padding: 39px 40px 0;
-  background: var(--glass-bar);
-  backdrop-filter: var(--glass-filter-bar);
 }
 
 /* Focus scrolled up stops below the sticky header and its 24px fade. tab-header.ts measures the header. */
@@ -636,15 +634,16 @@
   scroll-margin-block-start: calc(var(--settings-tab-header-height, 0px) + 24px);
 }
 
+/* One layer blurs behind the header and its fade. A filter on the header itself would be the backdrop of the fade inside
+   it, so the fade would blur nothing and the header would end in a hard line. */
 .settings-tab-header::before {
   content: "";
   position: absolute;
-  inset-inline: 0;
-  top: 100%;
-  height: 24px;
+  z-index: -1;
+  inset: 0 0 -24px;
   background: var(--glass-bar);
-  backdrop-filter: blur(5px);
-  mask-image: linear-gradient(to bottom, black, transparent);
+  backdrop-filter: var(--glass-filter-bar);
+  mask-image: linear-gradient(to bottom, black calc(100% - 24px), transparent);
   pointer-events: none;
 }
 
@@ -2379,7 +2378,8 @@
   line-height: var(--line-height-compact);
 }
 
-.settings-mcp-row .settings-extension-trailing {
+.settings-mcp-row .settings-extension-trailing,
+.settings-skill-row .settings-extension-trailing {
   min-width: 0;
   align-items: center;
   gap: 8px;
@@ -2463,7 +2463,8 @@
   place-items: center;
 }
 
-.settings-mcp-row[data-status="disabled"] .settings-extension-name {
+.settings-mcp-row[data-status="disabled"] .settings-extension-name,
+.settings-skill-row[data-disabled] .settings-extension-name {
   color: var(--v2-text-text-muted);
 }
 

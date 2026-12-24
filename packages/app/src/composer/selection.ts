@@ -48,6 +48,8 @@ export type ComposerHerdrAgents = {
   enabled: () => boolean
   mode: () => Herdr.Selection | undefined
   personas: () => readonly Herdr.CustomPersona[]
+  /** The team the messages go to. */
+  team: () => Herdr.Profile | undefined
   onSelect: (mode?: Herdr.Selection) => void
 }
 
@@ -213,6 +215,7 @@ export function createComposerControls(
         current: effectiveAgent,
         visible: local.agent.visible(),
         select: selectAgent,
+        team: herdrActive && effectiveAgent !== CONVERSATION_AGENT ? herdr?.team() : undefined,
       },
       model: {
         selection,

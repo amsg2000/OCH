@@ -4,6 +4,7 @@ import { Money } from "@opencode/schema/money"
 import { Provider } from "@opencode/schema/provider"
 import { Button } from "@opencode/ui/button"
 import { Collapsible } from "@opencode/ui/collapsible"
+import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
 import { Switch } from "@opencode/ui/switch"
 import { uuid } from "@opencode/util/uuid"
@@ -13,12 +14,22 @@ import { useProviders } from "@/providers/catalog/providers"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useData, useServer } from "@/runtime/server/current"
 import { usePlatform } from "@/runtime/platform/platform"
+import { DialogConfirmRemoval } from "./confirm-removal"
 import { SettingsList } from "./list"
 import { useSettings } from "./model"
 import { SettingsRow } from "./row"
 import { SettingsServerSwitcher } from "./servers/switcher"
-import { HerdrCatalog, herdrField, useCliLabels } from "./herdr-catalog"
-import { defaultCliCatalog } from "./herdr-catalog-data"
+import {
+  CliModelFields,
+  HerdrCatalog,
+  herdrField,
+  HerdrItem,
+  HerdrSelect,
+  useCliLabels,
+  useCliOffers,
+} from "./herdr-catalog"
+import { cliModels, defaultCliCatalog } from "./herdr-catalog-data"
+import { teamTemplates, type TeamTemplate } from "./herdr-templates"
 
 const key = (model: { providerID: string; id: string }) =>
   `${encodeURIComponent(model.providerID)}/${encodeURIComponent(model.id)}`
@@ -26,16 +37,19 @@ const key = (model: { providerID: string; id: string }) =>
 type ModelGroup = { id: string; name: string; entries: { ref: Model.Ref; label: string }[] }
 
 export default function SettingsHerdr(props: { directory?: string }) {
+  const dialog = useDialog()
   const language = useLanguage()
   const settings = useSettings()
   const server = useServer()
   const data = useData()
   const providers = useProviders(() => props.directory)
   const cliLabel = useCliLabels()
+  const offers = useCliOffers()
   const defaults = defaultCliCatalog()
 
-  const [state, setState] = createStore<{ mode: Herdr.Selection; worker?: string }>({
+  const [state, setState] = createStore<{ mode: Herdr.Selection; worker?: string; instructions: boolean }>({
     mode: "planning",
+    instructions: false,
   })
 
   const saved = () => settings.herdr.get(server.key)
@@ -152,6 +166,23 @@ export default function SettingsHerdr(props: { directory?: string }) {
       personas.map((persona) => (persona.id === id ? { ...persona, ...fields } : persona)),
     )
 
+  const isEmpty = () => {
+    const team = custom()
+
+    return (
+      !!team && team.workers.length === 0 && !team.rules?.trim() && !team.skills?.trim() && !team.importedSkills?.length
+    )
+  }
+
+  const applyTemplate = (id: string, template: TeamTemplate) =>
+    settings.herdr.setPersonas(server.key, (personas) =>
+      personas.map((persona) =>
+        persona.id === id
+          ? { ...template.team, id: persona.id, name: persona.name?.trim() ? persona.name : template.team.name }
+          : persona,
+      ),
+    )
+
   const lead = createMemo(() => Herdr.lead(profile()))
   // A custom CLI runs once per task and has no conversation to send to.
   const leads = () => profile().workers.filter((worker) => !worker.disabled && worker.engine !== "custom")
@@ -180,6 +211,34 @@ export default function SettingsHerdr(props: { directory?: string }) {
     return language.t("herdr.worker.unnamed")
   }
 
+  // Both lose their rules and skills for good, so neither goes on one click.
+  const removeWorker = (worker: Herdr.Persona) =>
+    void dialog.push(() => (
+      <DialogConfirmRemoval
+        title={language.t("herdr.worker.remove.title", { name: label(worker) })}
+        description={language.t("herdr.worker.remove.description")}
+        action={language.t("herdr.worker.remove")}
+        onConfirm={() => {
+          if (selected() === worker.id) setState("worker", undefined)
+
+          change((current) => ({ ...current, workers: current.workers.filter((item) => item.id !== worker.id) }))
+        }}
+      />
+    ))
+
+  const removeTeam = (team: Herdr.CustomPersona) =>
+    void dialog.push(() => (
+      <DialogConfirmRemoval
+        title={language.t("herdr.team.remove.title", { name: teamLabel(team) })}
+        description={language.t("herdr.team.remove.description")}
+        action={language.t("herdr.team.remove")}
+        onConfirm={() => {
+          settings.herdr.setPersonas(server.key, (personas) => personas.filter((entry) => entry.id !== team.id))
+          openTeam("planning")
+        }}
+      />
+    ))
+
   const ModelField = (input: {
     label: string
     inherited: string
@@ -195,8 +254,7 @@ export default function SettingsHerdr(props: { directory?: string }) {
     const value = () => (input.value ? key(input.value) : "")
 
     return (
-      <select
-        class={herdrField}
+      <HerdrSelect
         aria-label={input.label}
         onChange={(event) => input.change(catalog().get(event.currentTarget.value))}
       >
@@ -223,7 +281,7 @@ export default function SettingsHerdr(props: { directory?: string }) {
             </optgroup>
           )}
         </For>
-      </select>
+      </HerdrSelect>
     )
   }
 
@@ -244,7 +302,373 @@ export default function SettingsHerdr(props: { directory?: string }) {
         <Show when={flags() !== undefined && flags()?.herdr !== true}>
           <p class="pb-3 text-v2-text-text-muted">{language.t("herdr.unavailable")}</p>
         </Show>
-        <section aria-label={language.t("herdr.coordinator")}>
+        <section class="settings-section leading-[var(--line-height-base)]" aria-label={language.t("herdr.teams")}>
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="settings-section-title">{language.t("herdr.teams")}</h3>
+            <Button
+              size="small"
+              variant="outline"
+              disabled={(saved()?.personas?.length ?? 0) >= Herdr.maxPersonas}
+              onClick={() => {
+                const id = `persona-${uuid().slice(0, 12)}`
+                settings.herdr.setPersonas(server.key, (personas) => [...personas, { id, workers: [] }])
+                openTeam(id)
+              }}
+            >
+              {language.t("herdr.team.add")}
+            </Button>
+          </div>
+          <div role="group" aria-label={language.t("herdr.mode")} class="flex flex-wrap gap-2">
+            <For each={Herdr.Mode.literals}>
+              {(id) => (
+                <Button
+                  size="small"
+                  variant={!custom() && mode() === id ? "neutral" : "ghost"}
+                  aria-pressed={!custom() && mode() === id}
+                  onClick={() => openTeam(id)}
+                >
+                  {language.t(`herdr.mode.${id}`)}
+                </Button>
+              )}
+            </For>
+            <For each={saved()?.personas?.map((persona) => persona.id)}>
+              {(id) => {
+                const persona = () => Herdr.customPersona(saved(), id)
+
+                return (
+                  <Show when={persona()}>
+                    {(entry) => (
+                      <Button
+                        size="small"
+                        variant={custom()?.id === id ? "neutral" : "ghost"}
+                        aria-pressed={custom()?.id === id}
+                        onClick={() => openTeam(id)}
+                      >
+                        <bdi class="max-w-48 truncate">{teamLabel(entry())}</bdi>
+                      </Button>
+                    )}
+                  </Show>
+                )
+              }}
+            </For>
+          </div>
+          <SettingsList>
+            <div class="border-b-[0.5px] border-v2-border-border-base py-5">
+              <Show
+                when={custom()}
+                fallback={<p class="text-v2-text-text-muted">{language.t(`herdr.mode.${mode()}.description`)}</p>}
+              >
+                {(persona) => (
+                  <div class="flex flex-wrap items-end gap-3">
+                    <label class="flex min-w-48 flex-1 flex-col gap-1">
+                      <span>{language.t("herdr.team.name")}</span>
+                      <input
+                        class={herdrField}
+                        maxLength={80}
+                        value={persona().name ?? ""}
+                        onInput={(event) => changeTeam(persona().id, { name: event.currentTarget.value })}
+                      />
+                    </label>
+                    <label class="flex flex-col gap-1">
+                      <span>{language.t("herdr.team.behavior")}</span>
+                      <HerdrSelect
+                        onChange={(event) =>
+                          changeTeam(persona().id, {
+                            behavior: Herdr.Mode.literals.find((id) => id === event.currentTarget.value),
+                          })
+                        }
+                      >
+                        <For each={Herdr.Mode.literals}>
+                          {(id) => (
+                            <option value={id} selected={(persona().behavior ?? "planning") === id}>
+                              {language.t(`herdr.mode.${id}`)}
+                            </option>
+                          )}
+                        </For>
+                      </HerdrSelect>
+                    </label>
+                    <Button class="mb-1" size="small" variant="ghost-danger" onClick={() => removeTeam(persona())}>
+                      {language.t("herdr.team.remove")}
+                    </Button>
+                  </div>
+                )}
+              </Show>
+            </div>
+            {/* Only an empty team, so that a template never replaces what the user wrote. */}
+            <Show when={isEmpty() ? custom()?.id : undefined}>
+              {(id) => (
+                <section
+                  aria-label={language.t("herdr.template")}
+                  class="flex flex-col gap-3 border-b-[0.5px] border-v2-border-border-base py-5"
+                >
+                  <h4 class="font-medium text-v2-text-text-base">{language.t("herdr.template")}</h4>
+                  <For each={teamTemplates}>
+                    {(template) => (
+                      <div class="flex items-center justify-between gap-3">
+                        <div class="min-w-0">
+                          <p class="text-v2-text-text-base">{template.team.name}</p>
+                          <p class="text-v2-text-text-muted">
+                            {language.t(`herdr.template.${template.id}.description`)}
+                          </p>
+                        </div>
+                        <Button
+                          size="small"
+                          variant="outline"
+                          aria-label={language.t("herdr.template.useNamed", { name: template.team.name ?? "" })}
+                          onClick={() => applyTemplate(id(), template)}
+                        >
+                          {language.t("herdr.template.use")}
+                        </Button>
+                      </div>
+                    )}
+                  </For>
+                </section>
+              )}
+            </Show>
+            <section
+              aria-label={language.t("herdr.workers")}
+              class="flex flex-col gap-3 border-b-[0.5px] border-v2-border-border-base pt-5 pb-2"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <h4 class="font-medium text-v2-text-text-base">{language.t("herdr.workers")}</h4>
+                <Button
+                  size="small"
+                  variant="outline"
+                  disabled={workers().length >= Herdr.maxWorkers}
+                  onClick={() => {
+                    const id = `worker-${uuid().slice(0, 12)}`
+                    change((current) => ({
+                      ...current,
+                      workers: [...current.workers, { id, engine: "opencode" }],
+                    }))
+                    setState("worker", id)
+                  }}
+                >
+                  {language.t("herdr.worker.add")}
+                </Button>
+              </div>
+              <Show when={workers().length > 0}>
+                <p class="text-v2-text-text-muted">{language.t("herdr.worker.offDescription")}</p>
+              </Show>
+              <div>
+                <For each={workers()}>
+                  {(id) => {
+                    const worker = () => profile().workers.find((item) => item.id === id)
+
+                    const cli = createMemo(() => {
+                      const current = worker()
+                      const id = current && Herdr.cliID(current)
+
+                      return id ? catalog().find((item) => item.id === id) : undefined
+                    })
+
+                    const cliChoices = createMemo(() => {
+                      const entry = cli()
+
+                      return entry ? cliModels(entry, offers(entry)) : []
+                    })
+
+                    const engineLabel = () => {
+                      if (worker()?.engine === "opencode") return language.t("herdr.engine.opencode")
+
+                      const entry = cli()
+
+                      return entry ? cliLabel(entry) : language.t("herdr.catalog.missing")
+                    }
+
+                    return (
+                      <Show when={worker()}>
+                        {(persona) => (
+                          <HerdrItem
+                            label={label(persona())}
+                            detail={persona().disabled ? language.t("herdr.worker.off") : engineLabel()}
+                            muted={persona().disabled}
+                            open={selected() === id}
+                            toggle={() => setState("worker", selected() === id ? undefined : id)}
+                            action={
+                              // Lines up with the switches in the rows below, which their control insets by as much.
+                              <Switch
+                                class="pe-1"
+                                hideLabel
+                                checked={!persona().disabled}
+                                onChange={(checked) => changeWorker(id, { disabled: checked ? undefined : true })}
+                              >
+                                {language.t("herdr.worker.enabledNamed", { name: label(persona()) })}
+                              </Switch>
+                            }
+                          >
+                            <label class="flex flex-col gap-1">
+                              <span>{language.t("herdr.worker.name")}</span>
+                              <input
+                                class={herdrField}
+                                value={persona().name ?? ""}
+                                placeholder={label(persona())}
+                                maxLength={80}
+                                onInput={(event) =>
+                                  changeWorker(id, {
+                                    name: event.currentTarget.value,
+                                  })
+                                }
+                              />
+                            </label>
+                            <InstructionFields
+                              owner={`${custom()?.id ?? mode()}/${id}`}
+                              value={persona()}
+                              change={(fields) => changeWorker(id, fields)}
+                            />
+                            <label class="flex flex-col gap-1">
+                              <span>{language.t("herdr.engine")}</span>
+                              <HerdrSelect
+                                onChange={(event) => {
+                                  const value = event.currentTarget.value
+                                  const entry = catalog().find((item) => item.id === value)
+                                  const engine = Herdr.BuiltInCli.literals.find((item) => item === value)
+
+                                  changeWorker(id, {
+                                    engine: entry ? (engine ?? "custom") : "opencode",
+                                    cliID: entry && !engine ? entry.id : undefined,
+                                    cliModel: entry?.defaultModel,
+                                    effort: undefined,
+                                    autoApprove: undefined,
+                                  })
+                                }}
+                              >
+                                <option value="opencode" selected={persona().engine === "opencode"}>
+                                  {language.t("herdr.engine.opencode")}
+                                </option>
+                                <Show when={persona().engine !== "opencode" && !cli()}>
+                                  <option value="" selected disabled>
+                                    {language.t("herdr.catalog.missing")}
+                                  </option>
+                                </Show>
+                                <For each={catalog()}>
+                                  {(tool) => (
+                                    <option value={tool.id} selected={Herdr.cliID(persona()) === tool.id}>
+                                      {cliLabel(tool)}
+                                    </option>
+                                  )}
+                                </For>
+                              </HerdrSelect>
+                            </label>
+                            <Show
+                              when={persona().engine !== "opencode"}
+                              fallback={
+                                <>
+                                  <label class="flex flex-col gap-1">
+                                    <span>{language.t("herdr.worker.model")}</span>
+                                    <ModelField
+                                      label={language.t("herdr.worker.model")}
+                                      inherited={language.t("herdr.model.coordinator")}
+                                      models={models()}
+                                      value={persona().model}
+                                      change={(model) => changeWorker(id, { model })}
+                                    />
+                                  </label>
+                                  <Show when={!persona().model}>
+                                    <p class="text-v2-text-text-muted">{language.t("herdr.model.coordinatorHint")}</p>
+                                  </Show>
+                                </>
+                              }
+                            >
+                              <p class="text-v2-text-text-muted">{language.t("herdr.cli.account")}</p>
+                              <CliModelFields
+                                label={language.t("herdr.worker.model")}
+                                tool={Herdr.cliID(persona())}
+                                models={cliChoices()}
+                                model={persona().cliModel}
+                                effort={persona().effort}
+                                separateEffort={persona().engine !== "custom"}
+                                change={(value) => changeWorker(id, { cliModel: value.model, effort: value.effort })}
+                              />
+                              {/* A planning team's workers only read, so there is nothing to approve. */}
+                              <Show when={persona().engine === "claude" && behavior() === "programming"}>
+                                <div data-action="herdr-auto-approve" class="flex flex-col gap-1">
+                                  <Switch
+                                    checked={!!persona().autoApprove}
+                                    onChange={(checked) =>
+                                      changeWorker(id, { autoApprove: checked ? true : undefined })
+                                    }
+                                  >
+                                    {language.t("herdr.cli.autoApprove")}
+                                  </Switch>
+                                  <p class="text-v2-text-text-muted">
+                                    {language.t("herdr.cli.autoApprove.description")}
+                                  </p>
+                                </div>
+                              </Show>
+                            </Show>
+                            <Button
+                              class="self-start"
+                              size="small"
+                              variant="ghost-danger"
+                              aria-label={language.t("herdr.worker.removeNamed", { name: label(persona()) })}
+                              onClick={() => removeWorker(persona())}
+                            >
+                              {language.t("herdr.worker.remove")}
+                            </Button>
+                          </HerdrItem>
+                        )}
+                      </Show>
+                    )
+                  }}
+                </For>
+              </div>
+            </section>
+            <Show when={leads().length > 0}>
+              <div class="border-b-[0.5px] border-v2-border-border-base">
+                <SettingsRow title={language.t("herdr.relay")} description={language.t("herdr.relay.description")}>
+                  <Switch
+                    hideLabel
+                    checked={lead() !== undefined}
+                    onChange={(relay) => change((current) => ({ ...current, relay }))}
+                  >
+                    {language.t("herdr.relay")}
+                  </Switch>
+                </SettingsRow>
+                <Show when={lead()}>
+                  {(selected) => (
+                    <SettingsRow
+                      title={language.t("herdr.relay.lead")}
+                      description={language.t("herdr.relay.lead.description")}
+                    >
+                      <HerdrSelect
+                        aria-label={language.t("herdr.relay.lead")}
+                        onChange={(event) => {
+                          const id = event.currentTarget.value
+                          change((current) => ({ ...current, lead: id }))
+                        }}
+                      >
+                        <For each={leads()}>
+                          {(worker) => (
+                            <option value={worker.id} selected={worker.id === selected().id}>
+                              {`${label(worker)} (@${worker.id})`}
+                            </option>
+                          )}
+                        </For>
+                      </HerdrSelect>
+                    </SettingsRow>
+                  )}
+                </Show>
+              </div>
+            </Show>
+            <section aria-label={language.t("herdr.coordinator.instructions", { team: selectedTeamLabel() })}>
+              <HerdrItem
+                label={language.t("herdr.coordinator.instructions", { team: selectedTeamLabel() })}
+                open={state.instructions}
+                toggle={() => setState("instructions", (open) => !open)}
+              >
+                <p class="text-v2-text-text-muted">{language.t("herdr.coordinator.instructions.description")}</p>
+                <InstructionFields
+                  owner={custom()?.id ?? mode()}
+                  value={profile()}
+                  change={(fields) => change((current) => ({ ...current, ...fields }))}
+                />
+              </HerdrItem>
+            </section>
+          </SettingsList>
+        </section>
+        <section class="settings-section" aria-label={language.t("herdr.shared")}>
+          <h3 class="settings-section-title">{language.t("herdr.shared")}</h3>
           <SettingsList>
             <SettingsRow
               title={language.t("herdr.coordinator")}
@@ -269,20 +693,6 @@ export default function SettingsHerdr(props: { directory?: string }) {
                 change={(coordinator) => settings.herdr.setCoordinator(server.key, coordinator)}
               />
             </SettingsRow>
-            <div class="pt-3">
-              <h3 class="font-medium" dir="auto">
-                {language.t("herdr.coordinator.instructions", { team: selectedTeamLabel() })}
-              </h3>
-              <InstructionFields
-                owner={custom()?.id ?? mode()}
-                value={profile()}
-                change={(fields) => change((current) => ({ ...current, ...fields }))}
-              />
-            </div>
-          </SettingsList>
-        </section>
-        <section aria-label={language.t("herdr.translator")}>
-          <SettingsList>
             <SettingsRow
               title={language.t("herdr.translator")}
               description={
@@ -306,392 +716,7 @@ export default function SettingsHerdr(props: { directory?: string }) {
             </SettingsRow>
           </SettingsList>
         </section>
-        <section aria-label={language.t("herdr.system")}>
-          <SettingsList>
-            <div class="flex flex-col gap-4 py-5">
-              <h3 class="font-medium">{language.t("herdr.system")}</h3>
-              <div role="group" aria-label={language.t("herdr.mode")} class="flex flex-wrap gap-2">
-                <For each={Herdr.Mode.literals}>
-                  {(id) => (
-                    <Button
-                      size="small"
-                      variant={!custom() && mode() === id ? "neutral" : "ghost"}
-                      aria-pressed={!custom() && mode() === id}
-                      onClick={() => openTeam(id)}
-                    >
-                      {language.t(`herdr.mode.${id}`)}
-                    </Button>
-                  )}
-                </For>
-                <For each={saved()?.personas?.map((persona) => persona.id)}>
-                  {(id) => {
-                    const persona = () => Herdr.customPersona(saved(), id)
-
-                    return (
-                      <Show when={persona()}>
-                        {(entry) => (
-                          <Button
-                            size="small"
-                            variant={custom()?.id === id ? "neutral" : "ghost"}
-                            aria-pressed={custom()?.id === id}
-                            onClick={() => openTeam(id)}
-                          >
-                            <bdi class="max-w-48 truncate">{teamLabel(entry())}</bdi>
-                          </Button>
-                        )}
-                      </Show>
-                    )
-                  }}
-                </For>
-                <Button
-                  size="small"
-                  variant="outline"
-                  disabled={(saved()?.personas?.length ?? 0) >= Herdr.maxPersonas}
-                  onClick={() => {
-                    const id = `persona-${uuid().slice(0, 12)}`
-                    settings.herdr.setPersonas(server.key, (personas) => [...personas, { id, workers: [] }])
-                    openTeam(id)
-                  }}
-                >
-                  {language.t("herdr.team.add")}
-                </Button>
-              </div>
-              <Show
-                when={custom()}
-                fallback={<p class="text-v2-text-text-muted">{language.t(`herdr.mode.${mode()}.description`)}</p>}
-              >
-                {(persona) => (
-                  <div class="flex flex-wrap items-end gap-3">
-                    <label class="flex min-w-48 flex-1 flex-col gap-1">
-                      <span>{language.t("herdr.team.name")}</span>
-                      <input
-                        class={herdrField}
-                        maxLength={80}
-                        value={persona().name ?? ""}
-                        onInput={(event) => changeTeam(persona().id, { name: event.currentTarget.value })}
-                      />
-                    </label>
-                    <label class="flex flex-col gap-1">
-                      <span>{language.t("herdr.team.behavior")}</span>
-                      <select
-                        class={herdrField}
-                        onChange={(event) =>
-                          changeTeam(persona().id, {
-                            behavior: Herdr.Mode.literals.find((id) => id === event.currentTarget.value),
-                          })
-                        }
-                      >
-                        <For each={Herdr.Mode.literals}>
-                          {(id) => (
-                            <option value={id} selected={(persona().behavior ?? "planning") === id}>
-                              {language.t(`herdr.mode.${id}`)}
-                            </option>
-                          )}
-                        </For>
-                      </select>
-                    </label>
-                    <Button
-                      size="small"
-                      variant="ghost-danger"
-                      onClick={() => {
-                        settings.herdr.setPersonas(server.key, (personas) =>
-                          personas.filter((entry) => entry.id !== persona().id),
-                        )
-                        openTeam("planning")
-                      }}
-                    >
-                      {language.t("herdr.team.remove")}
-                    </Button>
-                  </div>
-                )}
-              </Show>
-              <section class="flex flex-col gap-3">
-                <div class="flex items-center justify-between gap-2">
-                  <h4 class="text-v2-text-text-base font-medium">{language.t("herdr.workers")}</h4>
-                  <Button
-                    size="small"
-                    variant="outline"
-                    disabled={workers().length >= Herdr.maxWorkers}
-                    onClick={() => {
-                      const id = `worker-${uuid().slice(0, 12)}`
-                      change((current) => ({
-                        ...current,
-                        workers: [...current.workers, { id, engine: "opencode" }],
-                      }))
-                      setState("worker", id)
-                    }}
-                  >
-                    {language.t("herdr.worker.add")}
-                  </Button>
-                </div>
-                <Show when={workers().length > 0}>
-                  <p class="text-v2-text-text-muted">{language.t("herdr.worker.offDescription")}</p>
-                </Show>
-                <Show when={leads().length > 0}>
-                  <SettingsList>
-                    <SettingsRow title={language.t("herdr.relay")} description={language.t("herdr.relay.description")}>
-                      <Switch
-                        hideLabel
-                        checked={lead() !== undefined}
-                        onChange={(relay) => change((current) => ({ ...current, relay }))}
-                      >
-                        {language.t("herdr.relay")}
-                      </Switch>
-                    </SettingsRow>
-                    <Show when={lead()}>
-                      {(selected) => (
-                        <SettingsRow
-                          title={language.t("herdr.relay.lead")}
-                          description={language.t("herdr.relay.lead.description")}
-                        >
-                          <select
-                            class={herdrField}
-                            aria-label={language.t("herdr.relay.lead")}
-                            onChange={(event) => {
-                              const id = event.currentTarget.value
-                              change((current) => ({ ...current, lead: id }))
-                            }}
-                          >
-                            <For each={leads()}>
-                              {(worker) => (
-                                <option value={worker.id} selected={worker.id === selected().id}>
-                                  {`${label(worker)} (@${worker.id})`}
-                                </option>
-                              )}
-                            </For>
-                          </select>
-                        </SettingsRow>
-                      )}
-                    </Show>
-                  </SettingsList>
-                </Show>
-                <For each={workers()}>
-                  {(id) => {
-                    const worker = () => profile().workers.find((item) => item.id === id)
-
-                    const cli = createMemo(() => {
-                      const current = worker()
-                      const id = current && Herdr.cliID(current)
-
-                      return id ? catalog().find((item) => item.id === id) : undefined
-                    })
-
-                    const engineLabel = () => {
-                      if (worker()?.engine === "opencode") return language.t("herdr.engine.opencode")
-
-                      const entry = cli()
-
-                      return entry ? cliLabel(entry) : language.t("herdr.catalog.missing")
-                    }
-
-                    return (
-                      <Show when={worker()}>
-                        {(persona) => (
-                          <div class="rounded-md border border-v2-border-border-base">
-                            <div class="flex items-center gap-2 px-3 py-2">
-                              <button
-                                type="button"
-                                class="flex min-w-0 flex-1 items-center justify-between gap-2 py-1 text-start"
-                                aria-expanded={selected() === id}
-                                onClick={() => setState("worker", selected() === id ? undefined : id)}
-                              >
-                                <span
-                                  classList={{
-                                    "text-v2-text-text-base": !persona().disabled,
-                                    "text-v2-text-text-muted": !!persona().disabled,
-                                  }}
-                                >
-                                  {label(persona())}
-                                </span>
-                                <span class="text-v2-text-text-muted">
-                                  {persona().disabled ? language.t("herdr.worker.off") : engineLabel()}
-                                </span>
-                              </button>
-                              <Switch
-                                hideLabel
-                                checked={!persona().disabled}
-                                onChange={(checked) => changeWorker(id, { disabled: checked ? undefined : true })}
-                              >
-                                {language.t("herdr.worker.enabledNamed", { name: label(persona()) })}
-                              </Switch>
-                              <Button
-                                size="small"
-                                variant="ghost-danger"
-                                aria-label={language.t("herdr.worker.removeNamed", { name: label(persona()) })}
-                                onClick={() => {
-                                  if (selected() === id) setState("worker", undefined)
-
-                                  change((current) => ({
-                                    ...current,
-                                    workers: current.workers.filter((item) => item.id !== id),
-                                  }))
-                                }}
-                              >
-                                {language.t("herdr.worker.remove")}
-                              </Button>
-                            </div>
-                            <Show when={selected() === id}>
-                              <div role="group" aria-label={label(persona())} class="flex flex-col gap-3 px-3 pb-3">
-                                <label class="flex flex-col gap-1">
-                                  <span>{language.t("herdr.worker.name")}</span>
-                                  <input
-                                    class={herdrField}
-                                    value={persona().name ?? ""}
-                                    placeholder={label(persona())}
-                                    maxLength={80}
-                                    onInput={(event) =>
-                                      changeWorker(id, {
-                                        name: event.currentTarget.value,
-                                      })
-                                    }
-                                  />
-                                </label>
-                                <InstructionFields
-                                  owner={`${custom()?.id ?? mode()}/${id}`}
-                                  value={persona()}
-                                  change={(fields) => changeWorker(id, fields)}
-                                />
-                                <label class="flex flex-col gap-1">
-                                  <span>{language.t("herdr.engine")}</span>
-                                  <select
-                                    class={herdrField}
-                                    onChange={(event) => {
-                                      const value = event.currentTarget.value
-                                      const entry = catalog().find((item) => item.id === value)
-                                      const engine = Herdr.BuiltInCli.literals.find((item) => item === value)
-
-                                      changeWorker(id, {
-                                        engine: entry ? (engine ?? "custom") : "opencode",
-                                        cliID: entry && !engine ? entry.id : undefined,
-                                        cliModel: entry?.defaultModel,
-                                        effort: undefined,
-                                        autoApprove: undefined,
-                                      })
-                                    }}
-                                  >
-                                    <option value="opencode" selected={persona().engine === "opencode"}>
-                                      {language.t("herdr.engine.opencode")}
-                                    </option>
-                                    <Show when={persona().engine !== "opencode" && !cli()}>
-                                      <option value="" selected disabled>
-                                        {language.t("herdr.catalog.missing")}
-                                      </option>
-                                    </Show>
-                                    <For each={catalog()}>
-                                      {(tool) => (
-                                        <option value={tool.id} selected={Herdr.cliID(persona()) === tool.id}>
-                                          {cliLabel(tool)}
-                                        </option>
-                                      )}
-                                    </For>
-                                  </select>
-                                </label>
-                                <Show
-                                  when={persona().engine !== "opencode"}
-                                  fallback={
-                                    <>
-                                      <ModelField
-                                        label={language.t("herdr.worker.model")}
-                                        inherited={language.t("herdr.model.coordinator")}
-                                        models={models()}
-                                        value={persona().model}
-                                        change={(model) => changeWorker(id, { model })}
-                                      />
-                                      <Show when={!persona().model}>
-                                        <p class="text-v2-text-text-muted">
-                                          {language.t("herdr.model.coordinatorHint")}
-                                        </p>
-                                      </Show>
-                                    </>
-                                  }
-                                >
-                                  <p class="text-v2-text-text-muted">{language.t("herdr.cli.account")}</p>
-                                  <label class="flex flex-col gap-1">
-                                    <span>{language.t("herdr.worker.model")}</span>
-                                    <select
-                                      class={herdrField}
-                                      dir="ltr"
-                                      onChange={(event) =>
-                                        changeWorker(id, {
-                                          cliModel: event.currentTarget.value || undefined,
-                                        })
-                                      }
-                                    >
-                                      <option value="" selected={!persona().cliModel}>
-                                        {language.t("herdr.cli.defaultModel")}
-                                      </option>
-                                      <For
-                                        each={[
-                                          ...(cli()?.models ?? []),
-                                          ...[persona().cliModel].filter(
-                                            (model): model is string => !!model && !cli()?.models.includes(model),
-                                          ),
-                                        ]}
-                                      >
-                                        {(model) => (
-                                          <option value={model} selected={persona().cliModel === model}>
-                                            {model}
-                                          </option>
-                                        )}
-                                      </For>
-                                    </select>
-                                  </label>
-                                  <Show when={persona().engine !== "custom"}>
-                                    <label class="flex flex-col gap-1">
-                                      <span>{language.t("herdr.cli.effort")}</span>
-                                      <select
-                                        class={herdrField}
-                                        onChange={(event) =>
-                                          changeWorker(id, {
-                                            effort: Herdr.Effort.literals.find(
-                                              (item) => item === event.currentTarget.value,
-                                            ),
-                                          })
-                                        }
-                                      >
-                                        <option value="" selected={!persona().effort}>
-                                          {language.t("herdr.cli.defaultEffort")}
-                                        </option>
-                                        <For each={Herdr.Effort.literals}>
-                                          {(effort) => (
-                                            <option value={effort} selected={persona().effort === effort}>
-                                              {language.t(`herdr.cli.effort.${effort}`)}
-                                            </option>
-                                          )}
-                                        </For>
-                                      </select>
-                                    </label>
-                                  </Show>
-                                  {/* A planning team's workers only read, so there is nothing to approve. */}
-                                  <Show when={persona().engine === "claude" && behavior() === "programming"}>
-                                    <div data-action="herdr-auto-approve" class="flex flex-col gap-1">
-                                      <Switch
-                                        checked={!!persona().autoApprove}
-                                        onChange={(checked) =>
-                                          changeWorker(id, { autoApprove: checked ? true : undefined })
-                                        }
-                                      >
-                                        {language.t("herdr.cli.autoApprove")}
-                                      </Switch>
-                                      <p class="text-v2-text-text-muted">
-                                        {language.t("herdr.cli.autoApprove.description")}
-                                      </p>
-                                    </div>
-                                  </Show>
-                                </Show>
-                              </div>
-                            </Show>
-                          </div>
-                        )}
-                      </Show>
-                    )
-                  }}
-                </For>
-              </section>
-            </div>
-          </SettingsList>
-        </section>
-        <section aria-label={language.t("herdr.catalog.title")}>
+        <section class="leading-[var(--line-height-base)]" aria-label={language.t("herdr.catalog.title")}>
           <SettingsList>
             <Collapsible class="py-3">
               <h3>
@@ -703,6 +728,7 @@ export default function SettingsHerdr(props: { directory?: string }) {
               <Collapsible.Content class="py-2">
                 <HerdrCatalog
                   tools={catalog()}
+                  offers={offers}
                   change={(update) => settings.herdr.setCatalog(server.key, update(catalog()))}
                 />
               </Collapsible.Content>
@@ -885,7 +911,7 @@ function InstructionFields(props: {
   )
 
   return (
-    <div class="flex flex-col gap-3 py-3">
+    <div class="flex flex-col gap-4">
       <For each={["rules", "skills"] as const}>
         {(kind) => (
           <>
@@ -893,7 +919,7 @@ function InstructionFields(props: {
               <span>{language.t(`herdr.persona.${kind}`)}</span>
               <textarea
                 class={herdrField}
-                rows={3}
+                rows={6}
                 dir="auto"
                 maxLength={Herdr.maxInstructionLength}
                 value={props.value[kind] ?? ""}

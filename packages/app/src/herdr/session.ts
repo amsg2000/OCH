@@ -15,6 +15,14 @@ export function readHerdrMembership(metadata: SessionInfo["metadata"]) {
   if (metadata?.herdr !== undefined) return Option.getOrUndefined(decodeMembership(metadata.herdr))
 }
 
+/** The team a session's messages go to, with the workers the user turned off. */
+export function herdrTeam(member: Herdr.Membership): Herdr.Profile {
+  return (
+    Herdr.customPersona(member.settings, member.mode) ??
+    Herdr.profile(member.settings, member.mode === "planning" ? "planning" : "programming")
+  )
+}
+
 export function activeHerdrPersonas(
   saved: Herdr.Settings | undefined,
   member: Herdr.Membership | undefined,

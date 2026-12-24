@@ -1,5 +1,6 @@
 import type { Data } from "@opencode/client/solid"
 import type { SessionMessageUser } from "@opencode/client/promise"
+import type { Herdr } from "@opencode/schema/herdr"
 import type { Accessor } from "solid-js"
 import type { ModelSelection } from "@/providers/models/selection"
 import type { ServerSDK } from "@/runtime/server/client"
@@ -19,6 +20,8 @@ export type ComposerControls = {
     current: string
     visible: boolean
     select: (name: string | undefined) => void
+    /** The Herdr team that gets the messages, so `@` offers its workers. */
+    team?: Herdr.Profile
   }
   model: {
     selection: ModelSelection
@@ -102,9 +105,7 @@ export type ComposerSession = {
     }
   }
   file: {
-    list: (
-      input: Parameters<ServerSDK["api"]["file"]["list"]>[0],
-    ) => Promise<{ data: readonly { path: string }[] }>
+    list: (input: Parameters<ServerSDK["api"]["file"]["list"]>[0]) => Promise<{ data: readonly { path: string }[] }>
   }
   data: {
     location: { command: Pick<Data["location"]["command"], "list"> }

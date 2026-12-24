@@ -117,6 +117,144 @@ test("the Agents pane shows only for Herdr coordinators with the herdr flag; one
   await expect(header(page)).toBeVisible()
 })
 
+test("the Agents pane and the team bar name the model each worker runs on", async ({ page }) => {
+  const codex: HerdrWorkerStatus = { ...native, id: "builder", name: "Builder", engine: "codex", model: "gpt-new" }
+
+  const unknown: HerdrWorkerStatus = {
+    id: "critic",
+    name: "Critic",
+    engine: "antigravity",
+    interactive: true,
+    status: "not_started",
+  }
+
+  await openSession(page, workspace({ herdrWorkflow: () => ok(snapshot([codex, unknown])) }))
+
+  const bar = page.locator('[data-component="herdr-team"]')
+  await expect(bar.locator('[data-agent="builder"]')).toContainText("gpt-new")
+
+  await header(page).click()
+  const pane = agentsPane(page)
+
+  await expect(pane.locator('[data-worker="builder"]')).toContainText("gpt-new")
+  await expect(pane.locator('[data-worker="critic"]')).toContainText("CLI default model")
+})
+
+test("the side panel opens on its choices, with Agents among them", async ({ page }) => {
+  await openSession(page, workspace({ herdrWorkflow: () => ok(snapshot([cli])) }))
+
+  await expect(header(page)).toBeVisible()
+  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
+
+  const choices = page.getByRole("tabpanel", { name: "New tab", exact: true })
+
+  await expect(choices.getByRole("button", { name: /^Review/ })).toBeVisible()
+  await expect(agentsPane(page)).toHaveCount(0)
+  await choices.getByRole("button", { name: /^Agents/ }).click()
+  await expect(agentsPane(page).locator('[data-worker="claude"]')).toBeVisible()
+})
+
+test("a working agent shows what it is doing, in its row and above the composer", async ({ page }) => {
+  const working: HerdrWorkerStatus = {
+    ...cli,
+    status: "running",
+    activity: { kind: "reading", target: "src/index.ts" },
+  }
+
+  const finished: HerdrWorkerStatus = { ...working, id: "codex", engine: "codex", name: "Finished", status: "done" }
+
+  await openSession(page, workspace({ herdrWorkflow: () => ok(snapshot([working, finished])) }))
+  await header(page).click()
+
+  const row = agentsPane(page).locator('[data-worker="claude"]')
+  const bar = page.locator('[data-component="herdr-team"]')
+
+  await expect(row.locator('[data-slot="agent-activity"]')).toHaveText("Reading src/index.ts")
+  await expect(bar.locator('[data-agent="claude"] [data-slot="agent-activity"]')).toHaveText("Reading src/index.ts")
+  await expect(agentsPane(page).locator('[data-slot="agent-activity"]')).toHaveCount(1)
+  await expect(bar.locator('[data-slot="agent-activity"]')).toHaveCount(1)
+})
+
+test("@ offers the team by name, colors the name, and sends it as text", async ({ page }) => {
+  const prompts: string[] = []
+
+  const view = await openSession(page, {
+    ...workspace({ findFiles: () => [] }),
+    sessions: [
+      {
+        id: COORDINATOR,
+        title: "Coordinator",
+        metadata: {
+          herdr: {
+            mode: "programming",
+            activation: ACTIVATION,
+            settings: {
+              programming: {
+                workers: [
+                  { id: "implementer", name: "Layla", engine: "claude" },
+                  { id: "worker-2", name: "مهندس الأبراج", engine: "codex" },
+                  { id: "worker-3", name: "Resting", engine: "codex", disabled: true },
+                ],
+              },
+            },
+          },
+        },
+      },
+    ],
+    seed: { tabs: [COORDINATOR] },
+    onPrompt: ({ body }) => void prompts.push(body.text),
+  })
+
+  // The names the editor colors, as the browser paints them.
+  const colored = () =>
+    page.evaluate(() => [...(CSS.highlights.get("composer-mention") ?? [])].map((range) => String(range)))
+
+  await view.editor.click()
+  await page.keyboard.type("@")
+  const options = page.getByRole("option")
+  await expect(options.nth(0)).toContainText("@Layla")
+  await expect(options.nth(1)).toContainText("@مهندس الأبراج")
+  await expect(page.getByRole("option", { name: "Resting" })).toHaveCount(0)
+
+  await page.keyboard.type("مهن")
+  await expect(options.first()).toContainText("@مهندس الأبراج")
+  await page.keyboard.press("Enter")
+  await expect(view.editor).toHaveText("@مهندس الأبراج ")
+  await page.keyboard.type("check the plan with @Layla and @nobody")
+  await page.keyboard.press("Escape")
+  await expect.poll(colored).toEqual(["@مهندس الأبراج", "@Layla"])
+
+  await page.keyboard.press("Enter")
+  await expect.poll(() => prompts).toEqual(["@مهندس الأبراج check the plan with @Layla and @nobody"])
+  await expect(page.locator('[data-component="user-message"] [data-highlight="agent"]')).toHaveText([
+    "@مهندس الأبراج",
+    "@Layla",
+  ])
+  await expect.poll(colored).toEqual([])
+})
+
+test("back goes from a side panel tab to the choices, and keeps the tab", async ({ page }) => {
+  await openSession(page, workspace({ herdrWorkflow: () => ok(snapshot([cli])) }))
+
+  const back = page.getByRole("button", { name: "Back to choices", exact: true })
+  const choices = page.getByRole("tab", { name: "New tab", exact: true })
+  const agents = page.getByRole("tab", { name: "Agents", exact: true })
+
+  await header(page).click()
+  await expect(agents).toHaveAttribute("aria-selected", "true")
+  await back.click()
+  await expect(choices).toHaveAttribute("aria-selected", "true")
+  await expect(page.getByRole("tabpanel", { name: "New tab" }).getByRole("button", { name: /^Review/ })).toBeVisible()
+  await expect(back).toHaveCount(0)
+
+  // Going back again shows the same choices instead of adding another tab of them.
+  await agents.click()
+  await expect(agentsPane(page)).toBeVisible()
+  await back.click()
+  await expect(choices).toHaveCount(1)
+  await expect(choices).toHaveAttribute("aria-selected", "true")
+})
+
 test("a Herdr coordinator on a location without the herdr flag has no Agents pane", async ({ page }) => {
   const flags = page.waitForResponse(/\/api\/experimental\/flag/)
   await openSession(page, workspace({ flags: { herdr: false }, herdrWorkflow: () => ok(snapshot([cli])) }))

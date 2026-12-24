@@ -211,6 +211,10 @@ import type {
   CommandListOutput,
   SkillListInput,
   SkillListOutput,
+  ExperimentalSkillInstalledInput,
+  ExperimentalSkillInstalledOutput,
+  ExperimentalSkillRemoveInput,
+  ExperimentalSkillRemoveOutput,
   ExperimentalSkillFileInput,
   ExperimentalSkillFileOutput,
   RpcCallInput,
@@ -290,6 +294,8 @@ import type {
   ExperimentalArtifactsDeleteOutput,
   ExperimentalArtifactsViewInput,
   ExperimentalArtifactsViewOutput,
+  ExperimentalHerdrCliModelsInput,
+  ExperimentalHerdrCliModelsOutput,
   ExperimentalHerdrWorkflowInput,
   ExperimentalHerdrWorkflowOutput,
   ExperimentalHerdrApproveInput,
@@ -1476,6 +1482,30 @@ export function make(options: ClientOptions) {
           ),
       },
       skill: {
+        installed: (input?: ExperimentalSkillInstalledInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSkillInstalledOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/skill`,
+              query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        remove: (input: ExperimentalSkillRemoveInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSkillRemoveOutput>(
+            {
+              method: "DELETE",
+              path: `/api/experimental/skill/${encodeURIComponent(input.skillID)}`,
+              query: { location: input["location"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404],
+              empty: true,
+            },
+            requestOptions,
+          ),
         file: (input: ExperimentalSkillFileInput, requestOptions?: RequestOptions) =>
           request<ExperimentalSkillFileOutput>(
             {
@@ -1903,6 +1933,18 @@ export function make(options: ClientOptions) {
           ),
       },
       herdr: {
+        cliModels: (input: ExperimentalHerdrCliModelsInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHerdrCliModelsOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/herdr/cli/models`,
+              query: { cli: input["cli"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ),
         workflow: (input: ExperimentalHerdrWorkflowInput, requestOptions?: RequestOptions) =>
           request<ExperimentalHerdrWorkflowOutput>(
             {
@@ -2314,7 +2356,7 @@ export function make(options: ClientOptions) {
             {
               method: "PATCH",
               path: `/api/experimental/config`,
-              body: { shell: input?.["shell"], agents: input?.["agents"] },
+              body: { shell: input?.["shell"], agents: input?.["agents"], skill_use: input?.["skill_use"] },
               successStatus: 204,
               declaredStatuses: [400, 401, 404],
               empty: true,

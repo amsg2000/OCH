@@ -196,6 +196,7 @@ const Group = HttpApiGroup.make("mock")
   )
   .add(HttpApiEndpoint.get("command", "/api/command", { success: Json }))
   .add(HttpApiEndpoint.get("skill", "/api/skill", { success: Json }))
+  .add(HttpApiEndpoint.get("skillInstalled", "/api/experimental/skill", { success: Json }))
   .add(
     HttpApiEndpoint.get("skillFile", "/api/experimental/skill/:skillID/file/*", {
       success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
@@ -401,6 +402,12 @@ const Group = HttpApiGroup.make("mock")
       params: PtyParams,
       success: Json,
       error: PersistentPtyMissing,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("herdrCliModels", "/api/experimental/herdr/cli/models", {
+      query: Schema.Struct({ cli: Schema.String }),
+      success: Json,
     }),
   )
   .add(

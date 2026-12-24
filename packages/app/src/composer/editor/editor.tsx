@@ -66,6 +66,7 @@ import {
   transitionEditorSync,
 } from "./machine"
 import { composerHistoryPreviewHeight, composerPopoverActiveID, isComposerPopoverOpen } from "../suggestions/machine"
+import { createMentionHighlight } from "./mention-highlight"
 import { QuoteCommentEditor } from "./quote-comment"
 import { selectQuoteCommentView, type QuoteCommentController } from "../quote-comment-machine"
 import "../attachments/attachments.css"
@@ -124,6 +125,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
   let composer: HTMLFormElement | undefined
   let content: HTMLDivElement | undefined
   let editor: HTMLDivElement | undefined
+  const [mentionRoot, setMentionRoot] = createSignal<HTMLElement>()
   let viewport: HTMLDivElement | undefined
   let controlsViewport!: HTMLDivElement
   let controlsContent!: HTMLDivElement
@@ -202,6 +204,12 @@ export function ComposerEditor(props: ComposerEditorProps) {
   }
 
   const mode = createMemo(() => props.controller.mode())
+
+  // Shell mode sends a command, which is for nobody.
+  createMentionHighlight({
+    editor: mentionRoot,
+    mentions: () => (mode() === "normal" ? view.mentions : undefined),
+  })
 
   const buttons = createMemo(() => ({
     opacity: mode() === "normal" ? 1 : 0,
@@ -331,6 +339,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
             <div
               ref={(element) => {
                 editor = element
+                setMentionRoot(element)
                 props.controller.setEditor(element)
               }}
               data-component="composer-editor"
@@ -1806,6 +1815,8 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
 
 function ComposerSuggestionIcon(props: { item: ComposerSuggestion }) {
   if (props.item.kind === "session") return <Icon name="comment" class="shrink-0" />
+
+  if (props.item.kind === "worker") return <Icon name="sessions-stack" class="shrink-0" />
 
   if (props.item.kind === "agent") return <Icon name="brain" size="small" class="shrink-0 text-icon-info-active" />
 

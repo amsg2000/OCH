@@ -230,6 +230,15 @@ test.each<{
     draft: persisted("@ses"),
     popover: { type: "context", query: "ses" },
   },
+  {
+    name: "writes a picked worker's name over the query, as text",
+    from: { popover: { type: "context", query: "so" } },
+    event: { type: "popover.select", item: { id: "worker:two", kind: "worker", label: "@Implementer (Sonnet)" } },
+    draft: persisted("@so"),
+    popover: { type: "closed" },
+    focus: "editor",
+    command: { type: "draft.addText", value: "@Implementer (Sonnet) " },
+  },
 ])("$name", (row) => {
   const result = transitionComposer(
     { ...createComposerInteractionState(), ...row.from },

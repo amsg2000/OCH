@@ -1,4 +1,5 @@
 import { describe, expect } from "bun:test"
+import { HerdrActivity } from "@opencode/core/herdr/activity"
 import { HerdrWorkflowEngine } from "@opencode/core/herdr/workflow"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
@@ -519,6 +520,13 @@ describe("Herdr worker status", () => {
       ]
       const custom: WorkerStatus = { id: "helper", engine: "custom", interactive: false, status: "one-shot" }
 
+      const activity: Herdr.Activity = { kind: "reading", target: "src/index.ts" }
+      HerdrActivity.set(reviewer.id, activity)
+      // One that is not running has nothing to show.
+      HerdrActivity.set(staleTester.id, activity)
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => [reviewer.id, staleTester.id].forEach((id) => HerdrActivity.clear(id))),
+      )
       const disabled = yield* withEnv({ OPENCODE_HERDR_HC: undefined, PATH: "" }, () => herdr.workflow(coordinator.id))
       expect(disabled.workers).toEqual([
         ...native,
@@ -527,6 +535,7 @@ describe("Herdr worker status", () => {
           engine: "claude",
           interactive: true,
           status: "running",
+          activity,
           sessionID: reviewer.id,
         } satisfies WorkerStatus,
         custom,
@@ -592,6 +601,41 @@ describe("Herdr worker status", () => {
       // The app asks every few seconds; a finished worker's messages are read once.
       yield* herdr.workflow(coordinator.id)
       expect(reads.filter((id) => id === critic.id)).toHaveLength(1)
+    }),
+  )
+
+  it.live("names the model each worker runs on, or the one its settings choose", () =>
+    Effect.gen(function* () {
+      const team: Herdr.Profile = {
+        workers: [
+          { id: "architect", engine: "claude", cliModel: "opus" },
+          { id: "builder", engine: "codex", cliModel: "gpt-chosen" },
+          { id: "critic", engine: "antigravity" },
+          {
+            id: "analyst",
+            engine: "opencode",
+            model: { providerID: Provider.ID.make("test"), id: Model.ID.make("chosen") },
+          },
+        ],
+      }
+      const metadata = { herdr: { settings: { programming: team }, mode: "programming" } }
+      const coordinator = info({ id: "ses_herdr_models", metadata })
+      const architect = info({
+        id: HerdrSession.workerID(coordinator.id, "architect"),
+        metadata,
+        parentID: coordinator.id,
+      })
+      const test = fixture([coordinator, architect])
+      yield* test.kv.set(HerdrSession.modelKey(architect.id), "claude-opus-new")
+      const herdr = yield* test.herdr
+
+      const response = yield* withEnv({ OPENCODE_HERDR_HC: undefined }, () => herdr.workflow(coordinator.id))
+      expect(response.workers.map((worker) => [worker.id, worker.model])).toEqual([
+        ["architect", "claude-opus-new"],
+        ["builder", "gpt-chosen"],
+        ["critic", undefined],
+        ["analyst", "chosen"],
+      ])
     }),
   )
 

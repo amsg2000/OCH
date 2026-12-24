@@ -610,7 +610,12 @@ export function CurrentUserMessageDisplay(props: {
   const renderBody = () => (
     <>
       <Show when={props.text}>
-        <CurrentHighlightedText text={props.text} files={inlineFiles()} agents={agents()} />
+        <CurrentHighlightedText
+          text={props.text}
+          files={inlineFiles()}
+          agents={agents()}
+          mentions={props.actions?.mentions}
+        />
       </Show>
       <Show when={comments().length > 0}>
         <UserMessageQuotes comments={comments()} />
@@ -644,11 +649,7 @@ export function CurrentUserMessageDisplay(props: {
               </Tooltip>
             </div>
           </Show>
-          <div
-            data-slot="user-message-text"
-            dir="auto"
-            onCopy={copySessionReferences}
-          >
+          <div data-slot="user-message-text" dir="auto" onCopy={copySessionReferences}>
             <Show when={props.fold} fallback={renderBody()}>
               <UserMessageFold
                 id={`${props.message.id}-text`}
@@ -783,7 +784,12 @@ function scrollParent(element: HTMLElement) {
   return document.scrollingElement
 }
 
-function CurrentHighlightedText(props: { text: string; files: PromptAttachment[]; agents: PromptAgentAttachment[] }) {
+function CurrentHighlightedText(props: {
+  text: string
+  files: PromptAttachment[]
+  agents: PromptAgentAttachment[]
+  mentions?: SessionUserActions["mentions"]
+}) {
   const segments = createMemo(() => {
     const references = [
       ...props.files.flatMap((file) =>
@@ -792,6 +798,11 @@ function CurrentHighlightedText(props: { text: string; files: PromptAttachment[]
       ...props.agents.flatMap((agent) =>
         agent.mention ? [{ start: agent.mention.start, end: agent.mention.end, type: "agent" as const }] : [],
       ),
+      ...(props.mentions?.(props.text) ?? []).map((item) => ({
+        start: item.start,
+        end: item.end,
+        type: "agent" as const,
+      })),
     ].sort((a, b) => a.start - b.start)
 
     const result: HighlightSegment[] = []
@@ -1219,10 +1230,7 @@ export function AssistantTextContent(props: {
 
   function copyFooter() {
     return (
-      <div
-        data-slot="text-part-copy-wrapper"
-        data-keep-copy-visible={props.keepCopyVisible ? "" : undefined}
-      >
+      <div data-slot="text-part-copy-wrapper" data-keep-copy-visible={props.keepCopyVisible ? "" : undefined}>
         <MessageActionButton
           copied={copy.copied()}
           size="small"

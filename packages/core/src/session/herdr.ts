@@ -92,6 +92,9 @@ export const isDirect = (worker: Herdr.Persona): worker is Herdr.Persona & { rea
 /** Whether the worker's conversation is a child Session of the coordinator. */
 export const hasSession = (worker: Herdr.Persona) => worker.engine === "opencode" || isDirect(worker)
 
+/** Where a direct CLI worker's Session keeps the model its CLI last reported. */
+export const modelKey = (sessionID: Session.ID) => `herdr:model:${sessionID}`
+
 /** The direct CLI worker whose conversation this Session is. */
 export function directWorker(session: Session.Info) {
   const member = membership(session)

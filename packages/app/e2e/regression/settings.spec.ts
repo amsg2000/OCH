@@ -122,7 +122,7 @@ test("Herdr settings stay visible while the server capability loads", async ({ p
 
   try {
     await flags.arrived
-    await expect(page.getByRole("heading", { name: "Herdr settings", exact: true })).toBeVisible()
+    await expect(page.getByRole("heading", { name: "Herdr", exact: true })).toBeVisible()
     await expect(page.getByRole("button", { name: "Plan", exact: true })).toBeVisible()
     await expect(page.getByText("Herdr is unavailable on this server.")).toBeHidden()
   } finally {
@@ -134,13 +134,44 @@ test("Herdr settings stay visible while the server capability loads", async ({ p
 
 test("saved Herdr settings stay in navigation when the active server flag is off", async ({ page }) => {
   const { settings } = await open(page, { flags: { herdr: false }, seed: { settings: { herdr: { [SERVER]: {} } } } })
-  const entry = settings.getByRole("tab", { name: "Herdr settings", exact: true })
+  const entry = settings.getByRole("tab", { name: "Herdr", exact: true })
 
   await expect(entry).toBeVisible()
   await entry.click()
   await expect(settings.getByRole("button", { name: "CLI Catalog", exact: true })).toBeVisible()
   await settings.getByRole("tab", { name: "Preferences", exact: true }).click()
   await expect(entry).toBeVisible()
+})
+
+test("opening a Herdr worker keeps its row in place when the one above it closes", async ({ page }) => {
+  const rules = "A rule.\n".repeat(40)
+
+  const worker = (name: string) => ({ id: name.toLowerCase(), name, engine: "opencode", rules })
+
+  const { settings } = await open(page, {
+    flags: { herdr: true },
+    seed: {
+      settings: {
+        herdr: { [SERVER]: { planning: { workers: [worker("Architect"), worker("Critic"), worker("Analyst")] } } },
+      },
+    },
+  })
+
+  await settings.getByRole("tab", { name: "Herdr", exact: true }).click()
+
+  const row = (name: string) => settings.getByRole("button", { name: new RegExp(`^${name}`), expanded: undefined })
+  const top = async (name: string) => (await row(name).boundingBox())?.y ?? NaN
+
+  await row("Architect").click()
+  await expect(row("Architect")).toHaveAttribute("aria-expanded", "true")
+
+  for (const name of ["Critic", "Analyst"]) {
+    await row(name).scrollIntoViewIfNeeded()
+    const before = await top(name)
+    await row(name).click()
+    await expect(row(name)).toHaveAttribute("aria-expanded", "true")
+    await expect.poll(async () => Math.abs((await top(name)) - before)).toBeLessThan(2)
+  }
 })
 
 // The Arabic dictionary chunks: built (`_assets/ar-<hash>.js`) and dev (`.../i18n/ar.ts`), for the app and the UI.
@@ -1159,7 +1190,8 @@ test("single extension rows stay aligned when switching tabs", async ({ page }) 
   ]) {
     await settings.getByRole("tab", { name: item.tab, exact: true }).click()
     const panel = settings.getByRole("tabpanel", { name: item.tab, exact: true })
-    await expect(panel.getByText(item.name, { exact: true })).toBeVisible()
+    // A switch repeats the row's name for assistive technology.
+    await expect(panel.getByText(item.name, { exact: true }).first()).toBeVisible()
     const row = panel.locator(".settings-extension-row")
     await expect(row).toHaveCount(1)
     await expect.poll(() => row.boundingBox()).toEqual(bounds)
@@ -1244,9 +1276,80 @@ test.describe("pages open before slow data", () => {
     await expect(settings.getByRole("switch", { name: "demo-mcp" })).toBeChecked()
     // Without a Console sign-in, a virtual skill is never linked to Console.
     await settings.getByRole("tab", { name: "Skills", exact: true }).click()
-    await expect(settings.getByText("OpenCode", { exact: true })).toBeVisible()
-    await expect(settings.getByText("Plugin skill", { exact: true })).toBeVisible()
+    await expect(settings.getByRole("switch", { name: "OpenCode", exact: true })).toBeChecked()
+    await expect(settings.getByRole("switch", { name: "Plugin skill", exact: true })).toBeChecked()
     await expect(settings.getByRole("button", { name: /in Console$/ })).toHaveCount(0)
+  })
+
+  test("skills are turned off and on, and removed after a confirmation", async ({ page }) => {
+    const skill = (
+      id: string,
+      fields: { path?: string; enabled?: boolean; locked?: boolean; removable?: boolean } = {},
+    ) => ({
+      id,
+      name: id,
+      path: `/home/skills/${id}/SKILL.md`,
+      enabled: true,
+      locked: false,
+      removable: true,
+      ...fields,
+    })
+
+    let skills = [
+      skill("aws-auth"),
+      skill("banned", { enabled: false, locked: true }),
+      skill("opencode", { path: "skill://opencode/SKILL.md", removable: false }),
+    ]
+
+    const removed: string[] = []
+    const { settings } = await open(page)
+
+    await page.route(
+      (url) => url.pathname === "/api/experimental/skill",
+      (route) =>
+        route.fulfill({ json: { location: { directory, project: { id: "project", directory } }, data: skills } }),
+    )
+    await page.route(
+      (url) => url.pathname === "/api/experimental/config",
+      (route) => {
+        const use: Record<string, boolean> = route.request().postDataJSON().skill_use
+        skills = skills.map((item) => ({ ...item, enabled: use[item.id] ?? item.enabled }))
+
+        return route.fulfill({ status: 204 })
+      },
+    )
+    await page.route(
+      (url) => url.pathname.startsWith("/api/experimental/skill/"),
+      (route) => {
+        const id = new URL(route.request().url()).pathname.split("/").at(-1) ?? ""
+        removed.push(`${route.request().method()} ${id}`)
+        skills = skills.filter((item) => item.id !== id)
+
+        return route.fulfill({ status: 204 })
+      },
+    )
+
+    await settings.getByRole("tab", { name: "Extensions", exact: true }).click()
+    await settings.getByRole("tab", { name: "Skills", exact: true }).click()
+
+    const row = settings.getByRole("switch", { name: "aws-auth", exact: true })
+    await expect(row).toBeChecked()
+    await row.press("Space")
+    await expect(row).not.toBeChecked()
+    await expect(row).toBeEnabled()
+    await row.press("Space")
+    await expect(row).toBeChecked()
+
+    await expect(settings.getByRole("switch", { name: "banned", exact: true })).toBeDisabled()
+    await expect(settings.getByRole("button", { name: "Remove opencode", exact: true })).toHaveCount(0)
+
+    await settings.getByRole("button", { name: "Remove aws-auth", exact: true }).click()
+    const dialog = page.getByRole("dialog", { name: "Remove aws-auth?", exact: true })
+    await expect(dialog).toContainText("/home/skills/aws-auth/SKILL.md")
+    expect(removed).toEqual([])
+    await dialog.getByRole("button", { name: "Remove", exact: true }).click()
+    await expect(row).toHaveCount(0)
+    expect(removed).toEqual(["DELETE aws-auth"])
   })
 
   test("extensions show MCP status dots with sign-in, error, and switch controls", async ({ page, context }) => {

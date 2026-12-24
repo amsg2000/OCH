@@ -1,5 +1,6 @@
 import { Skill } from "@opencode/core/skill"
-import { FileNotFoundError, SkillLoadError, SkillNotFoundError } from "@opencode/protocol/errors"
+import { SkillLibrary } from "@opencode/core/skill/library"
+import { FileNotFoundError, InvalidRequestError, SkillLoadError, SkillNotFoundError } from "@opencode/protocol/errors"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
@@ -8,6 +9,20 @@ import { response } from "../location"
 export const SkillHandler = HttpApiBuilder.group(Api, "server.skill", (handlers) =>
   handlers
     .handle("skill.list", () => response(Skill.Service.use((skill) => skill.list())))
+    .handle("skill.installed", () => response(SkillLibrary.Service.use((library) => library.list())))
+    .handle("skill.remove", (ctx) =>
+      SkillLibrary.Service.use((library) => library.remove(ctx.params.skillID)).pipe(
+        Effect.catchTags({
+          "Skill.NotFoundError": (error) =>
+            Effect.fail(
+              new SkillNotFoundError({ skill: ctx.params.skillID, message: `Skill not found: ${error.skill}` }),
+            ),
+          "SkillLibrary.NotRemovableError": (error) =>
+            Effect.fail(new InvalidRequestError({ message: `Skill cannot be removed: ${error.skill}` })),
+          PlatformError: (error) => Effect.fail(new InvalidRequestError({ message: error.message })),
+        }),
+      ),
+    )
     .handle("skill.file", (ctx) =>
       Effect.gen(function* () {
         const skills = yield* Skill.Service

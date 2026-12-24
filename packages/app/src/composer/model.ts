@@ -20,6 +20,8 @@ import { useServerSDK } from "@/runtime/server/client"
 import { readLocalImage } from "@/runtime/server/image"
 import { showToast } from "@/shell/notifications/toast"
 import { formatServerError } from "@/runtime/server/errors"
+import { agentName } from "@opencode/gui-plugins/herdr-agents/status"
+import { Herdr } from "@opencode/schema/herdr"
 import { Skill } from "@opencode/schema/skill"
 import { Session } from "@opencode/schema/session"
 import { abort } from "@opencode/util/abort"
@@ -236,7 +238,28 @@ export function createComposerModel(
     recentLimit: Number.POSITIVE_INFINITY,
   })
 
+  const team = createMemo(() => adapter.controls().agents.team)
+
+  const workers = createMemo<ComposerSuggestion[]>(() => {
+    const current = team()
+
+    if (!current) return []
+
+    return current.workers
+      .filter((worker) => !worker.disabled)
+      .map((worker) => {
+        const name = Herdr.mentionName(current, worker)
+
+        return {
+          id: `worker:${worker.id}`,
+          kind: "worker",
+          label: `@${name === worker.id ? agentName({ id: name }) : name}`,
+        }
+      })
+  })
+
   const context = createMemo<ComposerSuggestion[]>(() => [
+    ...workers(),
     ...references(),
     ...skills().map((skill) => ({
       id: `skill:${skill.id}`,
@@ -521,6 +544,11 @@ export function createComposerModel(
     },
     view: {
       placeholder,
+      get mentions() {
+        const current = team()
+
+        return current && ((text: string) => Herdr.mentions(current, text))
+      },
       get agent() {
         const agents = adapter.controls().agents
 

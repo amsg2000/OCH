@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
 import { Button } from "@opencode/ui/button"
+import { createAutoScroll } from "@opencode/ui/hooks"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import type { FormField, FormInfo, HerdrWorkerStatus, PermissionRequest } from "@opencode/client/promise"
@@ -40,6 +41,9 @@ import { agentName, agentStatus } from "./status"
 
 // How often the open pane asks the backend for the team's live state.
 const POLL_MS = 3000
+
+// While a worker with a session runs, so the pane keeps up with what it is doing.
+const WORKING_POLL_MS = 1000
 
 // The most recent messages a native worker's view shows.
 const MESSAGE_LIMIT = 40
@@ -288,7 +292,6 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
       icon: "sessions-stack",
       keybind: "herdr-agents.toggle",
       order: 40,
-      landing: true,
       opened: layout.state(tabKey, session) !== "closed",
       run() {
         layout.open(tabKey, session, layout.narrow() ? undefined : { tab: "select" })
@@ -347,7 +350,7 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
     })
 
     // Follows the routed coordinator and its activation; each new one invalidates the team before it loads. Then one
-    // background refresh at a time: the next starts POLL_MS after the previous answered, so a slow answer still lands.
+    // background refresh at a time: the next starts a moment after the previous answered, so a slow answer still lands.
     // Cleanup aborts the load in flight, so a closed pane never holds back the polls of the next one.
     createKeyed(
       () => `${props.session.key}\u0000${team(props.session)?.activation ?? ""}`,
@@ -357,7 +360,12 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
 
         onCleanup(
           startPolling({
-            interval: POLL_MS,
+            interval: () =>
+              model
+                .team(session.key)
+                ?.workers.some((worker) => worker.sessionID && agentStatus(worker, false) === "working")
+                ? WORKING_POLL_MS
+                : POLL_MS,
             first: (signal) => refresh(session, signal, feed.publish),
             next: (signal) => poll(session, signal, feed.publish),
             settled: () => syncWorkers(session),
@@ -482,6 +490,26 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
                   <span class="min-w-0 flex-1 truncate text-13-medium text-v2-text-text-base">
                     <bdi>{agentName(item())}</bdi>
                   </span>
+                  <Show
+                    when={item().model}
+                    fallback={
+                      <Show when={item().engine !== "opencode" && item().engine !== "custom"}>
+                        <span class="min-w-0 truncate text-12-regular text-v2-text-text-muted">
+                          {ctx.t("model.default")}
+                        </span>
+                      </Show>
+                    }
+                  >
+                    {(name) => (
+                      <bdi
+                        class="min-w-0 truncate text-12-regular text-v2-text-text-muted"
+                        data-slot="agent-model"
+                        title={name()}
+                      >
+                        {name()}
+                      </bdi>
+                    )}
+                  </Show>
                   <span class="shrink-0 text-12-regular text-v2-text-text-muted">{ctx.t(`status.${status()}`)}</span>
                 </button>
                 <Show when={kind() === "terminal"}>
@@ -498,6 +526,17 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
                   </Button>
                 </Show>
               </div>
+              <Show when={status() === "working" && item().activity}>
+                {(activity) => (
+                  <div
+                    class="min-w-0 truncate px-2 pb-1 text-12-regular text-v2-text-text-muted"
+                    data-slot="agent-activity"
+                    title={activity().target}
+                  >
+                    {ctx.t(`activity.${activity().kind}`)} <bdi>{activity().target}</bdi>
+                  </div>
+                )}
+              </Show>
               <Show when={kind() === "native" && selected()}>
                 <div class="px-2 pb-1.5">
                   <NativeWorker session={props.session} worker={item()} signal={props.signal} />
@@ -541,6 +580,9 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
     })
 
     const shown = () => messages().slice(-MESSAGE_LIMIT)
+
+    // Follows what the worker writes, until the user scrolls up to read.
+    const scroll = createAutoScroll({ working: () => agentStatus(props.worker, false) === "working" })
 
     // Form ids rather than form objects: a list refresh returns new objects, and each card keeps its input and focus.
     const formIDs = createMemo(
@@ -610,33 +652,35 @@ const setup: Plugin.Setup<typeof HerdrAgents> = (ctx) => {
                 </Show>
               )}
             </For>
-            <div class="flex flex-col gap-1.5 max-h-96 overflow-y-auto">
-              <Show when={messages().length > MESSAGE_LIMIT}>
-                <div class="text-11-regular text-v2-text-text-muted">
-                  {ctx.t("native.more", { count: MESSAGE_LIMIT })}
-                </div>
-              </Show>
-              <For
-                each={shown()}
-                fallback={<div class="text-12-regular text-v2-text-text-muted">{ctx.t("native.empty")}</div>}
-              >
-                {(message) => (
-                  <div
-                    class="flex flex-col gap-0.5 rounded-[var(--glass-radius-row)] px-2.5 py-1.5"
-                    classList={{
-                      "bg-v2-overlay-simple-overlay-hover border-s-2 border-v2-border-border-strong":
-                        message.from.kind === "user-reply",
-                      "bg-[var(--glass-inset)]": message.from.kind !== "user-reply",
-                    }}
-                    data-origin={message.from.kind}
-                  >
-                    <div class="text-11-medium text-v2-text-text-muted">{label(message.from)}</div>
-                    <div class="text-12-regular text-v2-text-text-base whitespace-pre-wrap break-words" dir="auto">
-                      {message.body}
-                    </div>
+            <div class="max-h-96 overflow-y-auto" ref={scroll.scrollRef} onScroll={scroll.handleScroll} data-scrollable>
+              <div class="flex flex-col gap-1.5" ref={scroll.contentRef}>
+                <Show when={messages().length > MESSAGE_LIMIT}>
+                  <div class="text-11-regular text-v2-text-text-muted">
+                    {ctx.t("native.more", { count: MESSAGE_LIMIT })}
                   </div>
-                )}
-              </For>
+                </Show>
+                <For
+                  each={shown()}
+                  fallback={<div class="text-12-regular text-v2-text-text-muted">{ctx.t("native.empty")}</div>}
+                >
+                  {(message) => (
+                    <div
+                      class="flex flex-col gap-0.5 rounded-[var(--glass-radius-row)] px-2.5 py-1.5"
+                      classList={{
+                        "bg-v2-overlay-simple-overlay-hover border-s-2 border-v2-border-border-strong":
+                          message.from.kind === "user-reply",
+                        "bg-[var(--glass-inset)]": message.from.kind !== "user-reply",
+                      }}
+                      data-origin={message.from.kind}
+                    >
+                      <div class="text-11-medium text-v2-text-text-muted">{label(message.from)}</div>
+                      <div class="text-12-regular text-v2-text-text-base whitespace-pre-wrap break-words" dir="auto">
+                        {message.body}
+                      </div>
+                    </div>
+                  )}
+                </For>
+              </div>
             </div>
             <form
               class="flex flex-col gap-1.5"

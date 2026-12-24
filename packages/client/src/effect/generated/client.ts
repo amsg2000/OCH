@@ -213,6 +213,10 @@ import type {
   CommandListOutput,
   SkillListInput,
   SkillListOutput,
+  ExperimentalSkillInstalledInput,
+  ExperimentalSkillInstalledOutput,
+  ExperimentalSkillRemoveInput,
+  ExperimentalSkillRemoveOutput,
   RpcCallInput,
   RpcCallOutput,
   EventSubscribeInput,
@@ -286,6 +290,8 @@ import type {
   ExperimentalArtifactsUpdateOutput,
   ExperimentalArtifactsDeleteInput,
   ExperimentalArtifactsDeleteOutput,
+  ExperimentalHerdrCliModelsInput,
+  ExperimentalHerdrCliModelsOutput,
   ExperimentalHerdrWorkflowInput,
   ExperimentalHerdrWorkflowOutput,
   ExperimentalHerdrApproveInput,
@@ -1505,6 +1511,24 @@ const EndpointSkillList = (raw: RawClient["server.skill"]) => (input?: SkillList
 
 const adaptGroupSkill = (raw: RawClient["server.skill"]) => ({ list: EndpointSkillList(raw) })
 
+const EndpointExperimentalSkillInstalled =
+  (raw: RawClient["server.skill"]) => (input?: ExperimentalSkillInstalledInput) =>
+    preserveEffect<ExperimentalSkillInstalledOutput>()(
+      raw["skill.installed"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalSkillRemove = (raw: RawClient["server.skill"]) => (input: ExperimentalSkillRemoveInput) =>
+  preserveEffect<ExperimentalSkillRemoveOutput>()(
+    raw["skill.remove"]({ params: { skillID: input["skillID"] }, query: { location: input["location"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
+  )
+
+const adaptGroupExperimentalSkill = (raw: RawClient["server.skill"]) => ({
+  installed: EndpointExperimentalSkillInstalled(raw),
+  remove: EndpointExperimentalSkillRemove(raw),
+})
+
 const EndpointRpcCall = (raw: RawClient["server.rpc"]) => (input: RpcCallInput) =>
   preserveEffect<RpcCallOutput>()(
     raw["rpc.call"]({
@@ -1868,6 +1892,12 @@ const EndpointExperimentalArtifactsDelete =
       }).pipe(Effect.mapError(mapClientError)),
     )
 
+const EndpointExperimentalHerdrCliModels =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalHerdrCliModelsInput) =>
+    preserveEffect<ExperimentalHerdrCliModelsOutput>()(
+      raw["herdr.cliModels"]({ query: { cli: input["cli"] } }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalHerdrWorkflow =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalHerdrWorkflowInput) =>
     preserveEffect<ExperimentalHerdrWorkflowOutput>()(
@@ -2154,6 +2184,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     delete: EndpointExperimentalArtifactsDelete(raw),
   },
   herdr: {
+    cliModels: EndpointExperimentalHerdrCliModels(raw),
     workflow: EndpointExperimentalHerdrWorkflow(raw),
     approve: EndpointExperimentalHerdrApprove(raw),
     projectWorkflows: EndpointExperimentalHerdrProjectWorkflows(raw),
@@ -2406,9 +2437,9 @@ const adaptGroupConfig = (raw: RawClient["server.config"]) => ({
 
 const EndpointExperimentalConfigUpdate = (raw: RawClient["server.config"]) => (input?: ExperimentalConfigUpdateInput) =>
   preserveEffect<ExperimentalConfigUpdateOutput>()(
-    raw["config.update"]({ payload: { shell: input?.["shell"], agents: input?.["agents"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
+    raw["config.update"]({
+      payload: { shell: input?.["shell"], agents: input?.["agents"], skill_use: input?.["skill_use"] },
+    }).pipe(Effect.mapError(mapClientError)),
   )
 
 const adaptGroupExperimentalConfig = (raw: RawClient["server.config"]) => ({
@@ -2430,6 +2461,7 @@ const adaptClient = (raw: RawClient) => {
       integration: adaptGroupExperimentalIntegration(raw["server.integration"]),
       mcp: adaptGroupExperimentalMcp(raw["server.mcp"]),
       file: adaptGroupExperimentalFile(raw["server.fs"]),
+      skill: adaptGroupExperimentalSkill(raw["server.skill"]),
       migration: adaptGroupExperimentalMigration(raw["server.migration"]),
       usage: adaptGroupExperimentalUsage(raw["server.usage"]),
       flag: adaptGroupExperimentalFlag(raw["server.flag"]),

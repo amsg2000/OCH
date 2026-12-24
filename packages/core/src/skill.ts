@@ -194,6 +194,8 @@ type Entry = {
 
 export type Data = {
   entries: Map<ID, Entry>
+  /** Skills a policy turned off: nothing can use them, but the settings still show them. */
+  disabled: Map<ID, Info>
   resolvers: Resolver[]
 }
 
@@ -208,6 +210,8 @@ export type Editor = {
   ) => void
   update: (id: string, update: (skill: Types.DeepMutable<Info>) => void) => void
   remove: (id: string) => void
+  /** Removes a skill and remembers it as turned off. */
+  disable: (id: string) => void
   resolve: (resolver: Resolver) => void
 }
 
@@ -223,6 +227,8 @@ export interface Interface extends State.Transformable<Editor> {
    */
   readonly read: (id: ID, file: FilePath) => Effect.Effect<Uint8Array, NotFoundError | FileNotFoundError | LoadError>
   readonly list: () => Effect.Effect<Info[]>
+  /** The skills a policy turned off, which `list` leaves out. */
+  readonly disabled: () => Effect.Effect<Info[]>
   /** The skill with this ID, or the one a resolver finds for it. */
   readonly resolve: (id: string) => Effect.Effect<Info | undefined, LoadError>
   /**
@@ -243,7 +249,7 @@ const layer = Layer.effect(
 
     const state = State.create<Data, Editor>({
       name: "skill",
-      initial: () => ({ entries: new Map(), resolvers: [] }),
+      initial: () => ({ entries: new Map(), disabled: new Map(), resolvers: [] }),
       editor: (editor) => ({
         list: () => Array.from(editor.entries.values(), (entry) => entry.info),
         get: (id) => editor.entries.get(ID.make(id))?.info,
@@ -274,16 +280,24 @@ const layer = Layer.effect(
         remove: (id) => {
           editor.entries.delete(ID.make(id))
         },
+        disable: (id) => {
+          const entry = editor.entries.get(ID.make(id))
+          if (!entry) return
+          editor.entries.delete(entry.info.id)
+          editor.disabled.set(entry.info.id, entry.info)
+        },
         resolve: (resolver) => {
           editor.resolvers.push(resolver)
         },
       }),
       notify: State.changes(
-        (data) =>
+        (data) => [
           Array.from(data.entries.values(), (entry) => [
             entry.info,
             Array.from(entry.files, ([file, value]) => [file, Effect.isEffect(value) ? null : value]),
           ]),
+          Array.from(data.disabled.values()),
+        ],
         () => bus.publish(Skill.Event.Updated, {}).pipe(Effect.asVoid),
       ),
     })
@@ -317,6 +331,9 @@ const layer = Layer.effect(
       }),
       list: Effect.fn("Skill.list")(function* () {
         return Array.from(state.get().entries.values(), (entry) => entry.info)
+      }),
+      disabled: Effect.fn("Skill.disabled")(function* () {
+        return Array.from(state.get().disabled.values())
       }),
       resolve: Effect.fn("Skill.resolve")(function* (id) {
         const known = state.get().entries.get(ID.make(id))

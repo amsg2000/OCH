@@ -12,7 +12,6 @@ import {
   type JSX,
 } from "solid-js"
 import { useDialog } from "@opencode/ui/context/dialog"
-import { Icon } from "@opencode/ui/icon"
 import { Button } from "@opencode/ui/button"
 import { Switch } from "@opencode/ui/switch"
 import { Tabs } from "@opencode/ui/tabs"
@@ -33,6 +32,7 @@ import { SettingsList } from "@/settings/list"
 import { createExtensionLoad, ExtensionLoadFailed } from "@/settings/extension-load"
 import type { SettingsView } from "@/settings/surface"
 import { ConsoleName, ConsoleReplaced, createConsoleSources } from "./console-link"
+import { SettingsSkills } from "./skills"
 import {
   createPluginUpdateState,
   pluginUpdateChecking,
@@ -180,12 +180,6 @@ export const SettingsExtensions: Component<{
 
   // The desktop window runs the GUIs of its own server's plugins, so only that server's rows control them.
   const own = () => !!platform.plugins && ServerConnection.builtin(serverSdk.server)
-
-  createEffect(() => {
-    if (serverSdk.connection.status() !== "connected") return
-    void data.location.skill.sync().catch(() => undefined)
-  })
-  const skills = createMemo(() => (data.location.skill.list() ?? []).toSorted((a, b) => a.name.localeCompare(b.name)))
 
   return (
     <>
@@ -388,27 +382,7 @@ export const SettingsExtensions: Component<{
                   {language.t("settings.extensions.addSkills")}
                 </ExternalLink>
               </div>
-              <SettingsList variant="catalog">
-                <For each={skills()}>
-                  {(skill) => {
-                    const link = () => sources.skill(skill)
-
-                    return (
-                      <div class="settings-extension-row">
-                        <div class="settings-extension-lead">
-                          <Icon name="post-skill" class="text-v2-icon-icon-muted shrink-0" />
-                          <Show
-                            when={link()}
-                            fallback={<span class="settings-extension-name truncate">{skill.name}</span>}
-                          >
-                            {(href) => <ConsoleName name={skill.name} href={href()} />}
-                          </Show>
-                        </div>
-                      </div>
-                    )
-                  }}
-                </For>
-              </SettingsList>
+              <SettingsSkills sources={sources} />
               <Show when={sources.view().status === "error"}>
                 <ExtensionLoadFailed
                   message={language.t("settings.extensions.sources.loadFailed")}

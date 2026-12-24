@@ -11,7 +11,7 @@ export const pageIcons = {
   workspaces: "outline-worktree",
   providers: "providers",
   models: "models",
-  herdr: "sliders",
+  herdr: "sessions-stack",
   extensions: "extensions",
   servers: "server",
   experimental: "flask",

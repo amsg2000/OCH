@@ -1,7 +1,6 @@
 import { Button } from "@opencode/ui/button"
 import { Badge } from "@opencode/ui/badge"
 import { useDialog } from "@opencode/ui/context/dialog"
-import { Dialog, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Menu } from "@opencode/ui/menu"
@@ -17,6 +16,7 @@ import { formatServerError } from "@/runtime/server/errors"
 import { CONSOLE_INTEGRATION } from "@/providers/connect/dialog-machine"
 import { DialogConnectProvider, useProviderConnectController } from "@/providers/connect/dialog"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
+import { DialogConfirmRemoval } from "@/settings/confirm-removal"
 import { SettingsList } from "@/settings/list"
 import { activeProviderAccount, providerAccounts, type ProviderAccount } from "./accounts"
 import { AccountNameInput } from "./account-name"
@@ -304,7 +304,7 @@ export const SettingsProviders: Component<{
     const group = consoleGroup()?.root.id === item.id ? consoleGroup() : undefined
 
     void dialog.push(() => (
-      <DialogConfirmProviderRemoval
+      <DialogConfirmRemoval
         title={language.t("settings.providers.disconnect.title", { provider: name })}
         description={
           group && group.providers.length > 1
@@ -339,7 +339,7 @@ export const SettingsProviders: Component<{
 
   const remove = (provider: ProviderItem, providerName: string, account: ProviderAccount) =>
     void dialog.push(() => (
-      <DialogConfirmProviderRemoval
+      <DialogConfirmRemoval
         title={language.t("settings.providers.account.remove.title", { account: account.label })}
         description={language.t(
           providerAccounts(integration(provider)).length === 1
@@ -611,10 +611,7 @@ export const SettingsProviders: Component<{
                                     onClick={() => props.onSelectProvider?.(provider.id)}
                                   >
                                     <span>{provider.name.slice(group().prefix.length)}</span>
-                                    <Icon
-                                      name="chevron-right"
-                                      class="settings-provider-console-item-chevron"
-                                    />
+                                    <Icon name="chevron-right" class="settings-provider-console-item-chevron" />
                                   </button>
                                 )}
                               </For>
@@ -665,38 +662,5 @@ export const SettingsProviders: Component<{
         </div>
       </div>
     </>
-  )
-}
-
-// The row leaves the list as soon as the removal starts, so the dialog closes before the request settles.
-function DialogConfirmProviderRemoval(props: {
-  title: string
-  description: string
-  action: string
-  onConfirm: () => void
-}) {
-  const dialog = useDialog()
-  const language = useLanguage()
-
-  const confirm = () => {
-    if (dialog.closing) return
-    dialog.close()
-    props.onConfirm()
-  }
-
-  return (
-    <Dialog fit>
-      <DialogHeader hideClose>
-        <DialogTitleGroup title={props.title} description={props.description} />
-      </DialogHeader>
-      <DialogFooter>
-        <Button variant="ghost" autofocus disabled={dialog.closing} onClick={() => dialog.close()}>
-          {language.t("common.cancel")}
-        </Button>
-        <Button variant="danger" disabled={dialog.closing} onClick={confirm}>
-          {props.action}
-        </Button>
-      </DialogFooter>
-    </Dialog>
   )
 }

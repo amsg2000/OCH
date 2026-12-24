@@ -1,4 +1,14 @@
-import { For, Show, createEffect, createMemo, createRenderEffect, createSignal, onCleanup, type Accessor, type JSX } from "solid-js"
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createRenderEffect,
+  createSignal,
+  onCleanup,
+  type Accessor,
+  type JSX,
+} from "solid-js"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { createEventListener } from "@solid-primitives/event-listener"
@@ -275,6 +285,18 @@ export function PaneTabs(props: {
 
   const add = () => props.region.openNewTab(props.pane.id)
 
+  // Back goes from a tab to the launchers. The tab stays in the strip, and a New tab already there is shown again.
+  const canGoBack = createMemo(
+    () => !primary() && launchers().length > 0 && !current() && props.pane.active() !== undefined,
+  )
+
+  const back = () => {
+    const id = props.region.newTabs(props.pane.id).at(-1)
+
+    if (id) return props.region.selectNewTab(props.pane.id, id)
+    add()
+  }
+
   let selectionEvent: Event | undefined
 
   return (
@@ -297,6 +319,17 @@ export function PaneTabs(props: {
       }}
     >
       <div class="session-review-v2-tabs-bar sticky top-0 shrink-0 flex items-center">
+        <Show when={canGoBack()}>
+          <Tooltip value={language.t("session.tab.back")} placement="bottom" class="flex shrink-0 items-center ps-2">
+            <IconButton
+              icon={<Icon name="arrow-left" class="rtl:-scale-x-100" />}
+              variant="ghost-muted"
+              size="large"
+              onClick={back}
+              aria-label={language.t("session.tab.back")}
+            />
+          </Tooltip>
+        </Show>
         <Tabs.List
           data-pane-strip={props.pane.id}
           ref={(el: HTMLDivElement) => {
@@ -555,7 +588,8 @@ function AddMenu(props: { items: readonly SessionPanelMenuEntry[]; onChoose: (ke
   const menu = createDeferredMenu<SessionPanelMenuEntry>({
     onChoose: (entry) => {
       props.onChoose(entry.key)
-      entry.item.run()    },
+      entry.item.run()
+    },
   })
 
   return (
@@ -666,9 +700,7 @@ function LauncherRow(props: { item: SessionPanelMenuItem; onChoose: () => void }
       }}
     >
       <span class="flex min-w-0 items-center gap-2 text-[13px] font-[440] leading-[var(--line-height-compact)] tracking-[-0.04px]">
-        <Show when={props.item.icon}>
-          {(icon) => <Icon name={icon()} class="text-v2-icon-icon-muted" />}
-        </Show>
+        <Show when={props.item.icon}>{(icon) => <Icon name={icon()} class="text-v2-icon-icon-muted" />}</Show>
         <span class="shrink-0 text-v2-text-text-base">{props.item.title}</span>
         <Show when={props.item.description}>
           {(description) => <span class="truncate text-v2-text-text-muted">{description()}</span>}

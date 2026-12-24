@@ -36,6 +36,8 @@ export type SessionUserAttachmentReference = {
 
 export type SessionUserActions = {
   openAttachment?: (file: PromptAttachment) => void
+  /** Finds the names in a message that say who it is for, which it shows in color. Reactive. */
+  mentions?: (text: string) => readonly { readonly start: number; readonly end: number }[]
   /** Opens the model picker, which a budget notice offers when a budget pauses the model in use. */
   chooseModel?: () => void
   revert?: (input: { sessionID: string; messageID: string }) => Promise<void> | void

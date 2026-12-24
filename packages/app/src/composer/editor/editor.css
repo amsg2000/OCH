@@ -8,6 +8,13 @@
   font-weight: var(--font-weight-medium);
 }
 
+/* The name of a Herdr worker the message is for; see mention-highlight.ts. Root rules reach every element where
+   highlights inherit. */
+:root::highlight(composer-mention) {
+  background-color: color-mix(in srgb, var(--v2-text-text-accent) 14%, transparent);
+  color: var(--v2-text-text-accent);
+}
+
 /* Matches the 16px session title fade. The top fade only covers the editor's 16px top padding until text scrolls
    under it. */
 [data-component="composer-scroll"],

@@ -17,6 +17,13 @@ export type Engine = typeof Engine.Type
 export const Effort = Schema.Literals(["low", "medium", "high", "xhigh", "max"])
 export type Effort = typeof Effort.Type
 
+/** What a CLI worker is doing. `target` is the file, command, search or tool it concerns. */
+export const Activity = Schema.Struct({
+  kind: Schema.Literals(["thinking", "writing", "reading", "editing", "searching", "running", "browsing", "tool"]),
+  target: Schema.optional(Schema.String),
+}).annotate({ identifier: "Herdr.Activity" })
+export type Activity = typeof Activity.Type
+
 export const Worker = Schema.String.check(Schema.isPattern(/^(?!coordinator$)[a-z][a-z0-9-]{0,31}$/))
 export type Worker = typeof Worker.Type
 
@@ -186,24 +193,106 @@ export function customPersona(settings: Settings | undefined, id: Selection | un
 }
 
 /**
- * `team` with each worker turned on or off as the worker with the same ID is in `source`. Workers `source` does not
- * have keep their state. Returns `team` itself when nothing changes.
+ * `team` with each worker named, and turned on or off, as the worker with the same ID is in `source`. Workers `source`
+ * does not have stay as they are, and one it does not name keeps its name. Returns `team` itself when nothing changes.
  */
 export function withWorkerStates<T extends Profile>(team: T, source: Profile | undefined): T {
-  const state = (worker: Persona) => {
+  const workers = team.workers.map((worker) => {
     const match = source?.workers.find((item) => item.id === worker.id)
 
-    return match ? match.disabled : worker.disabled
-  }
+    if (!match) return worker
 
-  if (team.workers.every((worker) => !state(worker) === !worker.disabled)) return team
+    const name = match.name?.trim() ? match.name : worker.name
 
-  return {
-    ...team,
-    workers: team.workers.map((worker) =>
-      !state(worker) === !worker.disabled ? worker : { ...worker, disabled: state(worker) || undefined },
-    ),
-  }
+    if (!match.disabled === !worker.disabled && name === worker.name) return worker
+
+    return { ...worker, ...(name !== undefined && { name }), disabled: match.disabled || undefined }
+  })
+
+  return workers.every((worker, index) => worker === team.workers[index]) ? team : { ...team, workers }
+}
+
+const everyone = ["all", "الكل", "الجميع"]
+const coordinatorNames = ["coordinator", "المنسق", "المنسّق"]
+
+/** An `@` that starts a name, rather than one inside an email address, a package or a path. */
+const mentionStart = /(?<![\p{Script=Latin}\p{N}@/._-])@/gu
+/** What cannot follow a name: more of a longer word, or the rest of a path. */
+const mentionRest = /^(?:[\p{L}\p{M}\p{N}/\\@_-]|\.[\p{L}\p{N}])/u
+
+/** `text` with its code blanked: a name in it addresses nobody, and its language says nothing about the text's. */
+export const prose = (text: string) =>
+  text.replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`/g, (code) => " ".repeat(code.length))
+
+/** A place in a message that names who it is for. */
+export interface Mention {
+  readonly start: number
+  readonly end: number
+  readonly workers: readonly Persona[]
+  readonly coordinator: boolean
+}
+
+/**
+ * Who `text` names with `@`: workers by name, with its spaces or with `-` for them, or by ID; everyone; or the
+ * coordinator. The longest name wins, so "Implementer (Opus)" is not taken for the worker `implementer`, and a name wins
+ * over an ID, which the user does not see.
+ */
+export function mentions(team: Profile, text: string): Mention[] {
+  const names = team.workers.flatMap((worker) => {
+    const name = worker.name?.trim().replace(/\s+/g, " ")
+
+    return name ? [{ worker, name }] : []
+  })
+
+  const targets = [
+    ...everyone.map((name) => ({
+      name,
+      workers: team.workers.filter((worker) => !worker.disabled),
+      coordinator: false,
+    })),
+    ...coordinatorNames.map((name) => ({ name, workers: [], coordinator: true })),
+    ...[
+      ...names,
+      ...names.map((item) => ({ ...item, name: item.name.replaceAll(" ", "-") })),
+      ...team.workers.map((worker) => ({ worker, name: worker.id })),
+    ].map((item) => ({ name: item.name, workers: [item.worker], coordinator: false })),
+  ].toSorted((a, b) => b.name.length - a.name.length)
+
+  const words = prose(text)
+
+  return [...words.matchAll(mentionStart)].flatMap((match) => {
+    const rest = words.slice(match.index + 1)
+
+    const target = targets.find(
+      (item) =>
+        rest.slice(0, item.name.length).toLowerCase() === item.name.toLowerCase() &&
+        !mentionRest.test(rest.slice(item.name.length)),
+    )
+
+    if (!target) return []
+
+    return [
+      {
+        start: match.index,
+        end: match.index + 1 + target.name.length,
+        workers: target.workers,
+        coordinator: target.coordinator,
+      },
+    ]
+  })
+}
+
+/** What to write after `@` for a message to `worker`: its name, or its ID when the name reaches someone else. */
+export function mentionName(team: Profile, worker: Persona) {
+  const name = worker.name?.trim().replace(/\s+/g, " ")
+
+  if (!name) return worker.id
+
+  const [found] = mentions(team, `@${name}`)
+
+  return found?.workers.length === 1 && found.workers[0]?.id === worker.id && found.end === name.length + 1
+    ? name
+    : worker.id
 }
 
 /** The worker the user's messages go to, or undefined for a team whose coordinator model answers them. */

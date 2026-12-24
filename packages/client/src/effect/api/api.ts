@@ -2098,6 +2098,31 @@ export interface SkillApi<E = never> {
   readonly list: SkillListOperation<E>
 }
 
+export type ExperimentalSkillInstalledInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalSkillInstalledOutput = {
+  readonly location: Location.PublicRef
+  readonly data: ReadonlyArray<Skill.Installed>
+}
+export type ExperimentalSkillInstalledOperation<E = never> = (
+  input?: ExperimentalSkillInstalledInput,
+) => Effect.Effect<ExperimentalSkillInstalledOutput, E>
+
+export type ExperimentalSkillRemoveInput = {
+  readonly skillID: Skill.ID
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalSkillRemoveOutput = void
+export type ExperimentalSkillRemoveOperation<E = never> = (
+  input: ExperimentalSkillRemoveInput,
+) => Effect.Effect<ExperimentalSkillRemoveOutput, E>
+
+export interface ExperimentalSkillApi<E = never> {
+  readonly installed: ExperimentalSkillInstalledOperation<E>
+  readonly remove: ExperimentalSkillRemoveOperation<E>
+}
+
 export type RpcCallInput = {
   readonly rpcID: string
   readonly method: string
@@ -2629,6 +2654,14 @@ export type ExperimentalArtifactsDeleteOperation<E = never> = (
   input: ExperimentalArtifactsDeleteInput,
 ) => Effect.Effect<ExperimentalArtifactsDeleteOutput, E>
 
+export type ExperimentalHerdrCliModelsInput = { readonly cli: "claude" | "antigravity" | "codex" }
+export type ExperimentalHerdrCliModelsOutput = {
+  readonly models: ReadonlyArray<{ readonly id: string; readonly name?: string | undefined }>
+}
+export type ExperimentalHerdrCliModelsOperation<E = never> = (
+  input: ExperimentalHerdrCliModelsInput,
+) => Effect.Effect<ExperimentalHerdrCliModelsOutput, E>
+
 export type ExperimentalHerdrWorkflowInput = { readonly sessionID: Session.ID }
 export type ExperimentalHerdrWorkflowOutput = {
   readonly state: {
@@ -2813,6 +2846,13 @@ export type ExperimentalHerdrWorkflowOutput = {
     readonly engine: "opencode" | "claude" | "antigravity" | "codex" | "custom"
     readonly interactive: boolean
     readonly status: string
+    readonly model?: string | undefined
+    readonly activity?:
+      | {
+          readonly kind: "thinking" | "writing" | "reading" | "editing" | "searching" | "running" | "browsing" | "tool"
+          readonly target?: string | undefined
+        }
+      | undefined
     readonly sessionID?: Session.ID | undefined
     readonly terminalName?: string | undefined
   }>
@@ -3033,6 +3073,13 @@ export type ExperimentalHerdrApproveOutput = {
     readonly engine: "opencode" | "claude" | "antigravity" | "codex" | "custom"
     readonly interactive: boolean
     readonly status: string
+    readonly model?: string | undefined
+    readonly activity?:
+      | {
+          readonly kind: "thinking" | "writing" | "reading" | "editing" | "searching" | "running" | "browsing" | "tool"
+          readonly target?: string | undefined
+        }
+      | undefined
     readonly sessionID?: Session.ID | undefined
     readonly terminalName?: string | undefined
   }>
@@ -3282,6 +3329,13 @@ export type ExperimentalHerdrSaveNoteOutput = {
     readonly engine: "opencode" | "claude" | "antigravity" | "codex" | "custom"
     readonly interactive: boolean
     readonly status: string
+    readonly model?: string | undefined
+    readonly activity?:
+      | {
+          readonly kind: "thinking" | "writing" | "reading" | "editing" | "searching" | "running" | "browsing" | "tool"
+          readonly target?: string | undefined
+        }
+      | undefined
     readonly sessionID?: Session.ID | undefined
     readonly terminalName?: string | undefined
   }>
@@ -3765,6 +3819,7 @@ export interface ExperimentalApi<E = never> {
     readonly delete: ExperimentalArtifactsDeleteOperation<E>
   }
   readonly herdr: {
+    readonly cliModels: ExperimentalHerdrCliModelsOperation<E>
     readonly workflow: ExperimentalHerdrWorkflowOperation<E>
     readonly approve: ExperimentalHerdrApproveOperation<E>
     readonly projectWorkflows: ExperimentalHerdrProjectWorkflowsOperation<E>
@@ -4071,6 +4126,7 @@ export interface ConfigApi<E = never> {
 export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
   readonly agents?: { readonly title?: { readonly model?: string | null | undefined } | undefined } | undefined
+  readonly skill_use?: { readonly [x: string]: boolean } | undefined
 }
 export type ExperimentalConfigUpdateOutput = void
 export type ExperimentalConfigUpdateOperation<E = never> = (
@@ -4325,6 +4381,7 @@ export interface AppApi<E = never> {
     readonly integration: ExperimentalIntegrationApi<E>
     readonly mcp: ExperimentalMcpApi<E>
     readonly file: ExperimentalFileApi<E>
+    readonly skill: ExperimentalSkillApi<E>
     readonly migration: ExperimentalMigrationApi<E>
     readonly usage: ExperimentalUsageApi<E>
     readonly flag: ExperimentalFlagApi<E>

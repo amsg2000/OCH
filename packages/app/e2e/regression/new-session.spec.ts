@@ -55,7 +55,7 @@ test("Herdr snapshots the teams and keeps the location below the composer after 
       { id: "review", name: "Team reviewer" },
     ),
   })
-  const settings = page.getByRole("button", { name: "Herdr settings", exact: true })
+  const settings = page.getByRole("button", { name: "Herdr", exact: true })
   const toggle = page.getByRole("switch", { name: /Herdr (on|off)/ })
   await expect(newSessionWorktree(page)).toBeVisible()
   await expect(toggle).toHaveAttribute("aria-checked", "false")
@@ -64,12 +64,12 @@ test("Herdr snapshots the teams and keeps the location below the composer after 
   const planning = page.getByRole("button", { name: "Plan", exact: true })
   const programming = page.getByRole("button", { name: "Build", exact: true })
 
-  await expect(page.getByRole("heading", { name: "Herdr settings", exact: true })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Herdr", exact: true })).toBeVisible()
   await expect(planning).toHaveAttribute("aria-pressed", "true")
-  await coordinator.selectOption({ label: "Team coordinator" })
+  await coordinator.selectOption({ label: "Team coordinator · Free" })
   await page.getByRole("button", { name: "Architect OpenCode" }).click()
   await page.getByLabel("Run with").selectOption("claude")
-  await page.getByLabel("Persona name").fill("Specification reviewer")
+  await page.getByLabel("Worker name").fill("Specification reviewer")
   const persona = page.getByRole("group", { name: "Specification reviewer", exact: true })
   await persona.getByLabel("Rules", { exact: true }).fill("Check the specification.")
   await persona.getByLabel("Skills (Markdown)").fill("Review acceptance criteria.")
@@ -146,7 +146,7 @@ test("Herdr snapshots the teams and keeps the location below the composer after 
   await expect(dock.getByText("C:/OpenCode/Herdr", { exact: true })).toBeVisible()
 })
 
-test("Herdr keeps each team's instructions in the shared coordinator card", async ({ page }) => {
+test("Herdr keeps each team's instructions with the team and shares one coordinator model", async ({ page }) => {
   await openDraft(page, {
     name: "HerdrPersonas",
     flags: { herdr: true },
@@ -164,7 +164,12 @@ test("Herdr keeps each team's instructions in the shared coordinator card", asyn
               rules: "Review the plan.",
               importedSkills: [{ id: "5908a54e-919f-4b65-ab63-734b3f48aa6c", name: "plan-checklist" }],
               workers: [
-                { id: "architect", engine: "antigravity", cliModel: "existing-local-model", rules: "Check interfaces." },
+                {
+                  id: "architect",
+                  engine: "antigravity",
+                  cliModel: "existing-local-model",
+                  rules: "Check interfaces.",
+                },
               ],
             },
             programming: {
@@ -177,16 +182,17 @@ test("Herdr keeps each team's instructions in the shared coordinator card", asyn
       },
     },
   })
-  await page.getByRole("button", { name: "Herdr settings", exact: true }).click()
-  const coordinatorCard = page.getByRole("region", { name: "Coordinator model", exact: true })
-  const coordinator = coordinatorCard.getByRole("combobox", { name: "Coordinator model" })
-  const coordinatorRules = coordinatorCard.getByLabel("Rules", { exact: true })
-  const coordinatorSkills = coordinatorCard.getByLabel("Skills (Markdown)")
+  await page.getByRole("button", { name: "Herdr", exact: true }).click()
+  const shared = page.getByRole("region", { name: "Shared by all teams", exact: true })
+  const coordinator = shared.getByRole("combobox", { name: "Coordinator model" })
+  const instructions = page.getByRole("region", { name: /^Instructions for / })
+  const coordinatorRules = instructions.getByLabel("Rules", { exact: true })
+  const coordinatorSkills = instructions.getByLabel("Skills (Markdown)")
 
   await expect(coordinator).toHaveValue("opencode/legacy")
-  await expect(coordinatorCard.getByRole("heading", { name: "Instructions for Plan" })).toBeVisible()
+  await instructions.getByRole("button", { name: "Instructions for Plan", exact: true }).click()
   await expect(coordinatorRules).toHaveValue("Review the plan.")
-  await expect(coordinatorCard.getByText("plan-checklist", { exact: true })).toBeVisible()
+  await expect(instructions.getByText("plan-checklist", { exact: true })).toBeVisible()
   await page.getByRole("button", { name: "Architect Antigravity CLI", exact: true }).click()
   const architect = page.getByRole("group", { name: "Architect", exact: true })
 
@@ -195,10 +201,10 @@ test("Herdr keeps each team's instructions in the shared coordinator card", asyn
   await coordinator.selectOption("")
   await page.getByRole("button", { name: "Build", exact: true }).click()
   await expect(coordinator).toHaveValue("")
-  await expect(coordinatorCard.getByRole("heading", { name: "Instructions for Build" })).toBeVisible()
+  await expect(instructions.getByRole("button", { name: "Instructions for Build", exact: true })).toBeVisible()
   await expect(coordinatorRules).toHaveValue("Implement the approved plan.")
-  await expect(coordinatorCard.getByText("plan-checklist", { exact: true })).toHaveCount(0)
-  await coordinator.selectOption({ label: "Shared coordinator" })
+  await expect(instructions.getByText("plan-checklist", { exact: true })).toHaveCount(0)
+  await coordinator.selectOption({ label: "Shared coordinator · Free" })
   await page.getByRole("button", { name: "Add team", exact: true }).click()
   await page.getByLabel("Team name").fill("Documentation reviewer")
   await coordinatorRules.fill("Review examples for accuracy.")
@@ -206,11 +212,13 @@ test("Herdr keeps each team's instructions in the shared coordinator card", asyn
   await page.getByRole("button", { name: "Add team", exact: true }).click()
   await page.getByLabel("Team name").fill("Temporary team")
   await page.getByRole("button", { name: "Remove team", exact: true }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "Remove team", exact: true }).click()
   await expect(page.getByRole("button", { name: "Temporary team", exact: true })).toHaveCount(0)
 
   await page.reload()
   await page.getByRole("button", { name: "Documentation reviewer", exact: true }).click()
   await expect(coordinator).toHaveValue("opencode/shared")
+  await instructions.getByRole("button", { name: "Instructions for Documentation reviewer", exact: true }).click()
   await expect(coordinatorRules).toHaveValue("Review examples for accuracy.")
   await page.getByRole("link", { name: "Session", exact: true }).click()
   await expect(editor(page)).toBeEditable()
@@ -250,15 +258,16 @@ test("Herdr CLI catalog and worker edits persist and only the selected tool is s
   page,
 }) => {
   await openDraft(page, { name: "HerdrCatalog", flags: { herdr: true } })
-  await page.getByRole("button", { name: "Herdr settings", exact: true }).click()
+  await page.getByRole("button", { name: "Herdr", exact: true }).click()
   const catalogCard = page.getByRole("region", { name: "CLI Catalog", exact: true })
   const catalog = catalogCard.getByRole("button", { name: "CLI Catalog", exact: true })
-  const system = page.getByRole("region", { name: "System", exact: true })
-  const workerModel = system.getByRole("combobox", { name: /^Worker model/ })
+  const teams = page.getByRole("region", { name: "Teams", exact: true })
+  const workerModel = teams.getByRole("combobox", { name: /^Worker model/ })
   await catalog.click()
   await page.getByRole("button", { name: "Codex CLI", exact: true }).click()
   await expect(page.getByLabel("Default model for new workers")).toHaveValue("gpt-6.2-sol")
   await page.getByRole("button", { name: "Remove CLI tool Codex CLI", exact: true }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "Remove tool", exact: true }).click()
   await expect(page.getByRole("button", { name: "Codex CLI", exact: true })).toHaveCount(0)
   await page.getByRole("button", { name: "Add CLI tool", exact: true }).click()
   await page.getByLabel("Tool name").fill("Local agent")
@@ -271,21 +280,25 @@ test("Herdr CLI catalog and worker edits persist and only the selected tool is s
   await page.getByRole("button", { name: "Remove model discarded-model", exact: true }).click()
   await page.getByLabel("Default model for new workers").selectOption("small-model")
 
-  const programming = system.getByRole("button", { name: "Build", exact: true })
+  const programming = teams.getByRole("button", { name: "Build", exact: true })
   await programming.click()
   await expect(programming).toHaveAttribute("aria-pressed", "true")
   await expect(catalog).toHaveAttribute("aria-expanded", "true")
-  await system.getByRole("button", { name: "Plan", exact: true }).click()
+  await teams.getByRole("button", { name: "Plan", exact: true }).click()
+  const critic = teams.getByRole("button", { name: /^Critic / })
+  await critic.click()
   await page.getByRole("button", { name: "Remove worker Critic", exact: true }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "Remove worker", exact: true }).click()
+  await expect(critic).toHaveCount(0)
   await page.getByRole("button", { name: "Add worker", exact: true }).click()
-  await page.getByLabel("Persona name").fill("Custom worker")
+  await page.getByLabel("Worker name").fill("Custom worker")
   await page.getByLabel("Run with").selectOption({ label: "Local agent" })
   await expect(workerModel).toHaveValue("small-model")
 
   await page.reload()
   await page.getByRole("button", { name: "Custom worker Local agent", exact: true }).click()
   await expect(workerModel).toHaveValue("small-model")
-  await expect(page.getByRole("button", { name: "Remove worker Critic", exact: true })).toHaveCount(0)
+  await expect(critic).toHaveCount(0)
   await catalog.click()
   await expect(page.getByRole("button", { name: "Codex CLI", exact: true })).toHaveCount(0)
   await page.getByRole("link", { name: "Session", exact: true }).click()
@@ -992,8 +1005,7 @@ test("the dark new session panel shows the window's backdrop at its rounded corn
       const context = canvas.getContext("2d")!
       context.drawImage(image, 0, 0)
 
-      const color = (point: { x: number; y: number }) =>
-        Array.from(context.getImageData(point.x, point.y, 1, 1).data)
+      const color = (point: { x: number; y: number }) => Array.from(context.getImageData(point.x, point.y, 1, 1).data)
 
       return pairs.map((pair) => ({ corner: color(pair.corner), backdrop: color(pair.backdrop) }))
     },
